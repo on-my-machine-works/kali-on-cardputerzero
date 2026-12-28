@@ -14,9 +14,9 @@ use crate::mfc::{suc_n, MfcCipher};
 use crate::passive_enabled;
 use crate::picc::{build_ats, is_pps_106k, PiccSession, TgInitParams};
 use crate::st25::{
-    air_pack_bits, air_unpack_bits, classify_nfc_a, crc_a, fsc_from_code, odd_parity_bit,
-    parse_ats_params, IsoDepState, NfcBackend, NfcProtocol, Pn532Status, RawNfcAFrame,
-    SelectedNfcA, SelectedNfcB, SelectedNfcF, TargetEvent,
+    air_pack_bits, air_unpack_bits, crc_a, fsc_from_code, odd_parity_bit, parse_ats_params,
+    IsoDepState, NfcBackend, NfcProtocol, Pn532Status, RawNfcAFrame, SelectedNfcA, SelectedNfcB,
+    SelectedNfcF, TargetEvent,
 };
 
 pub const DEFAULT_PTY_PATH: &str = "/run/cz-nfc/pn532";
@@ -67,49 +67,412 @@ pub fn default_pty_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_PTY_PATH))
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum BridgeRfState {
+    #[default]
+    Stopped,
+    Idle,
+    Active,
+    Emulating,
+}
+
+impl BridgeRfState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Stopped => "Stopped",
+            Self::Idle => "Idle",
+            Self::Active => "Active",
+            Self::Emulating => "Emulating",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BridgeNotice {
+    MfocPrngUnsupported,
+    Layer3EmulationUnsupported,
+    NfcDepUnsupported,
+}
+
+impl BridgeNotice {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::MfocPrngUnsupported => {
+                "Auth failed; mfoc/mfcuk PRNG timing unsupported on ST25R3916"
+            }
+            Self::Layer3EmulationUnsupported => {
+                "Layer-3 UID/Tag2 emulation unsupported (Type 4A only)"
+            }
+            Self::NfcDepUnsupported => "NFC-DEP P2P unsupported",
+        }
+    }
+
+    pub const fn ui_lines(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::MfocPrngUnsupported => (
+                "Auth failed; mfoc/mfcuk PRNG",
+                Some("timing unsupported on ST25R3916"),
+            ),
+            Self::Layer3EmulationUnsupported => (
+                "Layer-3 UID/Tag2 emulation",
+                Some("unsupported (Type 4A only)"),
+            ),
+            Self::NfcDepUnsupported => ("NFC-DEP P2P unsupported", None),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BridgeTargetKind {
+    Type2,
+    UltralightEv1_11,
+    UltralightEv1_21,
+    Ntag210,
+    Ntag212,
+    Ntag213,
+    Ntag215,
+    Ntag216,
+    MifareMini,
+    MifareClassic1K,
+    MifareClassic4K,
+    MifareClassicIso4,
+    InfineonClassic1K,
+    MifareDesfire,
+    IsoDep4A,
+    Iso14443_3A,
+    Iso14443B,
+    Felica212,
+    Felica424,
+    Picc4A,
+}
+
+impl BridgeTargetKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Type2 => "Ultralight/NTAG",
+            Self::UltralightEv1_11 => "Ultralight EV1 (11)",
+            Self::UltralightEv1_21 => "Ultralight EV1 (21)",
+            Self::Ntag210 => "NTAG210",
+            Self::Ntag212 => "NTAG212",
+            Self::Ntag213 => "NTAG213",
+            Self::Ntag215 => "NTAG215",
+            Self::Ntag216 => "NTAG216",
+            Self::MifareMini => "MIFARE Mini",
+            Self::MifareClassic1K => "MIFARE Classic 1K",
+            Self::MifareClassic4K => "MIFARE Classic 4K",
+            Self::MifareClassicIso4 => "Classic + ISO-4",
+            Self::InfineonClassic1K => "Infineon MIFARE 1K",
+            Self::MifareDesfire => "MIFARE DESFire",
+            Self::IsoDep4A => "ISO-DEP (4A)",
+            Self::Iso14443_3A => "ISO14443-3A",
+            Self::Iso14443B => "ISO14443-B",
+            Self::Felica212 => "FeliCa 212",
+            Self::Felica424 => "FeliCa 424",
+            Self::Picc4A => "PICC (4A)",
+        }
+    }
+
+    pub fn classify_a(
+        atqa: [u8; 2],
+        sak: u8,
+        get_version: Option<&[u8]>,
+        isodep_active: bool,
+    ) -> Self {
+        if sak == 0x00 {
+            if let Some(ver) = get_version {
+                if ver.len() >= 7 {
+                    return match (ver[2], ver[4], ver[6]) {
+                        (0x03, _, 0x0B) => Self::UltralightEv1_11,
+                        (0x03, _, 0x0E) => Self::UltralightEv1_21,
+                        (0x04, 0x01, 0x0B) => Self::Ntag210,
+                        (0x04, 0x01, 0x0E) => Self::Ntag212,
+                        (_, _, 0x0F) => Self::Ntag213,
+                        (_, _, 0x11) => Self::Ntag215,
+                        (_, _, 0x13) => Self::Ntag216,
+                        _ => Self::Type2,
+                    };
+                }
+            }
+            return Self::Type2;
+        }
+        if isodep_active {
+            return if atqa == [0x44, 0x03] {
+                Self::MifareDesfire
+            } else {
+                Self::IsoDep4A
+            };
+        }
+        match sak {
+            0x08 => Self::MifareClassic1K,
+            0x09 => Self::MifareMini,
+            0x18 => Self::MifareClassic4K,
+            0x20 if atqa == [0x44, 0x03] => Self::MifareDesfire,
+            0x20 => Self::IsoDep4A,
+            0x28 | 0x38 => Self::MifareClassicIso4,
+            0x88 => Self::InfineonClassic1K,
+            _ => Self::Iso14443_3A,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BridgeTarget {
+    pub kind: BridgeTargetKind,
+    pub uid: [u8; 10],
+    pub uid_len: u8,
+    pub atqa: Option<[u8; 2]>,
+    pub sak: Option<u8>,
+}
+
+impl BridgeTarget {
+    pub fn from_slice(
+        kind: BridgeTargetKind,
+        raw_uid: &[u8],
+        atqa: Option<[u8; 2]>,
+        sak: Option<u8>,
+    ) -> Self {
+        let mut uid = [0u8; 10];
+        let n = raw_uid.len().min(10);
+        uid[..n].copy_from_slice(&raw_uid[..n]);
+        Self {
+            kind,
+            uid,
+            uid_len: n as u8,
+            atqa,
+            sak,
+        }
+    }
+
+    pub fn uid_slice(&self) -> &[u8] {
+        &self.uid[..usize::from(self.uid_len.min(10))]
+    }
+
+    pub fn uid_colon(&self) -> String {
+        fmt_colon(self.uid_slice())
+    }
+
+    pub fn summary(&self) -> String {
+        format!("{} {}", self.kind.label(), self.uid_colon())
+    }
+
+    pub fn atqa_sak_summary(&self) -> Option<String> {
+        match (self.atqa, self.sak) {
+            (Some(a), Some(s)) => Some(format!("{:02X} {:02X} / 0x{s:02X}", a[0], a[1])),
+            (None, Some(s)) => Some(format!("- / 0x{s:02X}")),
+            _ => None,
+        }
+    }
+}
+
+pub const fn pn532_opcode_name(cmd: u8) -> &'static str {
+    match cmd {
+        0x00 => "Diagnose",
+        0x02 => "GetFwVer",
+        0x04 => "GetStatus",
+        0x06 => "ReadReg",
+        0x08 => "WriteReg",
+        0x0C => "ReadGPIO",
+        0x0E => "WriteGPIO",
+        0x10 => "SetBaud",
+        0x12 => "SetParams",
+        0x14 => "SAMConfig",
+        0x16 => "PowerDown",
+        0x32 => "RFConfig",
+        0x40 => "InDataExch",
+        0x42 => "InCommThru",
+        0x44 => "InDeselect",
+        0x46 => "InJumpPSL",
+        0x4A => "InListPass",
+        0x4E => "InPSL",
+        0x50 => "InATR",
+        0x52 => "InRelease",
+        0x54 => "InSelect",
+        0x56 => "InJumpDEP",
+        0x58 => "RFRegTest",
+        0x60 => "InAutoPoll",
+        0x86 => "TgGetData",
+        0x88 => "TgGetInit",
+        0x8A => "TgStatus",
+        0x8C => "TgInitTgt",
+        0x8E => "TgSetData",
+        0x90 => "TgRespInit",
+        0x92 => "TgSetGenB",
+        0x94 => "TgSetMeta",
+        _ => "Unknown",
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct BridgeState {
+    pub client_connected: bool,
+    pub rf_state: BridgeRfState,
+    pub active_target: Option<BridgeTarget>,
+    pub host_rx: u64,
+    pub host_tx: u64,
+    pub rf_frames: u64,
+    pub last_opcode: Option<u8>,
+    pub last_status: Pn532Status,
+    pub unsupported_notice: Option<BridgeNotice>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BridgeEvent {
+    ClientConnected,
+    ClientDisconnected {
+        host_rx: u64,
+        host_tx: u64,
+        rf_frames: u64,
+    },
+    TargetActive {
+        target: BridgeTarget,
+        emulating: bool,
+    },
+    TargetReleased,
+    Notice(BridgeNotice),
+}
+
+const BRIDGE_EVENT_CAP: usize = 16;
+
+#[derive(Copy, Clone)]
+struct TelemetryCore {
+    state: BridgeState,
+    track_events: bool,
+    events: [Option<BridgeEvent>; BRIDGE_EVENT_CAP],
+    ev_head: u8,
+    ev_len: u8,
+}
+
+impl Default for TelemetryCore {
+    fn default() -> Self {
+        Self {
+            state: BridgeState::default(),
+            track_events: false,
+            events: [None; BRIDGE_EVENT_CAP],
+            ev_head: 0,
+            ev_len: 0,
+        }
+    }
+}
+
+impl TelemetryCore {
+    fn push_event(&mut self, ev: BridgeEvent) {
+        let cap = BRIDGE_EVENT_CAP as u8;
+        if self.ev_len < cap {
+            let idx = usize::from((self.ev_head + self.ev_len) % cap);
+            self.events[idx] = Some(ev);
+            self.ev_len += 1;
+        } else {
+            let idx = usize::from(self.ev_head);
+            self.events[idx] = Some(ev);
+            self.ev_head = (self.ev_head + 1) % cap;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BridgeSnapshot {
     pub pty_path: String,
+    pub state: BridgeState,
     pub field_active: bool,
     pub frames: u64,
     pub active_tag: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct BridgeTelemetry {
-    inner: Arc<Mutex<BridgeSnapshot>>,
+    pty_path: Arc<str>,
+    core: Arc<Mutex<TelemetryCore>>,
+}
+
+impl Default for BridgeTelemetry {
+    fn default() -> Self {
+        Self::new(Path::new(DEFAULT_PTY_PATH))
+    }
 }
 
 impl BridgeTelemetry {
     pub fn new(pty_path: &Path) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(BridgeSnapshot {
-                pty_path: pty_path.display().to_string(),
-                field_active: false,
-                frames: 0,
-                active_tag: None,
-            })),
+            pty_path: Arc::from(pty_path.display().to_string()),
+            core: Arc::new(Mutex::new(TelemetryCore::default())),
         }
+    }
+
+    pub fn new_with_events(pty_path: &Path) -> Self {
+        let core = TelemetryCore {
+            track_events: true,
+            ..Default::default()
+        };
+        Self {
+            pty_path: Arc::from(pty_path.display().to_string()),
+            core: Arc::new(Mutex::new(core)),
+        }
+    }
+
+    pub fn state(&self) -> BridgeState {
+        self.core.lock().map(|g| g.state).unwrap_or_default()
     }
 
     pub fn snapshot(&self) -> BridgeSnapshot {
-        self.inner.lock().map(|g| g.clone()).unwrap_or_default()
+        let st = self.state();
+        BridgeSnapshot {
+            pty_path: self.pty_path.as_ref().to_string(),
+            state: st,
+            field_active: matches!(st.rf_state, BridgeRfState::Active | BridgeRfState::Emulating),
+            frames: st.host_rx,
+            active_tag: st.active_target.map(|t| t.summary()),
+        }
     }
 
-    pub fn update(&self, field_active: bool, frames: u64, tag: Option<String>) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.field_active = field_active;
-            g.frames = frames;
-            if tag.is_some() {
-                g.active_tag = tag;
+    pub fn publish(&self, next: BridgeState) {
+        if let Ok(mut g) = self.core.lock() {
+            if g.track_events {
+                let prev = g.state;
+                if !prev.client_connected && next.client_connected {
+                    g.push_event(BridgeEvent::ClientConnected);
+                }
+                if next.active_target != prev.active_target {
+                    match next.active_target {
+                        Some(target) => g.push_event(BridgeEvent::TargetActive {
+                            target,
+                            emulating: next.rf_state == BridgeRfState::Emulating,
+                        }),
+                        None if prev.active_target.is_some() => {
+                            g.push_event(BridgeEvent::TargetReleased);
+                        }
+                        None => {}
+                    }
+                }
+                if next.unsupported_notice != prev.unsupported_notice {
+                    if let Some(notice) = next.unsupported_notice {
+                        g.push_event(BridgeEvent::Notice(notice));
+                    }
+                }
+                if prev.client_connected && !next.client_connected {
+                    g.push_event(BridgeEvent::ClientDisconnected {
+                        host_rx: next.host_rx,
+                        host_tx: next.host_tx,
+                        rf_frames: next.rf_frames,
+                    });
+                }
             }
+            g.state = next;
         }
     }
 
-    pub fn set_field(&self, field_active: bool) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.field_active = field_active;
+    pub fn drain_events(&self, out: &mut [Option<BridgeEvent>; BRIDGE_EVENT_CAP]) -> usize {
+        let Ok(mut g) = self.core.lock() else {
+            return 0;
+        };
+        let n = usize::from(g.ev_len);
+        let cap = BRIDGE_EVENT_CAP as u8;
+        for (i, slot) in out.iter_mut().enumerate().take(n) {
+            let idx = usize::from((g.ev_head + i as u8) % cap);
+            *slot = g.events[idx].take();
         }
+        g.ev_head = 0;
+        g.ev_len = 0;
+        n
     }
 }
 
@@ -258,6 +621,7 @@ enum ActiveTarget {
     NfcA {
         info: SelectedNfcA,
         isodep: Option<IsoDepState>,
+        refined_kind: Option<BridgeTargetKind>,
     },
     NfcB {
         info: SelectedNfcB,
@@ -268,18 +632,29 @@ enum ActiveTarget {
 }
 
 impl ActiveTarget {
-    fn summary(&self) -> String {
+    fn bridge_target(&self) -> BridgeTarget {
         match self {
-            Self::NfcA { info, isodep } => {
-                let kind = if isodep.is_some() {
-                    "ISO-DEP (4A)".to_string()
-                } else {
-                    classify_nfc_a(info.atqa, info.sak, None)
-                };
-                format!("{kind} {}", fmt_colon(&info.uid))
+            Self::NfcA {
+                info,
+                isodep,
+                refined_kind,
+            } => {
+                let kind = refined_kind.unwrap_or_else(|| {
+                    BridgeTargetKind::classify_a(info.atqa, info.sak, None, isodep.is_some())
+                });
+                BridgeTarget::from_slice(kind, &info.uid, Some(info.atqa), Some(info.sak))
             }
-            Self::NfcB { info } => format!("ISO14443-B {}", fmt_colon(&info.atqb[1..5])),
-            Self::NfcF { info } => format!("FeliCa {}", fmt_colon(&info.idm)),
+            Self::NfcB { info } => {
+                BridgeTarget::from_slice(BridgeTargetKind::Iso14443B, &info.atqb[1..5], None, None)
+            }
+            Self::NfcF { info } => {
+                let kind = if info.baud_424 {
+                    BridgeTargetKind::Felica424
+                } else {
+                    BridgeTargetKind::Felica212
+                };
+                BridgeTarget::from_slice(kind, &info.idm, None, None)
+            }
         }
     }
 }
@@ -301,11 +676,19 @@ pub struct Pn532Engine<B: NfcBackend> {
     ciu_regs: BTreeMap<u16, u8>,
     active_target: Option<ActiveTarget>,
     picc: Option<PiccSession>,
+    picc_target: Option<BridgeTarget>,
+    picc_listening: bool,
     mfc_cipher: Option<MfcCipher>,
     mfc_nonce_seq: u32,
     mfc_auth_failed: bool,
-    last_tag_summary: Option<String>,
-    frames: u64,
+    mfc_fail_streak: u8,
+    last_seen_target: Option<BridgeTarget>,
+    host_rx: u64,
+    host_tx: u64,
+    rf_frames: u64,
+    last_opcode: Option<u8>,
+    last_status: Pn532Status,
+    unsupported_notice: Option<BridgeNotice>,
 }
 
 impl<B: NfcBackend> Pn532Engine<B> {
@@ -319,11 +702,19 @@ impl<B: NfcBackend> Pn532Engine<B> {
             ciu_regs: BTreeMap::new(),
             active_target: None,
             picc: None,
+            picc_target: None,
+            picc_listening: false,
             mfc_cipher: None,
             mfc_nonce_seq: 0x5A3C_96E1,
             mfc_auth_failed: false,
-            last_tag_summary: None,
-            frames: 0,
+            mfc_fail_streak: 0,
+            last_seen_target: None,
+            host_rx: 0,
+            host_tx: 0,
+            rf_frames: 0,
+            last_opcode: None,
+            last_status: Pn532Status::Ok,
+            unsupported_notice: None,
         };
         engine.reset_ciu_defaults();
         engine
@@ -384,21 +775,60 @@ impl<B: NfcBackend> Pn532Engine<B> {
     }
 
     pub fn frames(&self) -> u64 {
-        self.frames
+        self.host_rx
     }
 
     pub fn last_tag_summary(&self) -> Option<String> {
-        self.last_tag_summary.clone()
+        self.last_seen_target.map(|t| t.summary())
+    }
+
+    pub fn bridge_state(&self, client_connected: bool) -> BridgeState {
+        let emulating = self.picc_listening || self.picc_active();
+        let rf_state = if emulating {
+            BridgeRfState::Emulating
+        } else if self.backend.field_active() {
+            BridgeRfState::Active
+        } else {
+            BridgeRfState::Idle
+        };
+        let active_target = if emulating {
+            self.picc_target
+        } else {
+            self.active_target.as_ref().map(ActiveTarget::bridge_target)
+        };
+        BridgeState {
+            client_connected,
+            rf_state,
+            active_target,
+            host_rx: self.host_rx,
+            host_tx: self.host_tx,
+            rf_frames: self.rf_frames,
+            last_opcode: self.last_opcode,
+            last_status: self.last_status,
+            unsupported_notice: self.unsupported_notice,
+        }
+    }
+
+    fn bump_rf(&mut self) {
+        self.rf_frames = self.rf_frames.saturating_add(1);
     }
 
     pub fn picc_active(&self) -> bool {
         self.picc.as_ref().is_some_and(|p| !p.released)
     }
 
-    pub fn stop_picc_target(&mut self) {
-        if self.picc.take().is_some() {
+    fn abort_picc_listen(&mut self) {
+        let was_active = self.picc_listening || self.picc.is_some();
+        self.picc_listening = false;
+        self.picc_target = None;
+        self.picc = None;
+        if was_active {
             self.backend.target_stop();
         }
+    }
+
+    pub fn stop_picc_target(&mut self) {
+        self.abort_picc_listen();
     }
 
     pub fn next_poll_timeout_ms(&self) -> i32 {
@@ -412,6 +842,9 @@ impl<B: NfcBackend> Pn532Engine<B> {
         if let Some(picc) = &mut self.picc {
             picc.service_keepalive(&mut self.backend);
         }
+        if self.picc.as_ref().is_some_and(|p| p.released) {
+            self.abort_picc_listen();
+        }
     }
 
     pub fn on_client_disconnect(&mut self) {
@@ -419,6 +852,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
         self.active_target = None;
         self.mfc_cipher = None;
         self.mfc_auth_failed = false;
+        self.mfc_fail_streak = 0;
         self.reset_ciu_defaults();
         self.params = PARAM_AUTO_ATR_RES | PARAM_AUTO_RATS;
         self.max_passive_retries = 0xFF;
@@ -432,12 +866,12 @@ impl<B: NfcBackend> Pn532Engine<B> {
 
     pub fn enforce_passive(&mut self) {
         if passive_enabled() {
-            if self.picc.is_some() {
+            if self.picc_listening || self.picc.is_some() {
                 self.stop_picc_target();
             } else {
                 self.backend.target_stop();
             }
-            if self.backend.field_active() {
+            if self.backend.field_active() || self.active_target.is_some() {
                 self.active_target = None;
                 self.clear_target_framing_state();
                 self.backend.set_field(false);
@@ -447,19 +881,26 @@ impl<B: NfcBackend> Pn532Engine<B> {
 
     fn status_reply(&mut self, resp_cmd: u8, st: Pn532Status) -> Vec<u8> {
         self.last_err = st as u8;
+        self.last_status = st;
         vec![0xD5, resp_cmd, st as u8]
     }
 
     fn error_frame_reply(&mut self, st: Pn532Status) -> Vec<u8> {
         self.last_err = st as u8;
+        self.last_status = st;
         PN532_ERROR_PAYLOAD.to_vec()
     }
 
     pub fn handle_command(&mut self, cmd: u8, args: &[u8]) -> Vec<u8> {
         // Direct unit-test entrypoint without an external PTY abort channel.
         let mut nonblocking = |_dur: Duration| WaitOutcome::Ready;
-        self.handle_command_inner(cmd, args, false, &mut nonblocking)
-            .unwrap_or_else(|| self.error_frame_reply(Pn532Status::Timeout))
+        if let Some(reply) = self.handle_command_inner(cmd, args, false, None, &mut nonblocking) {
+            self.host_tx = self.host_tx.saturating_add(1);
+            reply
+        } else {
+            self.host_tx = self.host_tx.saturating_add(1);
+            self.error_frame_reply(Pn532Status::Timeout)
+        }
     }
 
     pub fn handle_command_with_wait<F>(
@@ -471,7 +912,28 @@ impl<B: NfcBackend> Pn532Engine<B> {
     where
         F: FnMut(Duration) -> WaitOutcome,
     {
-        self.handle_command_inner(cmd, args, true, wait_fn)
+        let out = self.handle_command_inner(cmd, args, true, None, wait_fn);
+        if out.is_some() {
+            self.host_tx = self.host_tx.saturating_add(1);
+        }
+        out
+    }
+
+    fn handle_command_tracked<F>(
+        &mut self,
+        cmd: u8,
+        args: &[u8],
+        live_telem: Option<(&BridgeTelemetry, bool)>,
+        wait_fn: &mut F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnMut(Duration) -> WaitOutcome,
+    {
+        let out = self.handle_command_inner(cmd, args, true, live_telem, wait_fn);
+        if out.is_some() {
+            self.host_tx = self.host_tx.saturating_add(1);
+        }
+        out
     }
 
     fn handle_command_inner<F>(
@@ -479,12 +941,15 @@ impl<B: NfcBackend> Pn532Engine<B> {
         cmd: u8,
         args: &[u8],
         allow_blocking_poll: bool,
+        live_telem: Option<(&BridgeTelemetry, bool)>,
         wait_fn: &mut F,
     ) -> Option<Vec<u8>>
     where
         F: FnMut(Duration) -> WaitOutcome,
     {
-        self.frames = self.frames.saturating_add(1);
+        self.host_rx = self.host_rx.saturating_add(1);
+        self.last_opcode = Some(cmd);
+        self.last_status = Pn532Status::Ok;
         self.enforce_passive();
         let resp_cmd = cmd.wrapping_add(1);
 
@@ -509,22 +974,26 @@ impl<B: NfcBackend> Pn532Engine<B> {
                         let st = match &self.active_target {
                             Some(ActiveTarget::NfcA {
                                 isodep: Some(iso), ..
-                            }) => self
-                                .backend
-                                .isodep_presence(NfcProtocol::NfcA, iso)
-                                .err()
-                                .unwrap_or(Pn532Status::Ok),
-                            Some(ActiveTarget::NfcB { info }) => self
-                                .backend
-                                .isodep_presence(NfcProtocol::NfcB, &info.isodep)
-                                .err()
-                                .unwrap_or(Pn532Status::Ok),
-                            Some(ActiveTarget::NfcA { info, isodep: None }) => {
-                                match self.backend.select_nfc_a(
-                                    true,
-                                    Some(&cascade_uid(&info.uid)),
-                                    true,
-                                ) {
+                            }) => {
+                                let iso_copy = *iso;
+                                self.bump_rf();
+                                self.backend
+                                    .isodep_presence(NfcProtocol::NfcA, &iso_copy)
+                                    .err()
+                                    .unwrap_or(Pn532Status::Ok)
+                            }
+                            Some(ActiveTarget::NfcB { info }) => {
+                                let iso_copy = info.isodep;
+                                self.bump_rf();
+                                self.backend
+                                    .isodep_presence(NfcProtocol::NfcB, &iso_copy)
+                                    .err()
+                                    .unwrap_or(Pn532Status::Ok)
+                            }
+                            Some(ActiveTarget::NfcA { info, isodep: None, .. }) => {
+                                let casc = cascade_uid(&info.uid);
+                                self.bump_rf();
+                                match self.backend.select_nfc_a(true, Some(&casc), true) {
                                     Some(_) => Pn532Status::Ok,
                                     None => Pn532Status::Timeout,
                                 }
@@ -650,6 +1119,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     Some(0x01) => {
                         let on = args.get(1).copied().unwrap_or(0) & 0x01 != 0;
                         if !on {
+                            self.stop_picc_target();
                             self.active_target = None;
                             self.clear_target_framing_state();
                         }
@@ -679,13 +1149,17 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     Some(ActiveTarget::NfcA {
                         isodep: Some(iso), ..
                     }) => {
+                        self.bump_rf();
                         self.backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
+                        self.bump_rf();
                         self.backend.halt_nfc_a();
                     }
                     Some(ActiveTarget::NfcA { isodep: None, .. }) => {
+                        self.bump_rf();
                         self.backend.halt_nfc_a();
                     }
                     Some(ActiveTarget::NfcB { info }) => {
+                        self.bump_rf();
                         self.backend
                             .isodep_deselect_cid(NfcProtocol::NfcB, info.isodep.cid);
                     }
@@ -740,13 +1214,28 @@ impl<B: NfcBackend> Pn532Engine<B> {
             },
             // TgInitAsTarget
             0x8C => {
-                return self.handle_tg_init_as_target(resp_cmd, args, allow_blocking_poll, wait_fn);
+                return self.handle_tg_init_as_target(
+                    resp_cmd,
+                    args,
+                    allow_blocking_poll,
+                    live_telem,
+                    wait_fn,
+                );
             }
             // TgSetData / TgSetMetaData
             0x8E | 0x94 => {
                 return self.handle_tg_set_data(resp_cmd, args, allow_blocking_poll, wait_fn);
             }
-            // Status-bearing unsupported commands (InJumpForPSL, InPSL, InATR, InJumpForDEP, TgGetInitiatorCommand, etc.)
+            // TgGetInitiatorCommand and TgResponseToInitiator
+            0x88 | 0x90 => {
+                self.unsupported_notice = Some(BridgeNotice::Layer3EmulationUnsupported);
+                self.status_reply(resp_cmd, Pn532Status::InvalidCmd)
+            }
+            // InJumpForPSL, InPSL, InATR, InJumpForDEP and TgSetGeneralBytes
+            0x46 | 0x4E | 0x50 | 0x56 | 0x92 => {
+                self.unsupported_notice = Some(BridgeNotice::NfcDepUnsupported);
+                self.status_reply(resp_cmd, Pn532Status::InvalidCmd)
+            }
             _ => self.status_reply(resp_cmd, Pn532Status::InvalidCmd),
         };
         Some(reply)
@@ -761,10 +1250,12 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     isodep: Some(iso), ..
                 }) = &prev
                 {
+                    self.bump_rf();
                     self.backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
                 }
                 let use_wupa = !init_data.is_empty() || std::mem::take(&mut self.mfc_auth_failed);
                 let cascaded = (!init_data.is_empty()).then_some(init_data);
+                self.bump_rf();
                 let Some(sel) = self
                     .backend
                     .select_nfc_a(use_wupa, cascaded, prev.is_some())
@@ -793,6 +1284,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
 
                 let mut isodep = None;
                 if (self.params & PARAM_AUTO_RATS) != 0 && (sel.sak & 0x20) != 0 {
+                    self.bump_rf();
                     if let Ok((mut ats, iso)) = self.backend.rats() {
                         if !ats.is_empty() {
                             ats[0] = ats.len() as u8;
@@ -802,8 +1294,12 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     }
                 }
 
-                let active = ActiveTarget::NfcA { info: sel, isodep };
-                self.last_tag_summary = Some(active.summary());
+                let active = ActiveTarget::NfcA {
+                    info: sel,
+                    isodep,
+                    refined_kind: None,
+                };
+                self.last_seen_target = Some(active.bridge_target());
                 self.active_target = Some(active);
                 out
             }
@@ -811,6 +1307,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             0x01 | 0x02 => {
                 self.active_target = None;
                 let baud_424 = br_ty == 0x02;
+                self.bump_rf();
                 let Some(sel) = self.backend.select_nfc_f(baud_424, init_data) else {
                     return vec![0xD5, resp_cmd, 0x00];
                 };
@@ -822,7 +1319,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 out.extend_from_slice(&[0xD5, resp_cmd, 0x01, 0x01]);
                 out.extend_from_slice(&sel.sensf_res);
                 let active = ActiveTarget::NfcF { info: sel };
-                self.last_tag_summary = Some(active.summary());
+                self.last_seen_target = Some(active.bridge_target());
                 self.active_target = Some(active);
                 out
             }
@@ -830,6 +1327,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             0x03 => {
                 self.active_target = None;
                 let afi = init_data.first().copied().unwrap_or(0x00);
+                self.bump_rf();
                 let Some(sel) = self.backend.select_nfc_b(afi) else {
                     return vec![0xD5, resp_cmd, 0x00];
                 };
@@ -842,7 +1340,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 out.push(sel.attrib_res.len() as u8);
                 out.extend_from_slice(&sel.attrib_res);
                 let active = ActiveTarget::NfcB { info: sel };
-                self.last_tag_summary = Some(active.summary());
+                self.last_seen_target = Some(active.bridge_target());
                 self.active_target = Some(active);
                 out
             }
@@ -934,6 +1432,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
         resp_cmd: u8,
         args: &[u8],
         allow_blocking_poll: bool,
+        live_telem: Option<(&BridgeTelemetry, bool)>,
         wait_fn: &mut F,
     ) -> Option<Vec<u8>>
     where
@@ -948,7 +1447,13 @@ impl<B: NfcBackend> Pn532Engine<B> {
             return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
         }
 
+        if args.first().is_some_and(|&mode| (mode & 0x02) != 0) {
+            self.unsupported_notice = Some(BridgeNotice::NfcDepUnsupported);
+            return Some(self.error_frame_reply(Pn532Status::InvalidCmd));
+        }
+
         let Some(init) = TgInitParams::parse_iso14443_4a(args, self.params) else {
+            self.unsupported_notice = Some(BridgeNotice::Layer3EmulationUnsupported);
             return Some(self.error_frame_reply(Pn532Status::InvalidCmd));
         };
 
@@ -957,11 +1462,26 @@ impl<B: NfcBackend> Pn532Engine<B> {
             self.backend.target_stop();
             return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
         }
+        if self.unsupported_notice == Some(BridgeNotice::Layer3EmulationUnsupported) {
+            self.unsupported_notice = None;
+        }
+        let tgt = BridgeTarget::from_slice(
+            BridgeTargetKind::Picc4A,
+            &init.uid(),
+            Some(init.atqa),
+            Some(init.sak),
+        );
+        self.picc_target = Some(tgt);
+        self.picc_listening = true;
+        self.last_seen_target = Some(tgt);
+        if let Some((telem, connected)) = live_telem {
+            telem.publish(self.bridge_state(connected));
+        }
 
         let mut nonblocking_guard = 0usize;
         loop {
             if passive_enabled() {
-                self.backend.target_stop();
+                self.abort_picc_listen();
                 return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
             }
             match self.backend.target_poll() {
@@ -970,11 +1490,12 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     // Brief phone field-detect bursts drop before RATS; return to SENSE and keep listening.
                     self.backend.target_sense();
                     if !allow_blocking_poll {
-                        self.backend.target_stop();
+                        self.abort_picc_listen();
                         return Some(self.error_frame_reply(Pn532Status::Timeout));
                     }
                 }
                 TargetEvent::RxFrame(frame) => {
+                    self.bump_rf();
                     if frame == [0x50, 0x00] {
                         self.backend.target_sleep();
                         continue;
@@ -983,6 +1504,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                         let pcd_fsd = fsc_from_code((frame[1] >> 4) & 0x0F);
                         let cid = frame[1] & 0x0F;
                         let ats = build_ats(&init.tk, pcd_fsd);
+                        self.bump_rf();
                         if !self.backend.target_tx_crc_a(&ats) {
                             self.backend.target_sense();
                             continue;
@@ -1001,7 +1523,9 @@ impl<B: NfcBackend> Pn532Engine<B> {
                         loop {
                             match self.backend.target_poll() {
                                 TargetEvent::RxFrame(next) => {
+                                    self.bump_rf();
                                     if is_pps_106k(&next, cid) {
+                                        self.bump_rf();
                                         let _ = self.backend.target_tx_crc_a(&[next[0]]);
                                         saw_pps = true;
                                     } else {
@@ -1020,7 +1544,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                                         break;
                                     }
                                     if wait_fn(Duration::from_millis(2)) == WaitOutcome::Aborted {
-                                        self.backend.target_stop();
+                                        self.abort_picc_listen();
                                         return None;
                                     }
                                 }
@@ -1031,9 +1555,8 @@ impl<B: NfcBackend> Pn532Engine<B> {
                             continue;
                         }
 
-                        let uid = init.uid();
-                        self.last_tag_summary = Some(format!("PICC (4A) {}", fmt_colon(&uid)));
                         self.picc = Some(PiccSession::from_rats(&frame, prefetched, saw_pps));
+                        self.picc_listening = false;
                         self.last_err = 0;
                         let mut out = Vec::with_capacity(3 + frame.len());
                         out.extend_from_slice(&[0xD5, resp_cmd, 0x08]);
@@ -1046,13 +1569,13 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     if !allow_blocking_poll {
                         nonblocking_guard += 1;
                         if nonblocking_guard > 4 {
-                            self.backend.target_stop();
+                            self.abort_picc_listen();
                             return Some(self.error_frame_reply(Pn532Status::Timeout));
                         }
                         continue;
                     }
                     if wait_fn(Duration::from_millis(25)) == WaitOutcome::Aborted {
-                        self.backend.target_stop();
+                        self.abort_picc_listen();
                         return None;
                     }
                 }
@@ -1113,6 +1636,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 }
                 TargetEvent::Activated | TargetEvent::BadFrame => continue,
                 TargetEvent::RxFrame(frame) => {
+                    self.bump_rf();
                     let outcome = self
                         .picc
                         .as_mut()
@@ -1166,10 +1690,11 @@ impl<B: NfcBackend> Pn532Engine<B> {
             return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
         }
         let Some(mut picc) = self.picc.take() else {
+            self.abort_picc_listen();
             return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
         };
         if picc.released {
-            self.backend.target_stop();
+            self.abort_picc_listen();
             return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
         }
 
@@ -1179,32 +1704,38 @@ impl<B: NfcBackend> Pn532Engine<B> {
             let t0 = Instant::now();
             while picc.awaiting_wtx_ack && t0.elapsed() < Duration::from_millis(80) {
                 if passive_enabled() {
-                    self.backend.target_stop();
+                    self.abort_picc_listen();
                     return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                 }
                 match self.backend.target_poll() {
                     TargetEvent::RxFrame(frame)
                         if !frame.is_empty() && (frame[0] & 0xF7) == 0xF2 =>
                     {
+                        self.bump_rf();
                         picc.awaiting_wtx_ack = false;
                         break;
                     }
                     TargetEvent::RxFrame(frame)
                         if !frame.is_empty() && (frame[0] & 0xF7) == 0xC2 =>
                     {
+                        self.bump_rf();
                         let resp = if (frame[0] & 0x08) != 0 {
                             vec![0xCA, picc.cid & 0x0F]
                         } else {
                             vec![0xC2]
                         };
+                        self.bump_rf();
                         let _ = self.backend.target_tx_crc_a(&resp);
                         self.backend.target_sleep();
-                        self.backend.target_stop();
+                        self.abort_picc_listen();
                         return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                     }
-                    TargetEvent::RxFrame(_) => self.backend.target_unmask_rx(),
+                    TargetEvent::RxFrame(_) => {
+                        self.bump_rf();
+                        self.backend.target_unmask_rx();
+                    }
                     TargetEvent::FieldLost => {
-                        self.backend.target_stop();
+                        self.abort_picc_listen();
                         return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                     }
                     TargetEvent::Activated | TargetEvent::BadFrame => {}
@@ -1213,7 +1744,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                             break;
                         }
                         if wait_fn(Duration::from_millis(5)) == WaitOutcome::Aborted {
-                            self.backend.target_stop();
+                            self.abort_picc_listen();
                             return None;
                         }
                     }
@@ -1239,8 +1770,9 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 &args[start..end]
             };
             let frame = picc.build_iblock_chunk(bn, slice, more);
+            self.bump_rf();
             if !self.backend.target_tx_crc_a(&frame) {
-                self.backend.target_stop();
+                self.abort_picc_listen();
                 return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
             }
             picc.last_tx = Some((bn, frame.clone()));
@@ -1258,16 +1790,17 @@ impl<B: NfcBackend> Pn532Engine<B> {
             let t_wait = Instant::now();
             loop {
                 if passive_enabled() || t_wait.elapsed() > Duration::from_millis(500) {
-                    self.backend.target_stop();
+                    self.abort_picc_listen();
                     return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                 }
                 match self.backend.target_poll() {
                     TargetEvent::FieldLost => {
-                        self.backend.target_stop();
+                        self.abort_picc_listen();
                         return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                     }
                     TargetEvent::Activated | TargetEvent::BadFrame => {}
                     TargetEvent::RxFrame(rx) => {
+                        self.bump_rf();
                         let Some(&r_pcb) = rx.first() else {
                             self.backend.target_unmask_rx();
                             continue;
@@ -1278,9 +1811,10 @@ impl<B: NfcBackend> Pn532Engine<B> {
                             } else {
                                 vec![0xC2]
                             };
+                            self.bump_rf();
                             let _ = self.backend.target_tx_crc_a(&resp);
                             self.backend.target_sleep();
-                            self.backend.target_stop();
+                            self.abort_picc_listen();
                             return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                         }
                         if (r_pcb & 0xF6) == 0xA2 {
@@ -1288,27 +1822,29 @@ impl<B: NfcBackend> Pn532Engine<B> {
                                 bn ^= 1;
                                 break;
                             }
-                            if retries < 3 && self.backend.target_tx_crc_a(&frame) {
+                            if retries < 3 {
+                                self.bump_rf();
+                                if self.backend.target_tx_crc_a(&frame) {
+                                    retries += 1;
+                                    continue;
+                                }
+                            }
+                        } else if (r_pcb & 0xF6) == 0xB2 && (r_pcb & 1) == bn && retries < 3 {
+                            self.bump_rf();
+                            if self.backend.target_tx_crc_a(&frame) {
                                 retries += 1;
                                 continue;
                             }
-                        } else if (r_pcb & 0xF6) == 0xB2
-                            && (r_pcb & 1) == bn
-                            && retries < 3
-                            && self.backend.target_tx_crc_a(&frame)
-                        {
-                            retries += 1;
-                            continue;
                         }
                         self.backend.target_unmask_rx();
                     }
                     TargetEvent::Idle => {
                         if !allow_blocking_poll {
-                            self.backend.target_stop();
+                            self.abort_picc_listen();
                             return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                         }
                         if wait_fn(Duration::from_millis(10)) == WaitOutcome::Aborted {
-                            self.backend.target_stop();
+                            self.abort_picc_listen();
                             return None;
                         }
                     }
@@ -1344,6 +1880,10 @@ impl<B: NfcBackend> Pn532Engine<B> {
         };
         let period_ms = u64::from(args[1].min(0x0F)) * 150;
         let types = &args[2..];
+        if !types.is_empty() && types.iter().all(|&ptt| (ptt & 0xC0) != 0) {
+            self.unsupported_notice = Some(BridgeNotice::NfcDepUnsupported);
+            return Some(vec![0xD5, resp_cmd, 0x00]);
+        }
 
         let mut round = 0usize;
         loop {
@@ -1417,6 +1957,10 @@ impl<B: NfcBackend> Pn532Engine<B> {
         self.set_mfc_session(None);
         self.active_target = None;
         self.mfc_auth_failed = true;
+        self.mfc_fail_streak = self.mfc_fail_streak.saturating_add(1);
+        if self.mfc_fail_streak >= 2 {
+            self.unsupported_notice = Some(BridgeNotice::MfocPrngUnsupported);
+        }
         Pn532Status::MfAuth
     }
 
@@ -1434,6 +1978,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             // Nested sector-to-sector authentication without dropping RF field.
             let crc = crc_a(&[cmd, block]);
             let (tx_air, tx_bits) = active.encrypt_bytes(&[cmd, block, crc[0], crc[1]]);
+            self.bump_rf();
             let Ok((rx_air, rx_last)) = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
                 data: &tx_air,
                 tx_bits,
@@ -1455,6 +2000,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             decrypted_nt
         } else {
             // Unauthenticated initial handshake: [0x60|0x61, block] + CRC_A -> 4-byte plaintext nT.
+            self.bump_rf();
             let Ok((rx_nt, rx_last)) = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
                 data: &[cmd, block],
                 tx_bits: 16,
@@ -1475,6 +2021,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
 
         let nr = self.next_reader_nonce();
         let (tx_auth, tx_auth_bits) = next_cipher.build_reader_auth(nt, nr);
+        self.bump_rf();
         let Ok((rx_at, rx_at_last)) = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
             data: &tx_auth,
             tx_bits: tx_auth_bits,
@@ -1498,6 +2045,10 @@ impl<B: NfcBackend> Pn532Engine<B> {
         }
 
         self.mfc_auth_failed = false;
+        self.mfc_fail_streak = 0;
+        if self.unsupported_notice == Some(BridgeNotice::MfocPrngUnsupported) {
+            self.unsupported_notice = None;
+        }
         self.set_mfc_session(Some(next_cipher));
         Ok(Vec::new())
     }
@@ -1511,6 +2062,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
             return Err(Pn532Status::OpNotAllowed);
         };
         let (tx_air, tx_bits) = cipher.encrypt_bytes(plain_with_crc);
+        self.rf_frames = self.rf_frames.saturating_add(1);
         let (rx_air, rx_last) = self
             .backend
             .raw_nfc_a_bits_transceive(RawNfcAFrame {
@@ -1561,6 +2113,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     return Err(Pn532Status::OpNotAllowed);
                 };
                 let (tx_air, tx_bits) = cipher.encrypt_bytes(&cmd_crc);
+                self.rf_frames = self.rf_frames.saturating_add(1);
                 let (rx_air, rx_last) = self
                     .backend
                     .raw_nfc_a_bits_transceive(RawNfcAFrame {
@@ -1624,6 +2177,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     return Err(Pn532Status::OpNotAllowed);
                 };
                 let (tx_air, tx_bits) = cipher.encrypt_bytes(&val_crc);
+                self.rf_frames = self.rf_frames.saturating_add(1);
                 match self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
                     data: &tx_air,
                     tx_bits,
@@ -1666,6 +2220,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 let c1 = crc_a(payload);
                 if let Some(cipher) = &mut self.mfc_cipher {
                     let (tx_air, tx_bits) = cipher.encrypt_bytes(&[0x50, 0x00, c1[0], c1[1]]);
+                    self.rf_frames = self.rf_frames.saturating_add(1);
                     let _ = self.backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
                         data: &tx_air,
                         tx_bits,
@@ -1721,24 +2276,39 @@ impl<B: NfcBackend> Pn532Engine<B> {
         let res = match &mut self.active_target {
             Some(ActiveTarget::NfcA {
                 isodep: Some(iso), ..
-            }) => self
-                .backend
-                .isodep_transceive(NfcProtocol::NfcA, iso, payload),
-            Some(ActiveTarget::NfcA { info, isodep: None }) => {
+            }) => {
+                self.rf_frames = self.rf_frames.saturating_add(1);
+                self.backend
+                    .isodep_transceive(NfcProtocol::NfcA, iso, payload)
+            }
+            Some(ActiveTarget::NfcA {
+                info,
+                isodep: None,
+                refined_kind,
+            }) => {
+                self.rf_frames = self.rf_frames.saturating_add(1);
                 let res = self.backend.type2_transceive(payload);
                 if payload == [0x60] {
                     if let Ok(ver) = &res {
-                        let kind = classify_nfc_a(info.atqa, info.sak, Some(ver));
-                        self.last_tag_summary = Some(format!("{kind} {}", fmt_colon(&info.uid)));
+                        let kind = BridgeTargetKind::classify_a(info.atqa, info.sak, Some(ver), false);
+                        *refined_kind = Some(kind);
+                        self.last_seen_target = Some(BridgeTarget::from_slice(
+                            kind,
+                            &info.uid,
+                            Some(info.atqa),
+                            Some(info.sak),
+                        ));
                     }
                 }
                 res
             }
             Some(ActiveTarget::NfcB { info }) => {
+                self.rf_frames = self.rf_frames.saturating_add(1);
                 self.backend
                     .isodep_transceive(NfcProtocol::NfcB, &mut info.isodep, payload)
             }
             Some(ActiveTarget::NfcF { info }) => {
+                self.rf_frames = self.rf_frames.saturating_add(1);
                 self.backend
                     .raw_nfc_f_transceive(info.baud_424, payload, 25_000)
             }
@@ -1811,10 +2381,45 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     raw_parity,
                     nrt_us,
                 };
+                let raw_parity_probe = raw_parity && self.mfc_cipher.is_none();
+                if raw_parity_probe && !tx_bits.is_multiple_of(9) {
+                    self.unsupported_notice = Some(BridgeNotice::MfocPrngUnsupported);
+                }
+                self.bump_rf();
                 match self.backend.raw_nfc_a_bits_transceive(req) {
                     Ok((data, rx_last_bits)) => {
                         let ctrl = (self.reg(CIU_CONTROL) & !0x07) | (rx_last_bits & 0x07);
                         self.ciu_regs.insert(CIU_CONTROL, ctrl);
+
+                        // Refine Type 2 subtype if GET_VERSION (0x60) ran via InCommunicateThru.
+                        let is_get_ver = !raw_parity
+                            && ((tx_crc && args == [0x60])
+                                || (!tx_crc
+                                    && args.len() == 3
+                                    && args[0] == 0x60
+                                    && crc_a(&[0x60]) == [args[1], args[2]]));
+                        if is_get_ver && data.len() >= 8 {
+                            if let Some(ActiveTarget::NfcA {
+                                info,
+                                isodep: None,
+                                refined_kind,
+                            }) = &mut self.active_target
+                            {
+                                let kind = BridgeTargetKind::classify_a(
+                                    info.atqa,
+                                    info.sak,
+                                    Some(&data[..8]),
+                                    false,
+                                );
+                                *refined_kind = Some(kind);
+                                self.last_seen_target = Some(BridgeTarget::from_slice(
+                                    kind,
+                                    &info.uid,
+                                    Some(info.atqa),
+                                    Some(info.sak),
+                                ));
+                            }
+                        }
 
                         // Track manual RATS (0xE0) so subsequent ISO-DEP commands know FSC/FWT/CID.
                         let is_rats = !raw_parity
@@ -1854,6 +2459,9 @@ impl<B: NfcBackend> Pn532Engine<B> {
                         out
                     }
                     Err(st) => {
+                        if raw_parity_probe {
+                            self.unsupported_notice = Some(BridgeNotice::MfocPrngUnsupported);
+                        }
                         let ctrl = self.reg(CIU_CONTROL) & !0x07;
                         self.ciu_regs.insert(CIU_CONTROL, ctrl);
                         self.status_reply(resp_cmd, st)
@@ -1866,6 +2474,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     return self.status_reply(resp_cmd, Pn532Status::OpNotAllowed);
                 }
                 let baud_424 = ((tx_mode >> 4) & 0x07) == 0x02;
+                self.bump_rf();
                 match self.backend.raw_nfc_f_transceive(baud_424, args, 25_000) {
                     Ok(data) => {
                         self.last_err = 0;
@@ -1899,6 +2508,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 } else {
                     args
                 };
+                self.bump_rf();
                 match self.backend.raw_nfc_b_transceive(wire_args, 20_000) {
                     Ok(data) => {
                         self.last_err = 0;
@@ -3380,18 +3990,15 @@ impl Pn532Pty {
         let mut last_health = Instant::now();
         let mut result = Ok(());
         let mut guard_claimed_ticks = 0u8;
+        let mut client_connected = false;
         let mut rx_buf = [0u8; 512];
 
-        telemetry.update(
-            engine.field_active(),
-            engine.frames(),
-            engine.last_tag_summary(),
-        );
+        telemetry.publish(engine.bridge_state(false));
 
         while !stop.load(Ordering::Acquire) {
             engine.enforce_passive();
             engine.service_picc_keepalive();
-            telemetry.set_field(engine.field_active());
+            telemetry.publish(engine.bridge_state(client_connected));
 
             if engine.picc_active() {
                 last_activity = Instant::now();
@@ -3469,6 +4076,7 @@ impl Pn532Pty {
                             break;
                         }
                         saw_bytes = true;
+                        client_connected = true;
                         guard_claimed_ticks = 0;
                         // Then the client has the only slave fd, and its exit is a POLLHUP here.
                         self.guard_slave = None;
@@ -3484,10 +4092,12 @@ impl Pn532Pty {
                     HsuEvent::Ack => {}
                     HsuEvent::Nack => {
                         if !last_response.is_empty() {
+                            engine.host_tx = engine.host_tx.saturating_add(1);
                             let _ = write_all_nonblocking(self.master.as_raw_fd(), &last_response);
                         }
                     }
                     HsuEvent::Command { cmd, args } => {
+                        client_connected = true;
                         let _ = write_all_nonblocking(self.master.as_raw_fd(), &PN532_ACK);
                         let master_fd = self.master.as_raw_fd();
                         let is_target_cmd = matches!(cmd, 0x86 | 0x8C | 0x8E | 0x94);
@@ -3565,17 +4175,17 @@ impl Pn532Pty {
                             WaitOutcome::Ready
                         };
 
-                        if let Some(payload) =
-                            engine.handle_command_with_wait(cmd, &args, &mut wait_slice)
-                        {
+                        let maybe_payload = engine.handle_command_tracked(
+                            cmd,
+                            &args,
+                            Some((telemetry, client_connected)),
+                            &mut wait_slice,
+                        );
+                        telemetry.publish(engine.bridge_state(client_connected));
+                        if let Some(payload) = maybe_payload {
                             last_response = encode_pn532_frame(&payload);
                             let _ = write_all_nonblocking(self.master.as_raw_fd(), &last_response);
                         }
-                        telemetry.update(
-                            engine.field_active(),
-                            engine.frames(),
-                            engine.last_tag_summary(),
-                        );
                         if client_hup || stop.load(Ordering::Acquire) {
                             break;
                         }
@@ -3593,8 +4203,9 @@ impl Pn532Pty {
                 pending_events.clear();
                 last_response.clear();
                 guard_claimed_ticks = 0;
+                client_connected = false;
                 engine.on_client_disconnect();
-                telemetry.set_field(false);
+                telemetry.publish(engine.bridge_state(false));
                 continue;
             }
 
@@ -3622,7 +4233,9 @@ impl Pn532Pty {
         }
 
         engine.on_client_disconnect();
-        telemetry.set_field(false);
+        let mut stopped = engine.bridge_state(false);
+        stopped.rf_state = BridgeRfState::Stopped;
+        telemetry.publish(stopped);
         self.scrub_cclaimed();
         result
     }

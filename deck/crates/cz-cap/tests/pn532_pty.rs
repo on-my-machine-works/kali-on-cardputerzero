@@ -741,3 +741,167 @@ fn cli_nfc_convert_round_trips_ndef_nfc_and_mfd_with_0600_modes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pty_telemetry_tracks_counters_clears_target_immediately_and_reports_notices() {
+    use cz_cap::pn532::{BridgeNotice, BridgeRfState, BridgeTargetKind};
+
+    let _guard = POSTURE_TEST_LOCK.lock().unwrap();
+    let dir = temp_test_dir("telem");
+    let link = dir.join("pn532");
+    let mut pty = Pn532Pty::bind(&link).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let telem = BridgeTelemetry::new_with_events(&link);
+    let telem_bg = telem.clone();
+
+    let uid = [0xC2, 0xA8, 0x2D, 0xF4];
+    let handle = thread::spawn(move || {
+        let mut eng = Pn532Engine::new(MockNfcBackend::classic_1k());
+        pty.serve_loop(&mut eng, &telem_bg, &stop_bg, None, None)
+            .unwrap();
+    });
+
+    {
+        let mut cli = PtyClient::connect(&link);
+        assert_eq!(
+            cli.xfer(0x02, &[]),
+            Ok(vec![0xD5, 0x03, 0x32, 0x01, 0x06, 0x07])
+        );
+        let st0 = telem.state();
+        assert!(st0.client_connected);
+        assert_eq!(st0.rf_state, BridgeRfState::Idle);
+        assert_eq!(st0.active_target, None);
+        assert_eq!((st0.host_rx, st0.host_tx, st0.rf_frames), (1, 1, 0));
+        assert_eq!((st0.last_opcode, st0.last_status), (Some(0x02), Pn532Status::Ok));
+
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        let st_sel = telem.state();
+        assert_eq!(st_sel.rf_state, BridgeRfState::Active);
+        let tgt = st_sel.active_target.expect("target must be active");
+        assert_eq!(tgt.kind, BridgeTargetKind::MifareClassic1K);
+        assert_eq!(tgt.uid_slice(), &uid);
+        assert_eq!((tgt.atqa, tgt.sak), (Some([0x04, 0x00]), Some(0x08)));
+        assert_eq!((st_sel.host_rx, st_sel.host_tx, st_sel.rf_frames), (2, 2, 1));
+
+        // InDeselect
+        assert_eq!(cli.xfer(0x44, &[0x00]), Ok(vec![0xD5, 0x45, 0x00]));
+        assert_eq!(telem.state().active_target, None);
+
+        // InRelease, after WUPA for the card that sleeps
+        assert_eq!(
+            cli.xfer(0x4A, &[0x01, 0x00, uid[0], uid[1], uid[2], uid[3]])
+                .unwrap()[2],
+            0x01
+        );
+        assert!(telem.state().active_target.is_some());
+        assert_eq!(cli.xfer(0x52, &[0x00]), Ok(vec![0xD5, 0x53, 0x00]));
+        assert_eq!(telem.state().active_target, None);
+        assert_eq!(telem.state().rf_state, BridgeRfState::Idle);
+
+        // RFConfiguration: field off
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert!(telem.state().active_target.is_some());
+        assert_eq!(cli.xfer(0x32, &[0x01, 0x00]), Ok(vec![0xD5, 0x33]));
+        assert_eq!(telem.state().active_target, None);
+        assert_eq!(telem.state().rf_state, BridgeRfState::Idle);
+
+        // PowerDown
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert!(telem.state().active_target.is_some());
+        assert_eq!(cli.xfer(0x16, &[0x20]), Ok(vec![0xD5, 0x17, 0x00]));
+        assert_eq!(telem.state().active_target, None);
+        assert_eq!(telem.state().rf_state, BridgeRfState::Idle);
+
+        // Logins that fail again and again
+        let mut bad_auth = vec![0x01, 0x60, 0x00];
+        bad_auth.extend_from_slice(&[0x11; 6]);
+        bad_auth.extend_from_slice(&uid);
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert_eq!(
+            cli.xfer(0x40, &bad_auth),
+            Ok(vec![0xD5, 0x41, Pn532Status::MfAuth as u8])
+        );
+        assert_eq!(telem.state().unsupported_notice, None);
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert_eq!(
+            cli.xfer(0x40, &bad_auth),
+            Ok(vec![0xD5, 0x41, Pn532Status::MfAuth as u8])
+        );
+        assert_eq!(
+            telem.state().unsupported_notice,
+            Some(BridgeNotice::MfocPrngUnsupported)
+        );
+        assert_eq!(
+            BridgeNotice::MfocPrngUnsupported.message(),
+            "Auth failed; mfoc/mfcuk PRNG timing unsupported on ST25R3916"
+        );
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert_eq!(
+            telem.state().unsupported_notice,
+            Some(BridgeNotice::MfocPrngUnsupported)
+        );
+        // A login that works takes the notice away, and a frame with wrong parity brings it back.
+        let mut good_auth = vec![0x01, 0x60, 0x00];
+        good_auth.extend_from_slice(&[0xFF; 6]);
+        good_auth.extend_from_slice(&uid);
+        assert_eq!(cli.xfer(0x40, &good_auth), Ok(vec![0xD5, 0x41, 0x00]));
+        assert_eq!(telem.state().unsupported_notice, None);
+        cli.xfer(0x52, &[0x00]).unwrap();
+        cli.xfer(0x4A, &[0x01, 0x00]).unwrap();
+        cli.xfer(0x08, &[0x63, 0x0D, 0x10, 0x63, 0x3D, 0x04]).unwrap();
+        let _ = cli.xfer(0x42, &[0x60, 0x00, 0x00]);
+        assert_eq!(
+            telem.state().unsupported_notice,
+            Some(BridgeNotice::MfocPrngUnsupported)
+        );
+
+        // A Layer 3 target
+        cli.xfer(0x12, &[0x14]).unwrap();
+        let tag2_args = build_tg_init_args(0x01, [0x44, 0x00], [0x01, 0x02, 0x03], 0x00, &[]);
+        assert_eq!(cli.xfer(0x8C, &tag2_args), Err(()));
+        assert_eq!(
+            telem.state().unsupported_notice,
+            Some(BridgeNotice::Layer3EmulationUnsupported)
+        );
+        assert_eq!(
+            BridgeNotice::Layer3EmulationUnsupported.message(),
+            "Layer-3 UID/Tag2 emulation unsupported (Type 4A only)"
+        );
+
+        // NFC-DEP
+        assert_eq!(
+            cli.xfer(0x56, &[0x00, 0x01, 0x00]),
+            Ok(vec![0xD5, 0x57, Pn532Status::InvalidCmd as u8])
+        );
+        assert_eq!(
+            telem.state().unsupported_notice,
+            Some(BridgeNotice::NfcDepUnsupported)
+        );
+        assert_eq!(
+            BridgeNotice::NfcDepUnsupported.message(),
+            "NFC-DEP P2P unsupported"
+        );
+
+        // The program closes the port.
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert!(telem.state().client_connected && telem.state().active_target.is_some());
+    }
+
+    let t0 = Instant::now();
+    while (telem.state().client_connected || telem.state().active_target.is_some())
+        && t0.elapsed() < Duration::from_secs(1)
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let after_hup = telem.state();
+    assert!(!after_hup.client_connected);
+    assert_eq!(after_hup.active_target, None);
+    assert_eq!(after_hup.rf_state, BridgeRfState::Idle);
+
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap();
+    assert_eq!(telem.state().rf_state, BridgeRfState::Stopped);
+    let _ = fs::remove_dir_all(&dir);
+}
+

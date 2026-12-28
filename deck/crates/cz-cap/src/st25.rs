@@ -115,8 +115,9 @@ const FC_HZ: u64 = 13_560_000;
 const FSC_TABLE: [usize; 9] = [16, 24, 32, 40, 48, 64, 96, 128, 256];
 
 #[repr(u8)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Pn532Status {
+    #[default]
     Ok = 0x00,
     Timeout = 0x01,
     Crc = 0x02,
@@ -127,6 +128,23 @@ pub enum Pn532Status {
     OpNotAllowed = 0x26,
     InvalidCmd = 0x27,
     TargetReleased = 0x29,
+}
+
+impl Pn532Status {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::Timeout => "TIMEOUT",
+            Self::Crc => "CRC",
+            Self::Parity => "PARITY",
+            Self::Framing => "FRAMING",
+            Self::InvalidParam => "PARAM",
+            Self::MfAuth => "MFAUTH",
+            Self::OpNotAllowed => "DENIED",
+            Self::InvalidCmd => "INVCMD",
+            Self::TargetReleased => "RELEASED",
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -680,7 +698,7 @@ pub fn parse_ats_params(ats: &[u8]) -> (usize, u64) {
     (fsc, fwt_us_from_fwi(fwi))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct IsoDepState {
     pub block_num: u8,
     pub fsc: usize,
