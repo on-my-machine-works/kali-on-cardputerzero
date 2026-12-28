@@ -1024,7 +1024,8 @@ pub mod cz {
         detect_gadget_dir(cfg)
     }
 
-    fn detect_gadget_dir(cfg: &Path) -> &'static str {
+    pub(crate) fn detect_gadget_dir(cfg: &Path) -> &'static str {
+        let mut disk = None;
         let mut has_net = false;
         let mut has_hid = false;
         let mut has_mtp = false;
@@ -1041,8 +1042,16 @@ pub mod cz {
                     has_hid = true;
                 } else if name.starts_with("ffs.") || name.starts_with("acm.") {
                     has_mtp = true;
+                } else if name.starts_with("mass_storage.") {
+                    // The computer can write to the loot drive, but not to an image.
+                    let ro = std::fs::read_to_string(e.path().join("lun.0/ro"));
+                    let writable = ro.is_ok_and(|ro| ro.trim() == "0");
+                    disk = Some(if writable { "loot" } else { "iso" });
                 }
             }
+        }
+        if let Some(disk) = disk {
+            return disk;
         }
         match (has_net, has_hid, has_mtp) {
             (_, _, true) => "mtp",
@@ -1059,7 +1068,7 @@ pub mod cz {
 
     /// True when a USB Ethernet gadget function (`ncm`/`ecm`/`rndis`, `10.55.0.1`) is active.
     pub fn usb_gadget_has_net() -> bool {
-        matches!(usb_gadget_mode(), "net" | "combo" | "mtp")
+        !matches!(usb_gadget_mode(), "off" | "hid")
     }
 
     fn gadget_tool() -> Option<PathBuf> {
@@ -1083,6 +1092,8 @@ pub mod cz {
         true
     }
 
+    /// The disk modes are only entered with a disk, in the USB Arsenal: from there, a step
+    /// goes to one of the ends.
     pub(crate) fn next_gadget(cur: &str, forward: bool) -> &'static str {
         let n = GADGET_MODES.len();
         let next = match (GADGET_MODES.iter().position(|&m| m == cur), forward) {
@@ -1860,6 +1871,36 @@ mod tests {
             assert_eq!(Posture::parse(text), want, "{text:?}");
         }
         assert_eq!(Posture::ALL.map(Posture::label), ["OFF", "Stealth", "Passive"]);
+    }
+
+    #[test]
+    fn a_mounted_disk_is_not_shown_as_net() {
+        use super::cz::{detect_gadget_dir, next_gadget};
+        let dir = std::env::temp_dir().join(format!("cz-gadget-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mode = |functions: &[&str], ro: Option<&str>| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in functions {
+                std::fs::create_dir_all(dir.join(name).join("lun.0")).unwrap();
+                if let Some(ro) = ro {
+                    std::fs::write(dir.join(name).join("lun.0/ro"), ro).unwrap();
+                }
+            }
+            detect_gadget_dir(&dir)
+        };
+        assert_eq!(mode(&[], None), "off");
+        assert_eq!(mode(&["ncm.usb0"], None), "net");
+        assert_eq!(mode(&["ncm.usb0", "hid.usb0"], None), "combo");
+        for with in [&["ncm.usb0", "mass_storage.0"][..], &["hid.usb0", "mass_storage.0"]] {
+            assert_eq!(mode(with, Some("1\n")), "iso", "{with:?}");
+            assert_eq!(mode(with, Some("0\n")), "loot", "{with:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!((next_gadget("iso", true), next_gadget("loot", false)), ("off", "mtp"));
+        assert_eq!((next_gadget("mtp", true), next_gadget("off", false)), ("off", "mtp"));
+        assert_eq!(next_gadget("off", true), "net");
     }
 
     #[test]
