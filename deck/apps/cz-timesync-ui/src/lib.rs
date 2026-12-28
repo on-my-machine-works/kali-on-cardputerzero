@@ -170,11 +170,24 @@ impl Inner {
         match ev {
             LinkEvent::Check(check) => self.model.set_preflight(check),
             LinkEvent::Update { fix, line, .. } => {
-                let sample = line.chars().take(72).collect();
+                let sample = line.chars().take(state::SAMPLE_CHARS).collect();
                 self.model.apply_fix(fix, Some(sample));
             }
             LinkEvent::Lost => self.model.clear_fix(),
             LinkEvent::RailRestored => self.model.toast = "Cap power restored".into(),
+        }
+    }
+
+    fn check_again(&mut self) {
+        if mock_enabled() || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
+            let chk = check_preflight(ExpectedHardware::GnssUart, mock_enabled());
+            self.model.set_preflight(chk);
+        } else {
+            self.model.toast = "Checking GPS..".into();
+            // The check that runs now answers this press too.
+            if !link_running() {
+                self.start_link();
+            }
         }
     }
 
@@ -212,21 +225,14 @@ impl Inner {
                     self.stop_link();
                     cz_kit::shutdown::quit();
                 }
-                Effect::RetryPreflight => {
-                    if mock_enabled() || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
-                        let chk = check_preflight(ExpectedHardware::GnssUart, mock_enabled());
-                        self.model.set_preflight(chk);
-                    } else {
-                        self.model.toast = "Checking GPS..".into();
-                        // The check that runs now answers this press too.
-                        if !link_running() {
-                            self.start_link();
-                        }
-                    }
-                }
+                Effect::RetryPreflight => self.check_again(),
                 Effect::EnterDemo => {
                     self.model.demo = true;
                     self.start_link();
+                }
+                Effect::StartPoll if self.model.demo && !mock_enabled() => {
+                    self.model.leave_demo();
+                    self.check_again();
                 }
                 Effect::StartPoll => self.start_link(),
                 Effect::SyncClock(epoch) => {
@@ -242,6 +248,7 @@ impl Inner {
                             .output();
                         let _ = slint::invoke_from_event_loop(move || {
                             with(|i| {
+                                i.model.syncing = false;
                                 match out {
                                     Ok(o) if o.status.success() => {
                                         i.model.synced_ok = true;

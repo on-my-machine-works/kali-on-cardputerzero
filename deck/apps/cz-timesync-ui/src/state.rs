@@ -1,9 +1,11 @@
 use std::time::{Duration, Instant};
 
 use cz_cap::gpsd::{
-    format_drift, format_utc_hms, format_utc_rfc3339, fresh_time, system_epoch_ms, FixMode, GnssFix,
+    format_drift, format_utc_hms, format_utc_rfc3339, fresh_time, system_epoch_ms, FixMode,
+    GnssFix, MAX_FIX_AGE, MAX_TIMESYNC_HDOP,
 };
 use cz_cap::PreflightCheck;
+use cz_kit::geometry::{fit_px, wrap_px};
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
@@ -11,6 +13,11 @@ use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
 pub const APP: &str = "cz-timesync";
 pub const TITLE: &str = "GNSS & Time";
+
+/// How many characters of a line of the receiver are kept, more than two lines of the panel show.
+pub const SAMPLE_CHARS: usize = 160;
+/// A line of the panel, next to its key.
+const SAMPLE_PX: u32 = 230;
 
 const SKY_COLS: &[Col] = &[("Constellation", 6, 178, false)];
 
@@ -57,6 +64,8 @@ pub struct Model {
     pub sys_epoch_ms: i64,
     pub last_sync_msg: String,
     pub synced_ok: bool,
+    /// The clock is being set. One time at a time.
+    pub syncing: bool,
     pub last_sample: String,
     pub toast: String,
     pub pre_nav: ListNav,
@@ -72,7 +81,7 @@ impl Model {
         let mut sky_nav = ListNav::table();
         sky_nav.set_len(4);
         let mut adv_nav = ListNav::detail();
-        adv_nav.set_len(5);
+        adv_nav.set_len(6);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
         let root = if preflight.ready {
@@ -90,6 +99,7 @@ impl Model {
             sys_epoch_ms: system_epoch_ms(),
             last_sync_msg: String::new(),
             synced_ok: false,
+            syncing: false,
             last_sample: String::new(),
             toast: String::new(),
             pre_nav,
@@ -132,6 +142,16 @@ impl Model {
         self.fix_at = None;
     }
 
+    /// Back to the real receiver. Nothing of the demo stays on the screen.
+    pub fn leave_demo(&mut self) {
+        self.demo = false;
+        self.clear_fix();
+        self.sys_epoch_ms = system_epoch_ms();
+        self.synced_ok = false;
+        self.last_sync_msg.clear();
+        self.last_sample.clear();
+    }
+
     /// The demo fix never gets old.
     fn fix_age(&self) -> Duration {
         match self.fix_at {
@@ -152,6 +172,9 @@ impl Model {
     }
 
     fn try_sync(&mut self) -> Vec<Effect> {
+        if self.syncing {
+            return Vec::new();
+        }
         if self.demo {
             if let Some(gps_ms) = self.fix.epoch_ms {
                 self.sys_epoch_ms = gps_ms;
@@ -162,6 +185,7 @@ impl Model {
             return Vec::new();
         }
         if let Some(epoch) = self.sync_epoch() {
+            self.syncing = true;
             vec![Effect::SyncClock(epoch)]
         } else {
             self.toast = "Need a 3D fix".into();
@@ -202,7 +226,7 @@ impl Model {
             View::Clock => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => self.try_sync(),
                 DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
-                    self.stack.push(View::Signals);
+                    self.stack.replace_top(View::Signals);
                     Vec::new()
                 }
                 DeckKey::Soft(3) => {
@@ -214,7 +238,7 @@ impl Model {
             View::Signals => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => self.try_sync(),
                 DeckKey::Left | DeckKey::Right | DeckKey::Soft(2) => {
-                    self.stack.pop();
+                    self.stack.replace_top(View::Clock);
                     Vec::new()
                 }
                 DeckKey::Soft(3) => {
@@ -240,13 +264,30 @@ impl Model {
         }
     }
 
+    /// The fix, and why the clock cannot be set from it.
+    fn headline(&self) -> (String, Tone) {
+        let kind = match self.fix.mode {
+            FixMode::Fix3D => "3D Fix",
+            FixMode::Fix2D => "2D Fix",
+            FixMode::NoFix => return ("Searching Sky".into(), Tone::Warn),
+        };
+        let why = if self.fix_age() > MAX_FIX_AGE {
+            "stale"
+        } else if self.fix.hdop.is_some_and(|h| h > MAX_TIMESYNC_HDOP) {
+            "high HDOP"
+        } else if self.fix.mode == FixMode::Fix2D {
+            return (kind.into(), Tone::Warn);
+        } else if self.sync_epoch().is_none() {
+            "no time"
+        } else {
+            return (kind.into(), Tone::Ok);
+        };
+        (format!("{kind} ({why})"), Tone::Warn)
+    }
+
     pub fn clock_view(&self) -> ClockViewData {
         let fix = &self.fix;
-        let (fix_headline, tone) = match fix.mode {
-            FixMode::Fix3D => ("3D Fix", Tone::Ok),
-            FixMode::Fix2D => ("2D Fix", Tone::Warn),
-            FixMode::NoFix => ("Searching Sky", Tone::Warn),
-        };
+        let (fix_headline, tone) = self.headline();
         let has_fix = fix.mode != FixMode::NoFix;
         let position = match (fix.lat, fix.lon) {
             (Some(lat), Some(lon)) if has_fix => format!("{lat:.5}, {lon:.5}"),
@@ -267,7 +308,7 @@ impl Model {
             None => ("-".into(), Tone::Dim),
         };
         ClockViewData {
-            fix_headline: fix_headline.into(),
+            fix_headline,
             fix_tone: tone as i32,
             gps_clock: gps_ms
                 .map(|ms| format_utc_hms(ms.div_euclid(1000)))
@@ -296,9 +337,9 @@ impl Model {
         }
 
         let close = Softkey::close(!self.stack.at_root());
-        let sync = Softkey::new("Sync").enabled(self.sync_epoch().is_some());
+        let sync = Softkey::new("Sync").enabled(self.sync_epoch().is_some() && !self.syncing);
 
-        match self.stack.current() {
+        let mut screen = match self.stack.current() {
             View::Preflight => {
                 let items = vec![
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
@@ -372,6 +413,11 @@ impl Model {
                 }
             }
             View::Advanced => {
+                let first = wrap_px(&self.last_sample, SAMPLE_PX)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "-".into());
+                let rest = self.last_sample.strip_prefix(&first).unwrap_or_default();
                 let items = vec![
                     Kv::new(
                         "HDOP",
@@ -389,14 +435,8 @@ impl Model {
                     ),
                     Kv::new("Serial", "/dev/ttyS0 @ 115200 8N1"),
                     Kv::new("Service", "gpsd (127.0.0.1:2947)"),
-                    Kv::new(
-                        "Raw Line",
-                        if self.last_sample.is_empty() {
-                            "-".into()
-                        } else {
-                            self.last_sample.clone()
-                        },
-                    ),
+                    Kv::new("Raw Line", first),
+                    Kv::new("", fit_px(rest.trim_start(), SAMPLE_PX)),
                 ];
                 Screen {
                     title: "Advanced".into(),
@@ -439,7 +479,9 @@ impl Model {
                     ..Default::default()
                 }
             }
-        }
+        };
+        screen.busy = self.syncing;
+        screen
     }
 }
 
@@ -472,7 +514,10 @@ mod tests {
         assert!(m.clock_view().drift_text.contains("In Sync"));
         m.on_key(DeckKey::Right);
         assert_eq!(m.view(), View::Signals);
+        assert_eq!(m.render().softkeys[0].label, "Close", "a tab, not a level");
         m.on_key(DeckKey::Back);
+        assert_eq!(m.view(), View::Signals);
+        m.on_key(DeckKey::Left);
         assert_eq!(m.view(), View::Clock);
         m.on_key(DeckKey::Help);
         assert_eq!(m.view(), View::Help);
@@ -483,18 +528,54 @@ mod tests {
         let mut m = Model::new(false, false, PreflightCheck::ok(ExpectedHardware::GnssUart));
         assert!(m.on_key(DeckKey::Soft(4)).is_empty());
         m.apply_fix(crate::mock_fix(), None);
+        let badge = |m: &Model| {
+            let v = m.clock_view();
+            (v.fix_headline, v.fix_tone == Tone::Ok as i32)
+        };
+        assert_eq!(badge(&m), ("3D Fix".into(), true));
         assert!(matches!(
             m.on_key(DeckKey::Soft(4))[..],
             [Effect::SyncClock(_)]
         ));
+        assert!(m.render().busy && !m.render().softkeys[4].usable());
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty(), "one time at a time");
+        m.syncing = false;
 
+        // The badge says the same as the key.
         m.fix_at = Instant::now().checked_sub(Duration::from_secs(60));
         assert!(m.on_key(DeckKey::Soft(4)).is_empty());
         assert!(!m.render().softkeys[4].usable());
+        assert_eq!(badge(&m), ("3D Fix (stale)".into(), false));
+        let mut poor = crate::mock_fix();
+        poor.hdop = Some(9.9);
+        m.fix_at = None;
+        m.apply_fix(poor, None);
+        assert!(!m.render().softkeys[4].usable());
+        assert_eq!(badge(&m), ("3D Fix (high HDOP)".into(), false));
 
         m.apply_fix(crate::mock_fix(), None);
         m.clear_fix();
         assert!(m.on_key(DeckKey::Soft(4)).is_empty());
         assert_eq!(m.clock_view().position, "-");
+    }
+
+    #[test]
+    fn a_long_raw_line_takes_two_rows_and_the_demo_leaves_nothing() {
+        let mut m = Model::new(true, false, PreflightCheck::ok(ExpectedHardware::GnssUart));
+        let line = r#"{"class":"TPV","device":"/dev/ttyS0","mode":3,"time":"2026-12-21T10:15:00.000Z","leapseconds":18}"#;
+        m.apply_fix(crate::mock_fix(), Some(line.chars().take(SAMPLE_CHARS).collect()));
+        m.on_key(DeckKey::Soft(3));
+        let Body::Detail(d) = m.render().body else {
+            panic!("a detail")
+        };
+        let raw: String = d.items[4..].iter().map(|kv| kv.value.as_str()).collect();
+        let shown = raw.strip_suffix('…').expect("the line goes on");
+        assert!(d.items.len() == 6 && shown.len() > 80 && line.starts_with(shown), "{raw}");
+        assert!(d.items.iter().all(|kv| cz_kit::geometry::row_px(&kv.value) <= SAMPLE_PX));
+
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartPoll]);
+        m.leave_demo();
+        assert_eq!((m.demo, m.fix.mode), (false, FixMode::NoFix));
+        assert!(!m.render().text().contains("TPV"));
     }
 }

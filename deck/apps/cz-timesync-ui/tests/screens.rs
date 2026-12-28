@@ -23,6 +23,8 @@ fn timesync_gui_progressive_flow_and_shots() {
     std::env::set_var("CZ_THEME", "kali-dark");
 
     // Wrong Cap attached (Cap CC1101 + NFC has no GPS).
+    // With it the app is always a demo, and Restart has nothing to look for.
+    std::env::remove_var("CZ_FIXTURE_DIR");
     std::env::set_var("CZ_MOCK_PREFLIGHT", "wrong-cap");
     {
         let app = cz_timesync_ui::App::new().unwrap();
@@ -68,6 +70,11 @@ fn timesync_gui_progressive_flow_and_shots() {
     shot::press(w, DeckKey::Soft(3)); // Adv
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
     save("3_advanced");
+
+    // Restart leaves the demo and looks for the receiver, which is not there.
+    shot::press(w, DeckKey::Soft(4));
+    assert_eq!(app.inspect(|m| (m.demo, m.view())).unwrap(), (false, View::Preflight));
+    shot::press(w, DeckKey::Soft(2));
 
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
