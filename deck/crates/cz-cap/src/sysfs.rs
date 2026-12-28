@@ -366,6 +366,10 @@ pub fn read_uart() -> UartStatus {
     }
 }
 
+pub fn is_cap_uart_enabled() -> bool {
+    read_uart().live
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockOwner {
     pub pid: u32,

@@ -48,10 +48,10 @@ pub use setup::{
     MESHTASTIC_CONFIG_PATH, MESHTASTIC_DROPIN_PATH,
 };
 pub use sysfs::{
-    emergency_teardown, ensure_nfc_spidev, exit_code_for_io, exit_code_for_msg, lock_path,
-    lock_status, power_off_header, read_grove_pins, read_rails, read_uart, set_rail,
-    spidev_nfc_present, uart_node_present, user_runtime_dir, CapLock, CapSession, LockOwner,
-    LockStatus, Rail, RailError, RailStatus, UartStatus,
+    emergency_teardown, ensure_nfc_spidev, exit_code_for_io, exit_code_for_msg,
+    is_cap_uart_enabled, lock_path, lock_status, power_off_header, read_grove_pins, read_rails,
+    read_uart, set_rail, spidev_nfc_present, uart_node_present, user_runtime_dir, CapLock,
+    CapSession, LockOwner, LockStatus, Rail, RailError, RailStatus, UartStatus,
 };
 pub use worker::{Worker, EXIT_WAIT};
 
