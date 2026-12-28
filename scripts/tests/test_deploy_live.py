@@ -13,6 +13,11 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 DEPLOY = (SCRIPTS / "deploy-live.sh").read_text()
 
 
+def fill_stock_configs(text: str) -> str:
+    cmd = ["bash", "-c", f'source "{SCRIPTS}/lib/stock-configs.sh"; fill_stock_configs']
+    return subprocess.run(cmd, input=text, capture_output=True, text=True, check=True).stdout
+
+
 class StagedInputs(unittest.TestCase):
     def test_rebuild_after_edit_add_delete_and_rename(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -25,6 +30,7 @@ class StagedInputs(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             script = shutil.copy(SCRIPTS / "cz-shell-inputs.sh", root / "scripts")
+            shutil.copytree(SCRIPTS / "lib", root / "scripts/lib")
 
             def fingerprint():
                 return subprocess.check_output([script], text=True).strip()
@@ -142,11 +148,7 @@ class DeployConfigRespectTests(unittest.TestCase):
             text=True,
         )
         cls.parse_fn = m_args.stdout
-        start = DEPLOY.index("cat > \"$TMP_BUNDLE/_deploy_helpers.sh\" <<'HELPERS'\n") + len(
-            "cat > \"$TMP_BUNDLE/_deploy_helpers.sh\" <<'HELPERS'\n"
-        )
-        end = DEPLOY.index("\nHELPERS\n", start)
-        cls.helpers = DEPLOY[start:end]
+        cls.helpers = fill_stock_configs(DEPLOY.split("<<'HELPERS'\n")[1].split("HELPERS\n")[0])
 
     def test_flag_parsing_accepts_reset_configs_before_or_after_target(self):
         def parse(*args):

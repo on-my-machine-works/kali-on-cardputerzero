@@ -15,6 +15,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CZ_OTA = REPO_ROOT / "scripts/cz-ota"
 BUILD_OTA = REPO_ROOT / "scripts/build-ota-bundle.sh"
+STOCK_CONFIGS = REPO_ROOT / "scripts/lib/stock-configs.sh"
 
 
 def extract_function(path: Path, name: str) -> str:
@@ -22,6 +23,12 @@ def extract_function(path: Path, name: str) -> str:
     m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.M | re.S)
     assert m, f"{name} not found in {path}"
     return m.group(0)
+
+
+def fill_stock_configs(text: str) -> str:
+    """What the build puts in the script that goes to the device."""
+    cmd = ["bash", "-euo", "pipefail", "-c", f'source "{STOCK_CONFIGS}"; fill_stock_configs']
+    return subprocess.run(cmd, input=text, capture_output=True, text=True, check=True).stdout
 
 
 OTA_FUNCTIONS = "".join(
@@ -35,7 +42,7 @@ OTA_FUNCTIONS = "".join(
         "record_installed_files",
     )
 )
-RESCUE_FUNCTION = extract_function(BUILD_OTA, "rescue_v013_conffiles")
+RESCUE_FUNCTION = fill_stock_configs(extract_function(BUILD_OTA, "rescue_v013_conffiles"))
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -349,26 +356,45 @@ class StockHashTests(unittest.TestCase):
     }
 
     @staticmethod
-    def table(path: Path, name: str) -> dict[str, set[str]]:
-        m = re.search(rf"^{name} = (dict\(\(\n.*?^\)\))\n", path.read_text(encoding="utf-8"), re.M | re.S)
-        assert m, f"{name} not found in {path}"
-        return {rel: hashes for rel, hashes in eval(m.group(1), {"dict": dict, "set": set}).items() if hashes}
+    def table(text: str, name: str) -> dict[str, set[str]]:
+        found = re.findall(rf"^{name} = (dict\(\(\n.*?^\)\))\n", text, re.M | re.S)
+        assert len(found) == 1, f"{name}: {len(found)}"
+        return eval(found[0], {"dict": dict})
 
-    def test_every_table_knows_what_we_ship(self):
-        deploy = REPO_ROOT / "scripts/deploy-live.sh"
-        known = self.table(CZ_OTA, "KNOWN_STOCK_SHA256")
+    def test_every_script_knows_what_we_ship(self):
+        known = self.table(CZ_OTA.read_text(encoding="utf-8"), "KNOWN_STOCK_SHA256")
         for rel, src in self.SHIPPED.items():
             self.assertIn(sha256_bytes((REPO_ROOT / src).read_bytes()), known[rel], rel)
-        for path in (BUILD_OTA, deploy):
-            self.assertEqual(self.table(path, "KNOWN_STOCK_SHA256"), known, path.name)
+        for name in ("scripts/build-ota-bundle.sh", "scripts/deploy-live.sh"):
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            self.assertNotIn("KNOWN_STOCK_SHA256 = ", text, name)
+            script = re.search(r"^fill_stock_configs > \S+ <<'(\w+)'\n(.*?)^\1\n", text, re.M | re.S)[2]
+            filled = fill_stock_configs(script)
+            self.assertEqual(self.table(filled, "KNOWN_STOCK_SHA256"), known, name)
+            before, after = script.split("@KNOWN_STOCK_SHA256@\n")
+            self.assertTrue(filled.startswith(before) and filled.endswith(after), name)
+
+    def test_a_missing_table_or_mark_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as td:
+            other = Path(td) / "cz-ota"
+            for text, table in (("a\nb\n", None), ("a\n@KNOWN_STOCK_SHA256@\n" * 2 + "b\n", None),
+                                ("a\n@KNOWN_STOCK_SHA256@\nb\n", "KNOWN_STOCK_SHA256 = {}\n"),
+                                ("a\n@KNOWN_STOCK_SHA256@\nb\n", 'KNOWN_STOCK_SHA256 = dict((\n    ("etc/x", {"0"}),\n')):
+                with self.subTest(text=text, table=table):
+                    other.write_text(CZ_OTA.read_text(encoding="utf-8") if table is None else table)
+                    cmd = f'source "{STOCK_CONFIGS}"; STOCK_CONFIGS_FROM="{other}"; fill_stock_configs'
+                    res = subprocess.run(["bash", "-euo", "pipefail", "-c", cmd], input=text, capture_output=True, text=True)
+                    self.assertEqual((res.returncode, res.stdout), (1, ""))
+                    self.assertIn("cannot fill in KNOWN_STOCK_SHA256", res.stderr)
 
     def test_retired_files_match_in_every_script(self):
-        retired = self.table(BUILD_OTA, "RETIRED_STOCK_SHA256")
+        ota = BUILD_OTA.read_text(encoding="utf-8")
+        retired = self.table(ota, "RETIRED_STOCK_SHA256")
         deploy = (REPO_ROOT / "scripts/deploy-live.sh").read_text(encoding="utf-8")
         rows = dict(re.findall(r"^(etc/\S+?):([0-9a-f,]+)$", deploy, re.M))
         rows.pop("etc/chromium.d/zz-cz-lowram")
         self.assertEqual({rel: set(hashes.split(",")) for rel, hashes in rows.items()}, retired)
-        desktop = self.table(BUILD_OTA, "LEGACY_DESKTOP_STOCK_SHA256")
+        desktop = self.table(ota, "LEGACY_DESKTOP_STOCK_SHA256")
         moved = re.search(r"^MOVED_FROM_ETC = set\(\((.*?)^\)\)", CZ_OTA.read_text(encoding="utf-8"), re.M | re.S)
         self.assertEqual(set(re.findall(r'"(etc/\S+)"', moved.group(1))), {*retired, *desktop})
         ctl = (REPO_ROOT / "scripts/cz-desktop-ctl").read_text(encoding="utf-8")

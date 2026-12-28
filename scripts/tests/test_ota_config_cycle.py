@@ -55,6 +55,11 @@ def functions(path: Path, *names: str) -> str:
     return "".join(out)
 
 
+def fill_stock_configs(text: str) -> str:
+    cmd = ["bash", "-c", f'source "{REPO}/scripts/lib/stock-configs.sh"; fill_stock_configs']
+    return subprocess.run(cmd, input=text, capture_output=True, text=True, check=True).stdout
+
+
 def one_line(path: Path, start: str) -> str:
     lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.startswith(start)]
     assert len(lines) == 1, (start, lines)
@@ -68,7 +73,7 @@ OTA = functions(
 )
 # The steps of postinstall.sh that touch the user's settings, in its order.
 POSTINSTALL = (
-    functions(BUILD_OTA, "rescue_v013_conffiles")
+    fill_stock_configs(functions(BUILD_OTA, "rescue_v013_conffiles"))
     + one_line(BUILD_OTA, "ROLLBACK_TAR=")
     + one_line(BUILD_OTA, "UPDATE_ADDED=")
     + functions(BUILD_OTA, "was_added", "link_unit", "restore_masked_units", "move_chromium_conf")

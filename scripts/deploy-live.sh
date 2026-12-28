@@ -20,6 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
 CAM_CACHE_DIR="$REPO_ROOT/cache/camera"
+source "$SCRIPT_DIR/lib/stock-configs.sh"
 
 parse_deploy_args() {
     TARGET=""
@@ -241,7 +242,7 @@ rm -rf "$SHIM_STAGE"
 cp -a "$REPO_ROOT/scripts/camera_app.wrapper" "$TMP_BUNDLE/camera-debs/camera_app.wrapper"
 cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$TMP_BUNDLE/camera-debs/rpicam.wrapper"
 
-cat > "$TMP_BUNDLE/_deploy_helpers.sh" <<'HELPERS'
+fill_stock_configs > "$TMP_BUNDLE/_deploy_helpers.sh" <<'HELPERS'
 #!/usr/bin/env bash
 
 deploy_migration_needed() {
@@ -270,38 +271,7 @@ mode = int(mode_str, 8)
 reset = (reset_flag == "1")
 ROOT = os.path.join(root_arg or "/", "")
 
-KNOWN_STOCK_SHA256 = dict((
-    ("etc/default/gpsd", {
-        "64cda65ebc52eb08665bcc8c605436db86c6917e3b382dee833bb5986af9888d",
-        "8e8284ef6c7d0b4d6ac3de6b32fd1ff927e57050f7af330edc2f567241c2cdb3",
-    }),
-    ("etc/default/earlyoom", {
-        "166c9bbbb69eda6916e32cbc5f2857a042b9a2639f23209b9e198005f5e204f2",
-    }),
-    ("etc/default/zramswap", {
-        "44a399c502dbf8682baf178055ca843d9ad03b4fbf51667c177478ce0f781e49",
-    }),
-    ("etc/umtprd/umtprd.conf", {
-        "6fd32a8144a920918d6b69ecbc1a2133b2939874f7e7dd795589f3ee68f775e9",
-        "61e6395dd66aac91a715d713a047025ede00a54b0935842686966ede30b47d34",
-    }),
-    ("etc/gtk-3.0/settings.ini", {
-        "06b9a60b2a92561f286cc1792c54926c8150c8d3a9eb1add735a125b47458e67",
-    }),
-    ("etc/xdg/mimeapps.list", {
-        "13fe1fb5aef8dca97129d709706346f4ca2172ee821fa18f5b220f45abea88b8",
-    }),
-    ("etc/initramfs-tools/modules", {
-        "42dea09196618a91511121a155f9b258e953fd29564613c0f3ca5d628279464b",
-    }),
-    ("etc/chromium.d/zz-cz-lowram", {
-        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
-    }),
-    ("etc/chromium.d/50-cz-lowram", {
-        "5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405",
-        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
-    }),
-))
+@KNOWN_STOCK_SHA256@
 
 def beside_name(rel, suffix):
     # Chromium reads every file in its folder but *.dpkg*.

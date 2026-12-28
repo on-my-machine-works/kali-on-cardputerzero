@@ -17,6 +17,7 @@ KMOD_DIR="${PREBUILT_KMOD_DIR:-$REPO_ROOT/work/prebuilt-kmod}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/output/ota}"
 PUBKEY_FILE="$REPO_ROOT/overlays/ota/ota-pub.pem"
 source "$SCRIPT_DIR/lib/drivers.sh"
+source "$SCRIPT_DIR/lib/stock-configs.sh"
 
 REBUILD=0
 for arg in "$@"; do
@@ -490,7 +491,7 @@ if [[ -x "$PAYLOAD/opt/rpi-libcamera/usr/bin/rpicam-hello" ]]; then
     ln -sfn /opt/rpi-libcamera/usr/share/rpi-camera-assets "$PAYLOAD/usr/share/rpi-camera-assets"
 fi
 
-cat > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
+fill_stock_configs > "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh" <<'POSTEOF'
 #!/usr/bin/env bash
 # Idempotent post-OTA migration hook shipped inside each signed OTA bundle so
 # devices jumping across many versions pick up new units, masks, or sysctl/udev
@@ -569,41 +570,7 @@ stamp = os.path.join(ROOT, "var/lib/cz-ota/migrations/v014-conffile-rescue.done"
 if os.path.isfile(stamp):
     raise SystemExit(0)
 
-KNOWN_STOCK_SHA256 = dict((
-    ("etc/default/gpsd", {
-        "64cda65ebc52eb08665bcc8c605436db86c6917e3b382dee833bb5986af9888d",
-        "8e8284ef6c7d0b4d6ac3de6b32fd1ff927e57050f7af330edc2f567241c2cdb3",
-    }),
-    ("etc/default/earlyoom", {
-        "166c9bbbb69eda6916e32cbc5f2857a042b9a2639f23209b9e198005f5e204f2",
-    }),
-    ("etc/default/zramswap", {
-        "44a399c502dbf8682baf178055ca843d9ad03b4fbf51667c177478ce0f781e49",
-    }),
-    ("etc/umtprd/umtprd.conf", {
-        "6fd32a8144a920918d6b69ecbc1a2133b2939874f7e7dd795589f3ee68f775e9",
-        "61e6395dd66aac91a715d713a047025ede00a54b0935842686966ede30b47d34",
-    }),
-    ("etc/gtk-3.0/settings.ini", {
-        "06b9a60b2a92561f286cc1792c54926c8150c8d3a9eb1add735a125b47458e67",
-    }),
-    ("etc/xdg/mimeapps.list", {
-        "13fe1fb5aef8dca97129d709706346f4ca2172ee821fa18f5b220f45abea88b8",
-    }),
-    ("etc/initramfs-tools/modules", {
-        "42dea09196618a91511121a155f9b258e953fd29564613c0f3ca5d628279464b",
-    }),
-    ("etc/chromium.d/zz-cz-lowram", {
-        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
-    }),
-    ("etc/chromium.d/50-cz-lowram", {
-        "5f3e3d60950ec84cb30cd2f28efd2403b5aa4575862639c6698fed08d3850405",
-        "292ebdb6bf9c8b4e846c6520aed3c2de9a78b2a46d4665fd21216126522b9305",
-    }),
-    ("etc/bluetooth/main.conf", set()),
-    ("etc/zsh/zshrc", set()),
-    ("etc/bash.bashrc", set()),
-))
+@KNOWN_STOCK_SHA256@
 
 LEGACY_DESKTOP_STOCK_SHA256 = dict((
     ("etc/czctl/desktop/sway-config", {
@@ -648,7 +615,9 @@ def atomic_write(path, data, mode=0o644):
             except OSError:
                 pass
 
-STOCK = {**KNOWN_STOCK_SHA256, **LEGACY_DESKTOP_STOCK_SHA256, **RETIRED_STOCK_SHA256}
+# These three have no old default of ours, so every version of them is the user's.
+STOCK = {**dict.fromkeys(("etc/bluetooth/main.conf", "etc/zsh/zshrc", "etc/bash.bashrc"), ()),
+         **KNOWN_STOCK_SHA256, **LEGACY_DESKTOP_STOCK_SHA256, **RETIRED_STOCK_SHA256}
 prev_tar = os.path.join(ROOT, "var/lib/cz-ota/rollback/prev.tar.gz")
 rescued_cz_new = []
 if os.path.isfile(prev_tar):
