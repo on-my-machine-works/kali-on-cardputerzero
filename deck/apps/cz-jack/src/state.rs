@@ -1138,6 +1138,7 @@ impl Model {
             busy: self.capturing,
             progress: String::new(),
             toast: self.toast.clone(),
+            search_view: false,
             body,
         }
     }

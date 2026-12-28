@@ -34,6 +34,10 @@ export global DeckChrome {
     in-out property <bool> compact-header;
     in-out property <bool> typed-keys;
     in-out property <bool> typing-digits;
+    // On a search view the digits, and the letters when they can only be typed, start the
+    // input bar, so their tabs do not flash.
+    in-out property <bool> search-view;
+    in-out property <bool> letters-are-text;
     in-out property <string> view-title;
     in-out property <string> iface-label;
     in-out property <[DeckChip]> chips;
@@ -133,8 +137,8 @@ export component DeckScaffold inherits Window {
         let fn-keys = DeckChrome.typed-keys
             ? [Key.F4, Key.F5, Key.F6, Key.F7, Key.F8]
             : [Key.F1, Key.F2, Key.F3, Key.F4, Key.F5];
-        let digits = !DeckChrome.typing-digits;
-        let letters = !DeckChrome.typed-keys;
+        let digits = !DeckChrome.typing-digits && !DeckChrome.search-view;
+        let letters = !DeckChrome.typed-keys && !(DeckChrome.search-view && DeckChrome.letters-are-text);
         if (text == fn-keys[0] || (digits && text == "4") || (letters && (text == "z" || text == "Z"))) { return 0; }
         if (text == fn-keys[1] || (digits && text == "5") || (letters && (text == "x" || text == "X"))) { return 1; }
         if (text == fn-keys[2] || (digits && text == "6") || (letters && (text == "c" || text == "C"))) { return 2; }

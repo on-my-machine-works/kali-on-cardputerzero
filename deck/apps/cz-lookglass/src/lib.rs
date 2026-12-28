@@ -15,7 +15,7 @@ use slint::ComponentHandle;
 pub mod parse;
 pub mod state;
 
-use state::{Effect, Level, Model, Msg};
+use state::{Effect, Model, Msg};
 
 slint::include_modules!();
 
@@ -285,7 +285,7 @@ impl App {
 
         cz_kit::attach_recent!(ui, DeckChrome);
         chrome.on_deck_key(|text, ctrl, _shift, input_focused| {
-            let search_view = with(|i| i.model.level() == Level::Picker).unwrap_or(false);
+            let search_view = with(|i| i.model.search_view()).unwrap_or(false);
             let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view }) else { return false };
             with(|i| {
                 let mut out = Vec::new();

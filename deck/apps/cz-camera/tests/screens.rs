@@ -186,7 +186,8 @@ fn photos_notes_and_memos_from_end_to_end() {
         f
     };
     let key = |k| shot::press(w, k);
-    let soft = |slot| shot::press(w, DeckKey::Soft(slot));
+    // The camera takes F4..F8 or the digits, not the F1..F5 of the other apps.
+    let soft = |slot: u8| shot::type_text(w, &(4 + slot).to_string());
     let function = |k: Key| shot::type_text(w, &char::from(k).to_string());
 
     is("live", &|m| m.camera == Camera::Ready && m.focus_peak > 0.3);

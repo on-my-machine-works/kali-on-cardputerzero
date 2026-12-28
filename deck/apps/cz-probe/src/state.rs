@@ -1251,6 +1251,7 @@ impl Model {
             busy,
             progress: String::new(),
             toast: self.toast.clone(),
+            search_view: false,
             body,
         }
     }

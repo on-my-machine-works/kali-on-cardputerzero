@@ -772,6 +772,10 @@ impl Model {
     ];
     const PIVOT_COLS: &'static [Col] = &[("Token", 6, 236, false), ("Kind", 248, 56, false)];
 
+    pub fn search_view(&self) -> bool {
+        self.level() == Level::Picker
+    }
+
     pub fn render(&self) -> Screen {
         let target = self.target.as_ref().map(|t| t.value.as_str()).unwrap_or("");
         let (title, body, progress) = match self.level() {
@@ -823,6 +827,7 @@ impl Model {
             chips: self.chips(),
             softkeys: self.softkeys(),
             busy: self.busy(),
+            search_view: self.search_view(),
             progress,
             toast: self.toast.clone(),
             body,

@@ -767,6 +767,7 @@ impl Model {
             busy: self.running,
             progress: compact_count(if raw { self.raw_pkts } else { self.total_pkts }),
             toast: self.toast.clone(),
+            search_view: false,
             body,
         }
     }

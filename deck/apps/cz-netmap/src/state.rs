@@ -716,6 +716,10 @@ impl Model {
     const SVC_COLS: &'static [Col] = &[("Port", 6, 58, false), ("Service", 68, 72, false), ("Product / Version", 144, 164, false)];
     const HIST_COLS: &'static [Col] = &[("When (UTC)", 6, 118, false), ("Preset", 128, 38, false), ("Up", 170, 28, true)]; // not-a-panel-dimension
 
+    pub fn search_view(&self) -> bool {
+        self.level() == Level::Profiles
+    }
+
     pub fn render(&self) -> Screen {
         let (title, body) = match self.level() {
             Level::Live => {
@@ -795,6 +799,7 @@ impl Model {
             chips,
             softkeys: self.softkeys(),
             busy: self.running,
+            search_view: self.search_view(),
             progress: match (&self.progress, self.running) {
                 (Some((_, p)), true) => format!("{p:.0}%"),
                 _ => String::new(),

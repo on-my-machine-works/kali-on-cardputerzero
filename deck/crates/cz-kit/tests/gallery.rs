@@ -145,7 +145,8 @@ fn chrome_geometry_and_keys() {
     let sink = got.clone();
     let chrome = ui.global::<DeckChrome>();
     chrome.on_deck_key(move |text, ctrl, _shift, input_focused| {
-        let ctx = KeyCtx { input_focused, search_view: false };
+        let search_view = weak.unwrap().global::<DeckChrome>().get_search_view();
+        let ctx = KeyCtx { input_focused, search_view };
         let Some(k) = keys::map(&text, ctrl, ctx) else { return false };
         sink.borrow_mut().push(k);
         if k == DeckKey::Search {
@@ -204,6 +205,21 @@ fn chrome_geometry_and_keys() {
             DeckKey::Soft(4),
         ]
     );
+    got.borrow_mut().clear();
+
+    // On a search view a typed digit starts the input bar, so no tab flashes.
+    chrome.set_search_view(true);
+    chrome.set_letters_are_text(true);
+    shot::type_text(ui.window(), "4ax");
+    assert_eq!(chrome.get_pressed_slot(), -1);
+    assert_eq!(
+        got.borrow().as_slice(),
+        &[DeckKey::TypeChar('4'), DeckKey::TypeChar('a'), DeckKey::TypeChar('x')]
+    );
+    got.borrow_mut().clear();
+    shot::press(ui.window(), DeckKey::Soft(0));
+    assert_eq!(got.borrow().as_slice(), &[DeckKey::Soft(0)]);
+    chrome.set_search_view(false);
     got.borrow_mut().clear();
 
     // Ctrl+K focuses the input bar; letters become text, arrows still navigate.

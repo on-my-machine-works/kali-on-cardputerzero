@@ -6,13 +6,16 @@
 //! Keyboard mode (`direct_kbd`) and `:8899` Web KVM / desktop Wayland input:
 //!
 //! * D-pad and F/Z/X/C arrive as arrow keys from czctl (or letters directly on
-//!   desktop); soft keys 4..8 arrive as `z x c v b` (`F1..F5` with Fn) from
-//!   czctl or digits `4..8` directly on desktop.
+//!   desktop); soft keys 4..8 arrive as `z x c v b` from czctl or digits
+//!   `4..8` directly on desktop, and as `F1..F5` for an app whose manifest has
+//!   `fn_softkeys = true`.
 //! * On a search/picker view (`KeyCtx::search_view == true`), pressing
-//!   `Ctrl+K` or `/` returns [`DeckKey::Search`], and typing any non-wire
-//!   target character in `czctl` `Ctrl+K` KBD mode (where czctl itself consumed
+//!   `Ctrl+K` or `/` returns [`DeckKey::Search`], and typing a target
+//!   character in `czctl` `Ctrl+K` KBD mode (where czctl itself consumed
 //!   `Ctrl+K` to toggle KBD mode) returns [`DeckKey::TypeChar`] so the inline
-//!   input bar activates on the very first keystroke.
+//!   input bar activates on the very first keystroke. The digits `4..8` are
+//!   text there: czctl never forwards the panel's own keys as digits. The
+//!   letters `z x c v b` are text only when [`letters_are_text`] says so.
 
 use slint::platform::Key;
 
@@ -59,9 +62,38 @@ fn is_target_lead(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')
 }
 
+/// Set by czctl for an app with `fn_softkeys = true`.
+const FN_SOFTKEYS_ENV: &str = "FLIPCTL_FN_SOFTKEYS";
+
+/// Whether `z x c v b` can only have been typed. Under czctl they are also what the
+/// panel's soft keys send, unless it sends those as `F1..F5`.
+pub fn letters_are_text() -> bool {
+    use std::sync::OnceLock;
+    static TEXT: OnceLock<bool> = OnceLock::new();
+    *TEXT.get_or_init(|| {
+        std::env::var_os("FLIPCTL_HOSTED").is_none() || std::env::var_os(FN_SOFTKEYS_ENV).is_some()
+    })
+}
+
+/// The character that starts the input bar of a search view although the panel
+/// contract has a key for it.
+fn typed_lead(text: &str, letters: bool) -> Option<char> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    match c.to_ascii_lowercase() {
+        'a' | '4'..='8' => Some(c),
+        'z' | 'x' | 'c' | 'v' | 'b' if letters => Some(c),
+        _ => None,
+    }
+}
+
 /// Map one Slint key event to a [`DeckKey`]. `None` means "not ours": let the
 /// event continue (to the input bar's TextInput, typically).
 pub fn map(text: &str, ctrl: bool, ctx: KeyCtx) -> Option<DeckKey> {
+    map_with(text, ctrl, ctx, letters_are_text())
+}
+
+fn map_with(text: &str, ctrl: bool, ctx: KeyCtx, letters: bool) -> Option<DeckKey> {
     if is(text, Key::UpArrow) {
         return Some(DeckKey::Up);
     }
@@ -111,6 +143,11 @@ pub fn map(text: &str, ctrl: bool, ctx: KeyCtx) -> Option<DeckKey> {
     if text == "/" && ctx.search_view {
         return Some(DeckKey::Search);
     }
+    if ctx.search_view {
+        if let Some(c) = typed_lead(text, letters) {
+            return Some(DeckKey::TypeChar(c));
+        }
+    }
     use flipctl_app::Key as P;
     if let Some(panel_key) = P::from_slint(text) {
         return match panel_key {
@@ -150,7 +187,8 @@ pub fn text_of(key: DeckKey) -> String {
         DeckKey::Enter => k(Key::Return),
         DeckKey::Back => k(Key::Backspace),
         DeckKey::Esc => k(Key::Escape),
-        DeckKey::Soft(n) => ((b'4' + n.min(4)) as char).to_string(),
+        // The one form that is a soft key on every view.
+        DeckKey::Soft(n) => k([Key::F1, Key::F2, Key::F3, Key::F4, Key::F5][usize::from(n.min(4))]),
         DeckKey::Help => "?".into(),
         DeckKey::Search => "k".into(),
         DeckKey::TypeChar(c) => c.to_string(),
@@ -219,6 +257,7 @@ mod tests {
     fn softkeys_4_to_8() {
         for n in 0..5u8 {
             assert_eq!(map(&text_of(DeckKey::Soft(n)), false, IDLE), Some(DeckKey::Soft(n)));
+            assert_eq!(map(&(4 + n).to_string(), false, IDLE), Some(DeckKey::Soft(n)));
         }
         assert_eq!(map(" ", false, IDLE), Some(DeckKey::Enter));
         assert_eq!(map("q", false, IDLE), Some(DeckKey::Back));
@@ -234,11 +273,33 @@ mod tests {
         assert_eq!(map("/", false, SEARCH), Some(DeckKey::Search));
         assert_eq!(map("1", false, SEARCH), Some(DeckKey::TypeChar('1')));
         assert_eq!(map("g", false, SEARCH), Some(DeckKey::TypeChar('g')));
-        assert_eq!(
-            map("4", false, SEARCH),
-            Some(DeckKey::Soft(0)),
-            "softkeys still work on search view"
-        );
+    }
+
+    #[test]
+    fn a_search_view_types_the_leads_that_are_keys_elsewhere() {
+        for t in ["a", "A", "4", "5", "6", "7", "8"] {
+            let c = t.chars().next().unwrap();
+            for letters in [false, true] {
+                assert_eq!(map_with(t, false, SEARCH, letters), Some(DeckKey::TypeChar(c)), "{t}");
+            }
+        }
+        for (n, t) in ["z", "x", "c", "v", "b"].into_iter().enumerate() {
+            let c = t.chars().next().unwrap();
+            assert_eq!(map_with(t, false, SEARCH, true), Some(DeckKey::TypeChar(c)), "{t}");
+            let soft = Some(DeckKey::Soft(n as u8));
+            assert_eq!(map_with(t, false, SEARCH, false), soft, "{t}: the panel's key sends it too");
+            assert_eq!(map_with(t, false, IDLE, true), soft, "{t}");
+        }
+        assert_eq!(map("`", false, SEARCH), None, "push-to-talk starts no target");
+        for n in 0..5u8 {
+            for letters in [false, true] {
+                let f_key = text_of(DeckKey::Soft(n));
+                assert_eq!(map_with(&f_key, false, SEARCH, letters), Some(DeckKey::Soft(n)));
+            }
+        }
+        assert_eq!(map("k", false, SEARCH), Some(DeckKey::Up));
+        assert_eq!(map("q", false, SEARCH), Some(DeckKey::Back));
+        assert_eq!(map(" ", false, SEARCH), Some(DeckKey::Enter));
     }
 
     #[test]

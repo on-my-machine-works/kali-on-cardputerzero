@@ -31,7 +31,7 @@ macro_rules! attach_recent {
                     Some(DeckKey::End) => recent.move_by(isize::MAX),
                     Some(DeckKey::Left) => recent.cycle(-1),
                     Some(DeckKey::Right) => recent.cycle(1),
-                    Some(DeckKey::Esc | DeckKey::Back) => {
+                    Some(DeckKey::Esc | DeckKey::Back | DeckKey::Soft(0)) => {
                         chrome.set_recent_filter("".into());
                         return;
                     }

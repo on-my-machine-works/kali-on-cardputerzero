@@ -144,6 +144,8 @@ pub struct Screen {
     pub chips: Vec<Chip>,
     pub softkeys: Vec<Softkey>,
     pub busy: bool,
+    /// Typed text starts the input bar here, as `KeyCtx::search_view` says to `keys::map`.
+    pub search_view: bool,
     pub progress: String,
     /// Transient strip notice ("" = none).
     pub toast: String,
@@ -238,6 +240,8 @@ macro_rules! apply_screen {
         chrome.set_chips($crate::slint_chips!(DeckChip, &s.chips));
         chrome.set_softkeys($crate::slint_softkeys!(DeckSoftkey, &s.softkeys));
         chrome.set_busy(s.busy);
+        chrome.set_search_view(s.search_view);
+        chrome.set_letters_are_text($crate::keys::letters_are_text());
         chrome.set_progress(s.progress.as_str().into());
         chrome.set_toast($crate::geometry::fit_title_px(&s.toast, $crate::screen::TOAST_PX).as_str().into());
         let v = $ui.global::<DeckView>();

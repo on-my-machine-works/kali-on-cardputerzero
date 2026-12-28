@@ -994,6 +994,7 @@ impl State {
             busy: self.busy,
             progress: self.progress.clone(),
             toast: self.toast.clone(),
+            search_view: false,
             body,
         }
     }

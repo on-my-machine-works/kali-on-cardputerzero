@@ -1528,6 +1528,7 @@ impl Model {
                     busy: self.running.is_some(),
                     progress: String::new(),
                     toast: self.toast.clone(),
+                    search_view: false,
                     body: Body::Qr(qv),
                 };
             }
@@ -1751,6 +1752,7 @@ impl Model {
             busy,
             progress: String::new(),
             toast: self.toast.clone(),
+            search_view: false,
             body,
         }
     }
