@@ -351,6 +351,8 @@ impl Model {
         self.i2c_scan = None;
         self.i2c_error = None;
         self.i2c_nav.set_len(0);
+        // The map that is open is not of this bus.
+        self.view = View::I2c;
         self.toast = format!("Bus i2c-{}", self.current_bus_num());
         out.push(Effect::RefreshArb);
     }
@@ -542,12 +544,41 @@ impl Model {
             }
             return true;
         }
+        if let DeckKey::Soft(slot) = k {
+            let keys = self.softkeys();
+            if !keys.get(usize::from(slot)).is_some_and(Softkey::usable) {
+                self.toast = self.why_not(slot).unwrap_or_default();
+                return true;
+            }
+        }
         match self.view {
             View::I2c => self.key_i2c(k, out),
             View::I2cDetail => self.key_i2c_detail(k, out),
             View::Uart => self.key_uart(k, out),
             View::UartDetail => self.key_uart_detail(k, out),
             View::Rails => self.key_rails(k, out),
+        }
+    }
+
+    /// What is missing for a soft key that cannot be used now.
+    fn why_not(&self, slot: u8) -> Option<String> {
+        let busy = |r: &PinLockReason| format!("Busy: {}", r.chip_label());
+        match (self.view, slot) {
+            (View::Rails, 4) => self.rail_blocked().map(Into::into),
+            (View::Rails, _) => None,
+            (View::Uart | View::UartDetail, _) => Some("No free UART".into()),
+            (_, 4) if self.passive => Some("Passive: scan locked".into()),
+            (_, 4) => self.i2c_lock.as_ref().map(busy),
+            (_, 3) => self
+                .i2c_scan
+                .is_none()
+                .then(|| "Scan I2C first".to_string()),
+            (View::I2c, 1) | (View::I2cDetail, 2) if self.selected_responder().is_some() => {
+                Some("[SYS] onboard addr".into())
+            }
+            (View::I2cDetail, 2) => Some("No I2C target".into()),
+            (View::I2c, 1) if self.i2c_scan.is_some() => Some("No I2C target".into()),
+            _ => Some(format!("Only i2c-{}", self.current_bus_num())),
         }
     }
 
@@ -571,17 +602,10 @@ impl Model {
                 }
             }
             DeckKey::Soft(1) => {
-                if self
-                    .selected_responder()
-                    .is_some_and(|r| r.class == ResponderClass::Ext)
-                {
+                if self.i2c_scan.is_some() {
                     self.push_selected_i2c_hub(out);
-                } else if self.buses.len() > 1 {
-                    self.cycle_bus(out);
-                } else if self.i2c_scan.is_some() {
-                    self.toast = "[SYS] onboard addr".into();
                 } else {
-                    self.toast = format!("Only i2c-{}", self.current_bus_num());
+                    self.cycle_bus(out);
                 }
             }
             DeckKey::Soft(3) => self.save_i2c_report(out),
@@ -1549,6 +1573,60 @@ mod tests {
             "the text stays"
         );
         assert!(m.softkeys().iter().all(|k| k.label != "Open tio"));
+    }
+
+    #[test]
+    fn a_soft_key_does_only_what_it_says() {
+        let mut m = sample_model(false, None);
+        m.buses.push(I2cBusInfo {
+            bus: 2,
+            adapter: "other".into(),
+            present: true,
+        });
+        let raw = include_str!("../tests/fixtures/probe/i2cdetect_1.txt");
+        let scan = parse_i2cdetect(1, raw).unwrap();
+        let sys = scan
+            .responders
+            .iter()
+            .position(|r| r.class != ResponderClass::Ext)
+            .unwrap();
+        m.apply(
+            Msg::I2cFinished {
+                bus: 1,
+                result: Ok(scan),
+            },
+            &mut Vec::new(),
+        );
+        m.i2c_nav.select(sys);
+        assert!(!m.softkeys()[1].usable());
+        assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
+        assert_eq!(
+            (m.current_bus_num(), m.toast.as_str()),
+            (1, "[SYS] onboard addr")
+        );
+        assert!(m.i2c_scan.is_some());
+
+        // On the map, the key says Bus. Its map goes with the old bus.
+        press(&mut m, DeckKey::Enter);
+        assert_eq!(
+            (m.view, m.softkeys()[1].label.as_str()),
+            (View::I2cDetail, "Bus")
+        );
+        press(&mut m, DeckKey::Soft(1));
+        assert_eq!((m.view, m.current_bus_num()), (View::I2c, 2));
+        assert!(m.i2c_scan.is_none());
+
+        for (slot, why) in [(3, "Scan I2C first"), (4, "Passive: scan locked")] {
+            m.passive = true;
+            assert!(press(&mut m, DeckKey::Soft(slot)).is_empty());
+            assert_eq!(m.toast, why);
+        }
+        m.view = View::Uart;
+        m.uart_disc.usable.clear();
+        for slot in [1, 3, 4] {
+            assert!(press(&mut m, DeckKey::Soft(slot)).is_empty());
+            assert_eq!(m.toast, "No free UART");
+        }
     }
 
     #[test]
