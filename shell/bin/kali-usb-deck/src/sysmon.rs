@@ -399,6 +399,21 @@ fn buttons(page: View) -> [&'static str; 5] {
     ]
 }
 
+#[derive(Debug, PartialEq)]
+enum Leave {
+    Close,
+    /// The app goes on, and keeps its history.
+    Background,
+}
+
+fn leaves(key: Key) -> Option<Leave> {
+    match key {
+        Key::Escape => Some(Leave::Close),
+        Key::Back => Some(Leave::Background),
+        _ => None,
+    }
+}
+
 /// The page a key asks for: its soft key, or Left and Right through all four.
 fn page_for(key: Key, page: View) -> View {
     match key {
@@ -603,12 +618,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
             return;
         }
         let mut m = pressed.borrow_mut();
-        match key {
-            Key::Escape | Key::Back => {
+        match leaves(key) {
+            Some(Leave::Close) => {
                 let _ = slint::quit_event_loop();
                 return;
             }
-            _ => {}
+            Some(Leave::Background) => return flipctl_app::leave(),
+            None => {}
         }
         m.scroll(key);
         let page = page_for(key, m.page);
@@ -684,6 +700,13 @@ mod tests {
         sort_processes(&mut two);
         assert_eq!(one, two);
         assert_eq!(one.iter().map(|p| p.0).collect::<Vec<_>>(), [5, 4, 3, 9]);
+    }
+
+    #[test]
+    fn back_keeps_the_app_and_only_close_ends_it() {
+        assert_eq!(leaves(Key::Back), Some(Leave::Background));
+        assert_eq!(leaves(Key::Escape), Some(Leave::Close));
+        assert_eq!(leaves(Key::Down), None);
     }
 
     #[test]
