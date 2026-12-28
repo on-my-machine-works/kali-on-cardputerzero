@@ -142,11 +142,21 @@ impl Event {
 
 #[derive(Clone, Debug)]
 struct Anomaly {
+    /// Counts up, to tell two of the same kind apart.
+    seq: u64,
     t: f64,
     ev: Event,
     ip: String,
     detail: String,
     sub: String,
+}
+
+/// What a row is about. Its place changes with every packet.
+#[derive(Clone, Debug, PartialEq)]
+enum RowKey {
+    Flow(String, String),
+    Name(String, &'static str),
+    Event(u64),
 }
 
 /// One line of the raw view: a packet, or what a recording did.
@@ -181,6 +191,7 @@ pub struct Model {
     names: Vec<NameHit>,
     hosts: Vec<NameHit>,
     events: VecDeque<Anomaly>,
+    event_seq: u64,
     arp: HashMap<String, String>,
     /// Per-second (second, rx bytes, tx bytes), newest last.
     spark: VecDeque<(i64, u64, u64)>,
@@ -213,6 +224,7 @@ impl Model {
             names: Vec::new(),
             hosts: Vec::new(),
             events: VecDeque::new(),
+            event_seq: 0,
             arp: HashMap::new(),
             spark: VecDeque::new(),
             navs: [ListNav::detail(), ListNav::table(), ListNav::compact_table(), ListNav::compact_table(), ListNav::table()],
@@ -220,7 +232,7 @@ impl Model {
     }
 
     fn lens_idx(&self) -> usize {
-        Lens::ALL.iter().position(|l| *l == self.lens).unwrap_or(0)
+        self.lens as usize
     }
 
     pub fn bpf_label(&self) -> &'static str {
@@ -293,8 +305,46 @@ impl Model {
     /// Advance the clock (live mode, once a second) so rates decay when idle.
     pub fn tick(&mut self, now: f64) {
         if now > self.clock && self.running && self.lens != Lens::Raw {
-            self.clock = now;
-            self.roll_spark(Self::sec(now));
+            self.keep_rows(|m| {
+                m.clock = now;
+                m.roll_spark(Self::sec(now));
+            });
+        }
+    }
+
+    fn row_key(&self, lens: Lens) -> Option<RowKey> {
+        let nav = &self.navs[lens as usize];
+        let name = |list| nav.selected(&Self::sorted(list)).map(|n| RowKey::Name(n.name.clone(), n.kind));
+        match lens {
+            Lens::Raw => None,
+            Lens::Talkers => nav.selected(&self.ranked_talkers()).map(|t| RowKey::Flow(t.src.clone(), t.dst.clone())),
+            Lens::Names => name(&self.names),
+            Lens::Hosts => name(&self.hosts),
+            Lens::Anomalies => self.events.get(nav.sel).map(|e| RowKey::Event(e.seq)),
+        }
+    }
+
+    fn row_of(&self, key: &RowKey, lens: Lens) -> Option<usize> {
+        match key {
+            RowKey::Flow(src, dst) => self.ranked_talkers().iter().position(|t| t.src == *src && t.dst == *dst),
+            RowKey::Name(name, kind) => {
+                let list = if lens == Lens::Hosts { &self.hosts } else { &self.names };
+                Self::sorted(list).iter().position(|n| n.name == *name && n.kind == *kind)
+            }
+            RowKey::Event(seq) => self.events.iter().position(|e| e.seq == *seq),
+        }
+    }
+
+    /// `change` sorts the lists again. A cursor that left the top stays on its row.
+    fn keep_rows(&mut self, change: impl FnOnce(&mut Self)) {
+        let keys = Lens::ALL.map(|l| self.row_key(l).filter(|_| self.navs[l as usize].sel > 0));
+        change(self);
+        self.sync_navs();
+        for (lens, key) in Lens::ALL.into_iter().zip(keys) {
+            if let Some(at) = key.and_then(|k| self.row_of(&k, lens)) {
+                let nav = &mut self.navs[lens as usize];
+                nav.moved(at, nav.len);
+            }
         }
     }
 
@@ -391,7 +441,8 @@ impl Model {
     }
 
     fn event(&mut self, t: f64, ev: Event, ip: &str, detail: String, sub: String) {
-        self.events.push_front(Anomaly { t, ev, ip: ip.to_string(), detail, sub });
+        self.event_seq += 1;
+        self.events.push_front(Anomaly { seq: self.event_seq, t, ev, ip: ip.to_string(), detail, sub });
         self.events.truncate(MAX_EVENTS);
     }
 
@@ -581,12 +632,11 @@ impl Model {
 
     pub fn apply(&mut self, m: Msg) {
         match m {
-            Msg::Packets { gen, pkts } if gen == self.gen => {
+            Msg::Packets { gen, pkts } if gen == self.gen => self.keep_rows(|m| {
                 for p in &pkts {
-                    self.ingest(p);
+                    m.ingest(p);
                 }
-                self.sync_navs();
-            }
+            }),
             Msg::RawLines { gen, lines } if gen == self.gen => {
                 self.raw_pkts += lines.len() as u64;
                 for l in &lines {
@@ -1036,6 +1086,76 @@ mod tests {
 
         m.apply(Msg::Recording(Err(cz_hub::vault::LOCKED.into())));
         assert_eq!((m.toast.as_str(), m.recording), (cz_hub::vault::LOCKED, false));
+    }
+
+    fn pkt(t: f64, src: &str, len: u32) -> Pkt {
+        Pkt { t, src: src.into(), dst: "10.0.0.1".into(), len, ..Default::default() }
+    }
+
+    fn cells(m: &Model) -> Vec<String> {
+        let s = m.render();
+        let t = s.table().unwrap();
+        t.rows[t.selected as usize].cells.clone()
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_row_in_every_lens() {
+        let mut m = idle();
+        m.lens = Lens::Talkers;
+        m.start(&mut Vec::new());
+        let send = |m: &mut Model, pkts: Vec<Pkt>| m.apply(Msg::Packets { gen: 1, pkts });
+        let host = |t, name: &str| Pkt { sni: Some(name.into()), ..pkt(t, "10.0.0.7", 60) };
+        let arp = |t, n: u8| {
+            let ip = format!("10.0.0.{n}");
+            Pkt { t, arp_op: Some(2), arp_ip: ip, arp_mac: "aa:aa:aa:aa:aa:aa".into(), arp_gratuitous: true, ..Default::default() }
+        };
+
+        // The second talker falls behind three others, and then all of them go quiet.
+        send(&mut m, vec![pkt(1.0, "10.0.0.2", 900), pkt(1.0, "10.0.0.3", 500), pkt(1.0, "10.0.0.4", 100)]);
+        press(&mut m, DeckKey::Down);
+        assert_eq!(cells(&m)[0], "10.0.0.3");
+        send(&mut m, vec![pkt(2.0, "10.0.0.4", 5000), pkt(2.0, "10.0.0.5", 4000), pkt(2.0, "10.0.0.6", 3000)]);
+        assert_eq!((m.navs[1].sel, cells(&m)[0].as_str()), (4, "10.0.0.3"));
+        send(&mut m, vec![pkt(6.5, "10.0.0.3", 10)]);
+        assert_eq!(cells(&m)[0], "10.0.0.3");
+        m.tick(8.0);
+        assert_eq!((m.navs[1].sel, cells(&m)[0].as_str()), (0, "10.0.0.3"), "the only one that still sends");
+
+        send(&mut m, vec![host(9.0, "a.example"), host(10.0, "b.example"), host(11.0, "c.example")]);
+        m.lens = Lens::Hosts;
+        press(&mut m, DeckKey::Down);
+        assert_eq!(cells(&m)[0], "b.example");
+        send(&mut m, vec![host(12.0, "d.example"), host(13.0, "a.example")]);
+        assert_eq!((m.navs[3].sel, cells(&m)[0].as_str()), (3, "b.example"));
+        send(&mut m, vec![host(14.0, "b.example")]);
+        assert_eq!((m.navs[3].sel, cells(&m)[0].as_str()), (0, "b.example"));
+
+        send(&mut m, vec![arp(15.0, 1), arp(16.0, 2), arp(17.0, 3)]);
+        m.lens = Lens::Anomalies;
+        press(&mut m, DeckKey::Down);
+        assert!(cells(&m)[2].starts_with("10.0.0.2 "));
+        // The same event again is another row.
+        send(&mut m, vec![arp(18.0, 2), arp(19.0, 9)]);
+        assert_eq!(m.navs[4].sel, 3);
+        assert_eq!(cells(&m)[0], "00:00:16");
+        let out = press(&mut m, DeckKey::Enter);
+        assert!(matches!(&out[..], [Effect::Publish(t)] if t[0].value == "10.0.0.2"), "{out:?}");
+
+        // From the top it follows what is new.
+        press(&mut m, DeckKey::Home);
+        send(&mut m, vec![arp(20.0, 8)]);
+        assert!(cells(&m)[2].starts_with("10.0.0.8 "));
+    }
+
+    #[test]
+    fn the_names_keep_their_cursor_too() {
+        let mut m = model();
+        m.lens = Lens::Names;
+        press(&mut m, DeckKey::End);
+        let at = cells(&m);
+        m.apply(Msg::Packets { gen: 1, pkts: pkts("tshark_ek_fields_ext.jsonl").into_iter().map(|p| Pkt { t: p.t + 100.0, names: p.names.iter().map(|n| format!("x-{n}")).collect(), ..p }).collect() });
+        assert_eq!(cells(&m), at);
+        assert!(m.names.len() > m.navs[2].rows);
     }
 
     #[test]
