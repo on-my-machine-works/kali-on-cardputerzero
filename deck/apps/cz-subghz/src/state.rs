@@ -9,7 +9,9 @@ use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
-use crate::bands::{format_mhz, BandPreset, FifoPacket, FifoPreset, SweepSample, SWEEP_BINS};
+use crate::bands::{
+    format_mhz, BandPreset, FifoPacket, FifoPreset, SweepSample, DEFAULT_SQUELCH_DBM, SWEEP_BINS,
+};
 use crate::ook::{
     build_wave_bars, FixedCode24, OokBadge, OokBurst, Rtl433Decode, WaveBar, MAX_OOK_BURSTS,
 };
@@ -99,6 +101,7 @@ pub struct Model {
     pub selected_packet: Option<FifoPacket>,
     pub ook_bursts: Vec<OokBurst>,
     pub selected_ook: Option<OokBurst>,
+    pub ook_noise_count: u32,
     pub qr_from_ook: bool,
     pub qr_frame_idx: usize,
     pub interlock: TxInterlock,
@@ -144,7 +147,7 @@ impl Model {
             band,
             preset: FifoPreset::default(),
             last_fsk_preset: FifoPreset::default(),
-            squelch_dbm: -85,
+            squelch_dbm: DEFAULT_SQUELCH_DBM,
             live_dbm: vec![RSSI_MIN_DBM; SWEEP_BINS],
             peak_dbm: vec![RSSI_MIN_DBM; SWEEP_BINS],
             peak_freq_hz: band.center_hz(),
@@ -153,6 +156,7 @@ impl Model {
             selected_packet: None,
             ook_bursts: Vec::new(),
             selected_ook: None,
+            ook_noise_count: 0,
             qr_from_ook: false,
             qr_frame_idx: 0,
             interlock: TxInterlock::new(),
@@ -278,6 +282,15 @@ impl Model {
             self.packets.pop();
         }
         self.pkt_nav.set_len(self.packets.len());
+    }
+
+    /// Whether the burst belongs in the list. Counts those that do not.
+    pub fn admits_ook(&mut self, burst: &OokBurst) -> bool {
+        let coherent = burst.is_coherent();
+        if !coherent {
+            self.ook_noise_count = self.ook_noise_count.saturating_add(1);
+        }
+        coherent
     }
 
     pub fn record_ook_burst(&mut self, burst: OokBurst) {

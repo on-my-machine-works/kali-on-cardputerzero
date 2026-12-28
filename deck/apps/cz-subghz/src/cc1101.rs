@@ -40,6 +40,10 @@ const STATUS_MARCSTATE: u8 = 0x35;
 const STATUS_RXBYTES: u8 = 0x3B;
 const STATUS_TXBYTES: u8 = 0x3A;
 
+/// 2.6 ms together: a mark and the longest data gap of the usual remotes and sensors.
+const RSSI_RETRIES: u32 = 13;
+const RSSI_RETRY_PAUSE: Duration = Duration::from_micros(200);
+
 const PA_MODERATE: [u8; 8] = [0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 const PA_SILENT: [u8; 8] = [0u8; 8];
 
@@ -335,6 +339,27 @@ impl Cc1101Radio {
         Ok(())
     }
 
+    fn rssi_dbm(&self) -> i16 {
+        rssi_byte_to_dbm(self.read_status(STATUS_RSSI))
+    }
+
+    /// The RSSI for one chunk of edges. OOK has no carrier in a gap, so in an open burst a
+    /// reading below `hold_dbm` is repeated for the length of a long symbol.
+    fn chunk_rssi_dbm(&self, hold_dbm: Option<i16>) -> i16 {
+        let mut best = self.rssi_dbm();
+        let Some(hold) = hold_dbm else {
+            return best;
+        };
+        for _ in 0..RSSI_RETRIES {
+            if best >= hold {
+                break;
+            }
+            thread::sleep(RSSI_RETRY_PAUSE);
+            best = best.max(self.rssi_dbm());
+        }
+        best
+    }
+
     pub fn poll_ook_bursts(
         &mut self,
         band: BandPreset,
@@ -363,11 +388,16 @@ impl Cc1101Radio {
             None => return Err("CC1101 GDO0 edge line is not open".into()),
         };
 
-        let rssi_dbm = rssi_byte_to_dbm(self.read_status(STATUS_RSSI));
         let mut out = Vec::new();
-        if has_edges {
+        if !has_edges {
+            seg.observe_ambient(self.rssi_dbm(), squelch_dbm);
+        } else {
             for _ in 0..32 {
                 ev_buf.clear();
+                // The edges wait in the kernel, but the carrier that made them may be gone:
+                // every chunk is judged by its own reading.
+                let rssi_dbm = self.chunk_rssi_dbm(seg.hold_dbm());
+                seg.observe_ambient(rssi_dbm, squelch_dbm);
                 let res = match self.gdo0.as_mut() {
                     Some(line) => line.read_events(ev_buf),
                     None => break,
@@ -622,6 +652,7 @@ mod tests {
             assert_eq!(r[0x08], 0x32);
             assert_eq!(r[0x12], 0x30);
             assert_eq!(r[0x1B], 0x07);
+            assert_eq!(r[0x1C], 0x10);
             assert_eq!(r[0x1D], 0x92);
         }
     }

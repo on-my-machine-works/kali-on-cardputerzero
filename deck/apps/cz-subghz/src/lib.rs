@@ -319,11 +319,16 @@ pub fn ook_once(band: BandPreset, squelch_dbm: i16, mock: bool, timeout_ms: u64)
     let mut seg = ook::OokSegmenter::new();
     let mut ev_buf = Vec::with_capacity(64);
     let mut bursts = Vec::new();
+    let mut noise = 0u32;
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(timeout_ms) {
         match radio.poll_ook_bursts(band, squelch_dbm, &mut seg, &mut ev_buf) {
             Ok(batch) => {
                 for mut b in batch {
+                    if !b.is_coherent() {
+                        noise += 1;
+                        continue;
+                    }
                     b.rtl433 = ook::decode_with_rtl433(&b);
                     bursts.push(b);
                 }
@@ -345,7 +350,7 @@ pub fn ook_once(band: BandPreset, squelch_dbm: i16, mock: bool, timeout_ms: u64)
         ok: true,
         mock: false,
         message: format!(
-            "{} OOK burst(s) captured on {}",
+            "{} OOK burst(s) captured on {}, {noise} noise burst(s) ignored",
             bursts.len(),
             band.antenna_label()
         ),
@@ -419,7 +424,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
         });
     }
     if args.iter().any(|a| a == "--ook-once") {
-        let rep = ook_once(band, -85, mock, 1500);
+        let rep = ook_once(band, bands::DEFAULT_SQUELCH_DBM, mock, 1500);
         if as_json {
             println!("{}", serde_json::to_string_pretty(&rep).unwrap());
         } else {
@@ -578,6 +583,9 @@ mod gui {
         }
 
         fn ingest_ook_burst(&mut self, mut burst: OokBurst) {
+            if !self.model.admits_ook(&burst) {
+                return;
+            }
             if let Some(tx) = &self.decode_tx {
                 let queued = burst.clone();
                 if tx.try_send(queued).is_ok() {

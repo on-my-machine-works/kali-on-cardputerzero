@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub const SWEEP_BINS: usize = 48;
 pub const CC1101_XTAL_HZ: u64 = 26_000_000;
 pub const CC1101_NREGS: usize = 0x2F;
+/// Above the noise of a CC1101 with its gain at maximum, which reads -82 to -90 dBm indoors.
+pub const DEFAULT_SQUELCH_DBM: i16 = -78;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BandPreset {
@@ -223,7 +225,7 @@ impl FifoPreset {
         r[0x18] = 0x18; // MCSM0: auto-cal on IDLE->RX
         r[0x19] = 0x14; // FOCCFG: disable FOC per TI DN022 for ASK/OOK
         r[0x1B] = 0x07; // AGCCTRL2: 42 dB target amplitude
-        r[0x1C] = 0x00; // AGCCTRL1: LNA2 first, relative CS disabled
+        r[0x1C] = 0x10; // AGCCTRL1: LNA2 first, carrier sense at a +6 dB rise
         r[0x1D] = 0x92; // AGCCTRL0: medium hysteresis, 12 dB OOK decision boundary
         r[0x21] = 0xB6; // FREND1: RX front-end current for BW > 101 kHz
         r[0x22] = 0x11; // FREND0: OOK PA index 1 (PATABLE zeroed in RX)

@@ -15,6 +15,18 @@ use crate::cc1101::utc_hms;
 
 pub const MIN_PULSE_US: u32 = 50;
 pub const MIN_BURST_PULSES: usize = 6;
+/// Pulse pairs that a burst with a known encoding needs to pass [`OokBurst::is_coherent`].
+pub const MIN_CODED_PULSES: usize = 12;
+/// The same for a burst that only has a regular timing.
+pub const MIN_RAW_PULSES: usize = 18;
+/// Slicer chatter is this short: it is the noise that the glitch filter lets through.
+const MIN_TE_US: u32 = 90;
+/// How far a carrier must be above the ambient noise to open a burst.
+pub const NOISE_MARGIN_DB: i16 = 8;
+/// An open burst ends when the carrier is this far below the gate that opened it...
+pub const HOLD_HYSTERESIS_DB: i16 = 4;
+/// ...for this long.
+pub const CARRIER_DROP_CLOSE_US: u64 = 4_000;
 pub const BURST_GAP_CLOSE_US: u32 = 20_000;
 pub const MAX_BURST_PULSES: usize = 2_048;
 pub const MAX_BURST_WINDOW_US: u64 = 400_000;
@@ -200,6 +212,18 @@ impl OokBurst {
         }
     }
 
+    /// Whether the timing looks like a transmitter and not like receiver noise.
+    pub fn is_coherent(&self) -> bool {
+        if self.profile.te_us < MIN_TE_US {
+            return false;
+        }
+        let known =
+            self.profile.encoding != OokEncoding::RawOok || self.profile.fixed_code.is_some();
+        (known && self.pulses.len() >= MIN_CODED_PULSES)
+            || (self.pulses.len() >= MIN_RAW_PULSES
+                && has_regular_timing(&self.pulses, self.profile.te_us))
+    }
+
     pub fn badge(&self) -> OokBadge {
         if self.rtl433.is_some() {
             OokBadge::Rtl433
@@ -287,6 +311,18 @@ pub struct OokSegmenter {
     cur_rise_ns: Option<u64>,
     pending_mark: Option<(u32, u64)>,
     pulses: Vec<PulsePair>,
+    /// Average of the readings below the squelch, in 1/16 dB.
+    noise_floor_x16: Option<i32>,
+    open_gate_dbm: i16,
+    drop: Option<CarrierDrop>,
+}
+
+/// The burst as it was when the carrier went away: what follows is slicer noise.
+#[derive(Copy, Clone)]
+struct CarrierDrop {
+    since_ns: u64,
+    pulses: usize,
+    last_mark_us: Option<u32>,
 }
 
 impl Default for OokSegmenter {
@@ -304,7 +340,35 @@ impl OokSegmenter {
             cur_rise_ns: None,
             pending_mark: None,
             pulses: Vec::new(),
+            noise_floor_x16: None,
+            open_gate_dbm: 0,
+            drop: None,
         }
+    }
+
+    /// Feeds a reading to the ambient average. Only those below the squelch count, and not
+    /// the gaps of an open burst, so a signal does not raise its own gate.
+    pub fn observe_ambient(&mut self, rssi_dbm: i16, squelch_dbm: i16) {
+        if self.in_burst || rssi_dbm >= squelch_dbm {
+            return;
+        }
+        let sample = i32::from(rssi_dbm) * 16;
+        let floor = self.noise_floor_x16.map_or(sample, |f| f + (sample - f) / 8);
+        self.noise_floor_x16 = Some(floor);
+    }
+
+    pub fn noise_floor_dbm(&self) -> Option<i16> {
+        self.noise_floor_x16.map(|f| (f / 16) as i16)
+    }
+
+    pub fn gate_dbm(&self, squelch_dbm: i16) -> i16 {
+        self.noise_floor_dbm()
+            .map_or(squelch_dbm, |floor| squelch_dbm.max(floor + NOISE_MARGIN_DB))
+    }
+
+    /// The RSSI that keeps the open burst open. `None` without one.
+    pub fn hold_dbm(&self) -> Option<i16> {
+        self.in_burst.then_some(self.open_gate_dbm - HOLD_HYSTERESIS_DB)
     }
 
     pub fn reset(&mut self) {
@@ -314,6 +378,7 @@ impl OokSegmenter {
         self.cur_rise_ns = None;
         self.pending_mark = None;
         self.pulses.clear();
+        self.drop = None;
     }
 
     pub fn push_edge(
@@ -323,9 +388,47 @@ impl OokSegmenter {
         rssi_dbm: i16,
         squelch_dbm: i16,
     ) -> Option<Vec<PulsePair>> {
-        if self.in_burst && rssi_dbm > self.peak_rssi_dbm {
-            self.peak_rssi_dbm = rssi_dbm;
+        let weak = self.hold_dbm().is_some_and(|hold| rssi_dbm < hold);
+        if self.in_burst {
+            self.peak_rssi_dbm = self.peak_rssi_dbm.max(rssi_dbm);
+            if !weak {
+                self.drop = None;
+            } else if let Some(drop) = self.drop {
+                if ts_ns.saturating_sub(drop.since_ns) / 1_000 >= CARRIER_DROP_CLOSE_US {
+                    return self.close_at(drop);
+                }
+            }
         }
+        let gate_dbm = self.gate_dbm(squelch_dbm);
+        let out = self.push_pulse_edge(rising, ts_ns, rssi_dbm, gate_dbm);
+        if weak && self.in_burst && self.drop.is_none() {
+            self.drop = Some(CarrierDrop {
+                since_ns: ts_ns,
+                pulses: self.pulses.len(),
+                last_mark_us: self.pending_mark.map(|(mark_us, _)| mark_us),
+            });
+        }
+        out
+    }
+
+    fn close_at(&mut self, drop: CarrierDrop) -> Option<Vec<PulsePair>> {
+        self.pulses.truncate(drop.pulses);
+        if let Some(mark_us) = drop.last_mark_us {
+            self.pulses.push(PulsePair {
+                mark_us,
+                gap_us: BURST_GAP_CLOSE_US,
+            });
+        }
+        self.take_burst()
+    }
+
+    fn push_pulse_edge(
+        &mut self,
+        rising: bool,
+        ts_ns: u64,
+        rssi_dbm: i16,
+        gate_dbm: i16,
+    ) -> Option<Vec<PulsePair>> {
         if rising {
             if self.cur_rise_ns.is_some() {
                 return None;
@@ -345,8 +448,8 @@ impl OokSegmenter {
                     });
                     self.pending_mark = None;
                     let out = self.take_burst();
-                    if rssi_dbm >= squelch_dbm {
-                        self.start_burst(ts_ns, rssi_dbm);
+                    if rssi_dbm >= gate_dbm {
+                        self.start_burst(ts_ns, rssi_dbm, gate_dbm);
                     }
                     return out;
                 }
@@ -354,10 +457,10 @@ impl OokSegmenter {
                 return None;
             }
             if !self.in_burst {
-                if rssi_dbm < squelch_dbm {
+                if rssi_dbm < gate_dbm {
                     return None;
                 }
-                self.start_burst(ts_ns, rssi_dbm);
+                self.start_burst(ts_ns, rssi_dbm, gate_dbm);
             } else {
                 self.cur_rise_ns = Some(ts_ns);
             }
@@ -436,8 +539,10 @@ impl OokSegmenter {
         self.peak_rssi_dbm
     }
 
-    fn start_burst(&mut self, ts_ns: u64, rssi_dbm: i16) {
+    fn start_burst(&mut self, ts_ns: u64, rssi_dbm: i16, gate_dbm: i16) {
         self.in_burst = true;
+        self.open_gate_dbm = gate_dbm;
+        self.drop = None;
         self.burst_start_ns = ts_ns;
         self.peak_rssi_dbm = rssi_dbm;
         self.cur_rise_ns = Some(ts_ns);
@@ -451,6 +556,7 @@ impl OokSegmenter {
         self.burst_start_ns = 0;
         self.cur_rise_ns = None;
         self.pending_mark = None;
+        self.drop = None;
         if pulses.len() >= MIN_BURST_PULSES {
             Some(pulses)
         } else {
@@ -599,6 +705,48 @@ fn classify_encoding(pulses: &[PulsePair], te_us: u32) -> (OokEncoding, u32) {
         return (OokEncoding::Pwm1To2, 1_000_000 / (3 * te_us).max(1));
     }
     (OokEncoding::RawOok, 1_000_000 / (2 * te_us).max(1))
+}
+
+fn percent(part: usize, whole: usize) -> usize {
+    (part * 100).checked_div(whole).unwrap_or(0)
+}
+
+/// The share of `widths` that the two best groups of nearly equal widths hold together.
+fn two_cluster_percent(widths: &[u32]) -> usize {
+    let best = |left: &[u32]| {
+        left.iter()
+            .map(|&center| (center, left.iter().filter(|&&w| in_band(w, center, 86, 114)).count()))
+            .max_by_key(|&(_, n)| n)
+    };
+    let Some((center, first)) = best(widths) else {
+        return 0;
+    };
+    let rest: Vec<u32> = widths
+        .iter()
+        .copied()
+        .filter(|&w| !in_band(w, center, 86, 114))
+        .collect();
+    percent(first + best(&rest).map_or(0, |(_, n)| n), widths.len())
+}
+
+fn has_regular_timing(pulses: &[PulsePair], te_us: u32) -> bool {
+    let sync_cut = te_us.saturating_mul(6).max(3_500);
+    let body = &pulses[..pulses.len().saturating_sub(1)];
+    let (long, data): (Vec<u32>, Vec<u32>) =
+        body.iter().map(|p| p.gap_us).partition(|&gap| gap >= sync_cut);
+
+    let framed = long.iter().any(|&gap| {
+        let same = long.iter().filter(|&&g| in_band(g, gap, 92, 108)).count();
+        same >= 2 && percent(same, long.len()) >= 60
+    });
+
+    let marks: Vec<u32> = pulses.iter().map(|p| p.mark_us).collect();
+    let on_grid = |w: u32| (1..=4).any(|k| w.abs_diff(k * te_us) * 100 <= te_us * 30);
+    let hits = marks.iter().chain(&data).filter(|&&w| on_grid(w)).count();
+    let gridded = percent(hits, marks.len() + data.len()) >= 45;
+
+    // Random widths land on the grid too, but a transmitter uses only a few of them.
+    (framed || gridded) && two_cluster_percent(&marks) >= 70 && two_cluster_percent(&data) >= 65
 }
 
 fn decode_pwm_bit(p: PulsePair, te_us: u32) -> Option<u32> {
@@ -1104,6 +1252,159 @@ mod tests {
         assert_eq!(burst[2].mark_us, 350);
         assert_eq!(burst[4].gap_us, 1_050);
         assert_eq!(seg.peak_rssi_dbm(), -55);
+    }
+
+    /// Edges of `pulses` from `t_ns` on, all at `rssi`. Returns the end and what was emitted.
+    fn play(
+        seg: &mut OokSegmenter,
+        pulses: &[PulsePair],
+        mut t_ns: u64,
+        rssi: i16,
+        squelch: i16,
+    ) -> (u64, Vec<Vec<PulsePair>>) {
+        let mut out = Vec::new();
+        for p in pulses {
+            out.extend(seg.push_edge(true, t_ns, rssi, squelch));
+            t_ns += u64::from(p.mark_us) * 1_000;
+            out.extend(seg.push_edge(false, t_ns, rssi, squelch));
+            t_ns += u64::from(p.gap_us) * 1_000;
+        }
+        (t_ns, out)
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn unit(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        /// The waiting time between random events, as slicer chatter has it.
+        fn chatter_us(&mut self, mean: f64) -> u32 {
+            (f64::from(MIN_PULSE_US) - mean * (1.0 - self.unit()).ln()) as u32
+        }
+
+        fn jitter(&mut self, us: u32, percent: f64) -> u32 {
+            (f64::from(us) * (1.0 + (self.unit() - 0.5) * percent / 50.0)) as u32
+        }
+    }
+
+    fn noise(rng: &mut Rng, pairs: usize, mean: f64) -> Vec<PulsePair> {
+        (0..pairs)
+            .map(|_| PulsePair {
+                mark_us: rng.chatter_us(mean),
+                gap_us: rng.chatter_us(mean),
+            })
+            .collect()
+    }
+
+    fn burst(pulses: Vec<PulsePair>) -> OokBurst {
+        OokBurst::from_pulses(BandPreset::Mhz433, 433_920_000, -60, pulses, String::new())
+    }
+
+    #[test]
+    fn ambient_noise_raises_the_gate_but_a_signal_does_not() {
+        let mut seg = OokSegmenter::new();
+        assert_eq!(seg.gate_dbm(-78), -78);
+        for _ in 0..200 {
+            seg.observe_ambient(-101, -78);
+        }
+        assert_eq!(seg.noise_floor_dbm(), Some(-101));
+        assert_eq!(seg.gate_dbm(-78), -78, "a quiet band leaves the squelch in charge");
+
+        // A noisy place: chatter peaks at -75 dBm pass the squelch, but not the gate.
+        for _ in 0..200 {
+            seg.observe_ambient(-81, -78);
+        }
+        let floor = seg.noise_floor_dbm().unwrap();
+        assert!((-83..=-80).contains(&floor), "{floor}");
+        assert_eq!(seg.gate_dbm(-78), floor + NOISE_MARGIN_DB);
+        let remote = synth_pwm24_pulses(0xA5C309, 350, 2);
+        let (t, out) = play(&mut seg, &remote, 1_000_000, -75, -78);
+        assert!(out.is_empty() && seg.hold_dbm().is_none());
+
+        for _ in 0..200 {
+            seg.observe_ambient(-50, -78);
+        }
+        assert_eq!(seg.noise_floor_dbm(), Some(floor));
+        play(&mut seg, &remote, t, -60, -78);
+        assert_eq!(seg.hold_dbm(), Some(floor + NOISE_MARGIN_DB - HOLD_HYSTERESIS_DB));
+    }
+
+    #[test]
+    fn a_lost_carrier_ends_the_burst_without_the_chatter_after_it() {
+        let mut rng = Rng(7);
+        let mut frame = synth_pwm24_pulses(0xA5C309, 350, 1);
+        frame.last_mut().unwrap().gap_us = 700;
+        let mut seg = OokSegmenter::new();
+        let (t0, out) = play(&mut seg, &frame, 1_000_000, -55, -78);
+        assert!(out.is_empty());
+        let (_, mut out) = play(&mut seg, &noise(&mut rng, 80, 90.0), t0, -97, -78);
+        assert_eq!(out.len(), 1, "closed once, and the noise opened no other");
+        let burst = out.remove(0);
+        assert_eq!(burst.len(), 25);
+        assert_eq!(burst[..24], frame[..24]);
+        assert_eq!(burst[24].mark_us, 350);
+        assert!(seg.hold_dbm().is_none());
+
+        // Four dB of fading is no lost carrier, and neither are the gaps between marks.
+        let mut seg = OokSegmenter::new();
+        let (t, out) = play(&mut seg, &frame, 1_000_000, -77, -78);
+        let (mut t, more) = play(&mut seg, &frame, t, -81, -78);
+        assert!(out.is_empty() && more.is_empty() && seg.hold_dbm().is_some());
+        for p in &frame {
+            assert!(seg.push_edge(true, t, -60, -78).is_none());
+            t += u64::from(p.mark_us) * 1_000;
+            assert!(seg.push_edge(false, t, -110, -78).is_none());
+            t += 11_000_000;
+        }
+        assert!(seg.hold_dbm().is_some());
+    }
+
+    #[test]
+    fn the_gate_rejects_noise_and_keeps_remotes_and_sensors() {
+        let mut rng = Rng(0x5EED);
+        for mean in [30.0, 60.0, 150.0, 400.0, 1_200.0] {
+            for pairs in [8, 12, 20, 60, 300] {
+                let passed = (0..300)
+                    .filter(|_| burst(noise(&mut rng, pairs, mean)).is_coherent())
+                    .count();
+                assert!(passed <= 3, "{passed} of 300 noise bursts, {pairs} pairs, mean {mean} us");
+            }
+        }
+
+        let ppm = synth_nexus_th_pulses(42, 1, 215, 58);
+        let manchester: Vec<PulsePair> = [(400, 400), (400, 800), (800, 400), (400, 400), (800, 800)]
+            .into_iter()
+            .cycle()
+            .take(40)
+            .map(|(mark_us, gap_us)| PulsePair { mark_us, gap_us })
+            .collect();
+        for (name, pulses) in [
+            ("remote", synth_pwm24_pulses(0xA5C309, 350, 4)),
+            ("one press", synth_pwm24_pulses(0x5A3C02, 568, 1)),
+            ("weather", ppm.clone()),
+            ("one frame", ppm[..37].to_vec()),
+            ("manchester", manchester),
+        ] {
+            for _ in 0..200 {
+                let real = pulses
+                    .iter()
+                    .map(|p| PulsePair {
+                        mark_us: rng.jitter(p.mark_us, 9.0),
+                        gap_us: rng.jitter(p.gap_us, 9.0),
+                    })
+                    .collect();
+                assert!(burst(real).is_coherent(), "{name}");
+            }
+        }
+        for b in demo_ook_bursts(BandPreset::Mhz433) {
+            assert!(b.is_coherent(), "{}", b.row_title());
+        }
+        assert!(!burst(synth_pwm24_pulses(0xA5C309, 350, 1)[..11].to_vec()).is_coherent());
     }
 
     #[test]
