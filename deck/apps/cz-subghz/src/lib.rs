@@ -63,6 +63,14 @@ pub struct FifoReport {
     pub message: String,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct OokReport {
+    pub ok: bool,
+    pub mock: bool,
+    pub bursts: Vec<OokBurst>,
+    pub message: String,
+}
+
 pub fn mock_enabled() -> bool {
     if std::env::var("CZ_MOCK_HW").is_ok_and(|v| {
         matches!(
@@ -274,6 +282,75 @@ pub fn fifo_once(band: BandPreset, preset: FifoPreset, mock: bool, timeout_ms: u
     }
 }
 
+pub fn ook_once(band: BandPreset, squelch_dbm: i16, mock: bool, timeout_ms: u64) -> OokReport {
+    if mock {
+        let mut bursts = ook::demo_ook_bursts(band);
+        for b in &mut bursts {
+            b.rtl433 = ook::decode_with_rtl433(b);
+        }
+        return OokReport {
+            ok: true,
+            mock: true,
+            message: format!("{} mock OOK burst(s)", bursts.len()),
+            bursts,
+        };
+    }
+    let mut radio = match Cc1101Radio::open() {
+        Ok(r) => r,
+        Err(e) => {
+            return OokReport {
+                ok: false,
+                mock: false,
+                bursts: Vec::new(),
+                message: e.to_string(),
+            };
+        }
+    };
+    if let Err(e) = radio.enter_ook_rx(band) {
+        return OokReport {
+            ok: false,
+            mock: false,
+            bursts: Vec::new(),
+            message: e,
+        };
+    }
+    let mut seg = ook::OokSegmenter::new();
+    let mut ev_buf = Vec::with_capacity(64);
+    let mut bursts = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(timeout_ms) {
+        match radio.poll_ook_bursts(band, squelch_dbm, &mut seg, &mut ev_buf) {
+            Ok(batch) => {
+                for mut b in batch {
+                    b.rtl433 = ook::decode_with_rtl433(&b);
+                    bursts.push(b);
+                }
+                if bursts.len() >= 8 {
+                    break;
+                }
+            }
+            Err(e) => {
+                return OokReport {
+                    ok: false,
+                    mock: false,
+                    bursts,
+                    message: e,
+                };
+            }
+        }
+    }
+    OokReport {
+        ok: true,
+        mock: false,
+        message: format!(
+            "{} OOK burst(s) captured on {}",
+            bursts.len(),
+            band.antenna_label()
+        ),
+        bursts,
+    }
+}
+
 fn parse_band(args: &[String]) -> BandPreset {
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -293,7 +370,7 @@ fn parse_band(args: &[String]) -> BandPreset {
 pub fn cli(args: &[String]) -> Option<i32> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  cz-deck --subghz [--mock]\n  cz-deck --subghz --probe [--json] [--mock]\n  cz-deck --subghz --sweep-once [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --fifo-once  [--band 315|433|868|915] [--json] [--mock]"
+            "Usage:\n  cz-deck --subghz [--mock]\n  cz-deck --subghz --probe [--json] [--mock]\n  cz-deck --subghz --sweep-once [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --fifo-once  [--band 315|433|868|915] [--json] [--mock]\n  cz-deck --subghz --ook-once   [--band 315|433|868|915] [--json] [--mock]"
         );
         return Some(0);
     }
@@ -328,6 +405,19 @@ pub fn cli(args: &[String]) -> Option<i32> {
     }
     if args.iter().any(|a| a == "--fifo-once") {
         let rep = fifo_once(band, FifoPreset::default(), mock, 1200);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        } else {
+            println!("{}", rep.message);
+        }
+        return Some(if rep.ok {
+            0
+        } else {
+            exit_code_for_msg(&rep.message)
+        });
+    }
+    if args.iter().any(|a| a == "--ook-once") {
+        let rep = ook_once(band, -85, mock, 1500);
         if as_json {
             println!("{}", serde_json::to_string_pretty(&rep).unwrap());
         } else {
