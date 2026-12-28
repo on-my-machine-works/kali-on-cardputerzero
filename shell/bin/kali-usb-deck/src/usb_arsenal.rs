@@ -16,11 +16,23 @@ enum Tab {
     Log,
 }
 
+/// A payload can repeat a line 10,000 times: only the last lines stay.
+const LOG_LINES: usize = 400;
+
 #[derive(Clone, Default)]
 struct JobState {
     running: bool,
     title: String,
     lines: Vec<String>,
+}
+
+impl JobState {
+    fn push(&mut self, line: String) {
+        if self.lines.len() >= LOG_LINES {
+            self.lines.remove(0);
+        }
+        self.lines.push(line);
+    }
 }
 
 pub struct UsbArsenal {
@@ -148,7 +160,7 @@ impl UsbArsenal {
                             continue;
                         }
                         if let Ok(mut st) = job.lock() {
-                            st.lines.push(line);
+                            st.push(line);
                         }
                         redraw();
                     }
@@ -303,7 +315,7 @@ impl App for UsbArsenal {
                     .lock()
                     .map(|s| (s.title.clone(), s.lines.clone()))
                     .unwrap_or_else(|_| ("Output".into(), Vec::new()));
-                Page::log(title, lines).id("log")
+                Page::log(title, lines).id("log").follow()
             }
         }
     }
