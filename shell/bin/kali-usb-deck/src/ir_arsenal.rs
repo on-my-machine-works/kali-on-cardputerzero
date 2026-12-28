@@ -16,8 +16,19 @@ pub(crate) struct IrSignal {
     pub(crate) name: String,
     pub(crate) carrier_hz: u32,
     pub(crate) duty_cycle: u32,
+    /// Empty for a signal that this app cannot make.
     pub(crate) pulses: Vec<u32>,
     pub(crate) label: String,
+}
+
+impl IrSignal {
+    fn unsupported(name: String, label: &str) -> Self {
+        Self { name, carrier_hz: 0, duty_cycle: 0, pulses: Vec::new(), label: label.into() }
+    }
+
+    fn can_send(&self) -> bool {
+        !self.pulses.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +205,9 @@ impl IrArsenal {
             return;
         }
         let Some(sig) = self.signals.get(idx).cloned() else { return };
+        if !sig.can_send() {
+            return self.say(format!("{}: cannot send {}", sig.name, sig.label));
+        }
         let Some(tx_path) = self.tx_dev.clone() else {
             return self.say("No IR TX node (/dev/lirc0)");
         };
@@ -301,7 +315,8 @@ impl App for IrArsenal {
             items.push(item("No signals").dim());
         } else {
             for sig in &self.signals {
-                items.push(item(&sig.name).status(&sig.label));
+                let row = item(&sig.name).status(&sig.label);
+                items.push(if sig.can_send() { row } else { row.dim() });
             }
         }
         Page::menu(items).id("ir-menu")
@@ -653,19 +668,21 @@ pub(crate) fn parse_flipper_ir(text: &str) -> Vec<IrSignal> {
         if name.is_empty() {
             continue;
         }
-        if kind == "raw" && !raw_data.is_empty() {
+        if kind == "raw" {
             if raw_data.len().is_multiple_of(2) {
                 raw_data.pop();
             }
-            if !raw_data.is_empty() {
-                out.push(IrSignal {
-                    name,
-                    carrier_hz: freq,
-                    duty_cycle: duty,
-                    label: format!("RAW {}k", freq / 1000),
-                    pulses: raw_data,
-                });
-            }
+            out.push(IrSignal {
+                name,
+                carrier_hz: freq,
+                duty_cycle: duty,
+                label: if raw_data.is_empty() {
+                    "RAW, no data".into()
+                } else {
+                    format!("RAW {}k", freq / 1000)
+                },
+                pulses: raw_data,
+            });
         } else if kind == "parsed" {
             let p_low = proto.to_ascii_lowercase();
             if p_low == "nec" {
@@ -738,7 +755,12 @@ pub(crate) fn parse_flipper_ir(text: &str) -> Vec<IrSignal> {
                     label: "SIRC".into(),
                     pulses,
                 });
+            } else {
+                let label = if proto.is_empty() { "unknown" } else { &proto };
+                out.push(IrSignal::unsupported(name, label));
             }
+        } else {
+            out.push(IrSignal::unsupported(name, "unknown"));
         }
     }
     out
@@ -747,6 +769,59 @@ pub(crate) fn parse_flipper_ir(text: &str) -> Vec<IrSignal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app(signals: Vec<IrSignal>) -> IrArsenal {
+        IrArsenal {
+            files: Vec::new(),
+            file_idx: 0,
+            signals,
+            status_msg: Arc::default(),
+            busy: Arc::default(),
+            reload: Arc::default(),
+            // A node that does not exist, so nothing can leave this computer.
+            tx_dev: Some("/nonexistent/lirc0".into()),
+            rx_dev: None,
+            passive: || false,
+        }
+    }
+
+    fn note(app: &IrArsenal) -> String {
+        app.status_msg.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn signals_that_cannot_be_sent_are_listed_with_their_protocol() {
+        let parsed = |name: &str, protocol: &str| {
+            format!("#\nname: {name}\ntype: parsed\nprotocol: {protocol}\naddress: 01 00 00 00\ncommand: 02 00 00 00\n")
+        };
+        let text = format!(
+            "Filetype: IR signals file\nVersion: 1\n{}{}{}{}{}",
+            parsed("Power", "NEC"),
+            parsed("Mute", "RC5"),
+            parsed("Up", "Kaseikyo"),
+            "#\nname: Broken\ntype: raw\nfrequency: 38000\nduty_cycle: 0.33\ndata:\n",
+            parsed("Down", "RC6"),
+        );
+        let signals = parse_flipper_ir(&text);
+        let seen: Vec<_> =
+            signals.iter().map(|s| (s.name.as_str(), s.label.as_str(), s.can_send())).collect();
+        assert_eq!(
+            seen,
+            [
+                ("Power", "NEC", true),
+                ("Mute", "RC5", false),
+                ("Up", "Kaseikyo", false),
+                ("Broken", "RAW, no data", false),
+                ("Down", "RC6", false),
+            ]
+        );
+        let mut app = app(signals);
+        let mut ui = Ui::default();
+        ui.select(2);
+        app.key(Key::Run, &mut ui);
+        assert_eq!(note(&app), "Mute: cannot send RC5");
+        assert!(!app.is_busy());
+    }
 
     #[test]
     fn passive_locks_send_and_keeps_learn() {
