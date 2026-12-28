@@ -613,11 +613,11 @@ impl State {
         match self.save_capture() {
             Ok(dir) => {
                 let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("saved");
-                self.toast = format!("Saved {}", fit(name, 11));
+                self.toast = format!("Saved {name}");
                 self.last_saved = Some(dir);
             }
             Err(e) => {
-                self.toast = cz_kit::system::save_error("Save err", &e.to_string(), 17);
+                self.toast = cz_kit::system::save_error("Not saved", &e.to_string(), 40);
             }
         }
     }
@@ -755,9 +755,10 @@ impl State {
             }
         };
         let tone = match self.step {
+            Step::DualRead if self.dual_read_error.is_some() => Tone::Bad,
             Step::DualRead if self.dual_read.as_ref().is_some_and(|r| !r.matched) => Tone::Bad,
             Step::DualRead if self.step4_unlocked() => Tone::Ok,
-            _ => Tone::Accent,
+            _ => Tone::Dim,
         };
         (fit(&text, 52), tone)
     }
@@ -907,8 +908,8 @@ impl State {
                 };
                 vec![
                     Kv::new("Verdict", fit(r.verdict(), val_cols)).tone(verdict_tone),
-                    Kv::new("Read 1", fit(&r.read1_sha256, val_cols)).tone(Tone::Fg),
-                    Kv::new("Read 2", fit(&r.read2_sha256, val_cols)).tone(verdict_tone),
+                    Kv::new("Read 1", hash_ends(&r.read1_sha256)).tone(Tone::Fg),
+                    Kv::new("Read 2", hash_ends(&r.read2_sha256)).tone(verdict_tone),
                     Kv::new(
                         "Size",
                         fit(
@@ -1012,7 +1013,7 @@ impl State {
 
     /// Build the declarative `cz_kit::screen::Screen` for the current state.
     pub fn render(&self) -> Screen {
-        let (banner, _) = self.banner();
+        let (banner, tone) = self.banner();
         let body = if self.in_detail {
             Body::Detail(
                 Detail::windowed(&self.detail_heading, &self.detail_nav, &self.detail_items)
@@ -1024,7 +1025,8 @@ impl State {
                     let rows = self.bus_rows();
                     let mut t =
                         Table::windowed(Self::BUS_COLUMNS, &self.bus_nav, |_| Row::default())
-                            .header(banner);
+                            .header(banner)
+                            .header_tone(tone);
                     t.rows = rows;
                     Body::Table(t)
                 }
@@ -1032,13 +1034,15 @@ impl State {
                     let all = self.probe_kvs();
                     let mut nav = self.probe_nav;
                     nav.set_len(all.len());
-                    Body::Detail(Detail::windowed(banner, &nav, &all).key_w(82))
+                    let d = Detail::windowed(banner, &nav, &all);
+                    Body::Detail(d.heading_tone(tone).key_w(82))
                 }
                 Step::DualRead => {
                     let all = self.read_kvs();
                     let mut nav = self.read_nav;
                     nav.set_len(all.len());
-                    Body::Detail(Detail::windowed(banner, &nav, &all).key_w(82))
+                    let d = Detail::windowed(banner, &nav, &all);
+                    Body::Detail(d.heading_tone(tone).key_w(82))
                 }
                 Step::Map => {
                     let empty = self.binwalk_error.clone().unwrap_or_else(|| {
@@ -1053,6 +1057,7 @@ impl State {
                         Table::windowed(Self::MAP_COLUMNS, &self.map_nav, |_| Row::default())
                             .bar(264, 42)
                             .header(banner)
+                            .header_tone(tone)
                             .empty(empty);
                     t.rows = rows;
                     Body::Table(t)
@@ -1163,6 +1168,14 @@ fn wrap_text(s: &str, width: usize) -> Vec<String> {
         lines.push(cur);
     }
     lines
+}
+
+/// Both ends of a digest. One that differs in its tail only must not look the same.
+fn hash_ends(h: &str) -> String {
+    if h.len() <= 32 || !h.is_ascii() {
+        return h.to_string();
+    }
+    format!("{}..{}", &h[..16], &h[h.len() - 16..])
 }
 
 fn split_hash(h: &str) -> (String, String) {
@@ -1394,6 +1407,28 @@ mod tests {
         st.begin_probe();
         st.apply_stop();
         assert_eq!((st.partitions.len(), st.binwalk_error), (4, None));
+    }
+
+    #[test]
+    fn a_difference_at_the_end_of_a_digest_shows() {
+        let one = "0123456789abcdef".repeat(4);
+        let two = format!("{}0", &one[..63]);
+        let mut st = State::new();
+        st.step = Step::DualRead;
+        st.apply_dual_read(report(&one, &two));
+        let kvs = st.read_kvs();
+        assert_eq!(kvs[1].value, "0123456789abcdef..0123456789abcdef");
+        assert_eq!(kvs[2].value, "0123456789abcdef..0123456789abcde0");
+        assert!(kvs.iter().all(|kv| cz_kit::row_px(&kv.value) <= 230));
+        let Body::Detail(d) = st.render().body else {
+            panic!()
+        };
+        assert_eq!(d.heading_tone, Some(Tone::Bad));
+        st.apply_dual_read(report(&one, &one));
+        let Body::Detail(d) = st.render().body else {
+            panic!()
+        };
+        assert_eq!(d.heading_tone, Some(Tone::Ok));
     }
 
     #[test]
