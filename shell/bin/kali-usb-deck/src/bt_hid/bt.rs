@@ -13,10 +13,10 @@
 //! `zbus::block_on`. Reports reach it over a channel and go out as notifications on
 //! their characteristic, once the host has subscribed.
 
-use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection, Proxy};
@@ -25,6 +25,7 @@ use crate::passive;
 
 /// Where this app's objects live on the bus.
 const ROOT: &str = "/flipctl/hid";
+const DEVICE: &str = "org.bluez.Device1";
 /// What a scanning host sees this device as: the advertisement holds 18 characters
 /// of name beside the flags, the service and the appearance.
 const NAME: &str = "Kali CZ HID";
@@ -32,6 +33,13 @@ const NAME: &str = "Kali CZ HID";
 /// adapter's name while this runs, which the `bt-hid` claim puts back on release.
 const FULL_NAME: &str = "Kali CZ USB Keyboard Touchpad";
 const ADAPTER: &str = "/org/bluez/hci0";
+/// How often BlueZ is asked who is connected.
+const LOOK: Duration = Duration::from_secs(1);
+/// How long closing the app waits for the host to be let go.
+const CLOSING: Duration = Duration::from_millis(1500);
+
+/// The radio is lent once, and giving it back takes a moment after the page moved on.
+static RADIO: Mutex<()> = Mutex::new(());
 
 /// The report map: the `hid` claim's descriptor, report for report.
 const REPORT_MAP: &[u8] = &[
@@ -52,6 +60,42 @@ fn uuid(short: u16) -> String {
 
 fn path(rest: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(format!("{ROOT}/{rest}")).expect("a valid object path")
+}
+
+/// Who is at the other end. Subscriptions alone do not say: BlueZ keeps the ones of a
+/// paired host that went out of reach, and calls no `StopNotify` for them.
+#[derive(Default)]
+struct Hosts {
+    /// The Reports that are subscribed to, by ID.
+    reports: BTreeSet<u8>,
+    /// Devices that were connected before anything was served: none of them is a host.
+    before: BTreeSet<String>,
+    /// Devices that read or wrote something here.
+    asked: BTreeSet<String>,
+    /// Devices connected now, or `None` when BlueZ did not say.
+    connected: Option<BTreeSet<String>>,
+}
+
+impl Hosts {
+    fn connected(&self) -> impl Iterator<Item = &String> {
+        let now = self.connected.iter().flatten();
+        now.filter(|d| self.asked.contains(*d) || !self.before.contains(*d))
+    }
+
+    /// Whether keys reach a host.
+    fn ready(&self) -> bool {
+        !self.reports.is_empty() && (self.connected.is_none() || self.connected().next().is_some())
+    }
+
+    fn asked(&mut self, options: &HashMap<String, OwnedValue>) {
+        if let Some(Value::ObjectPath(device)) = options.get("device").map(|v| &**v) {
+            let device = device.to_string();
+            if let Some(connected) = self.connected.as_mut() {
+                connected.insert(device.clone());
+            }
+            self.asked.insert(device);
+        }
+    }
 }
 
 struct Service {
@@ -79,8 +123,9 @@ struct Characteristic {
     flags: Vec<&'static str>,
     value: Vec<u8>,
     notifying: bool,
-    /// Whether any Report is subscribed to, which is the host being there.
-    subscribed: Arc<Mutex<bool>>,
+    /// The Report's ID, for a characteristic that is one.
+    report: Option<u8>,
+    hosts: Arc<Mutex<Hosts>>,
 }
 
 #[interface(name = "org.bluez.GattCharacteristic1")]
@@ -110,21 +155,29 @@ impl Characteristic {
         self.notifying
     }
 
-    fn read_value(&self, _options: HashMap<String, OwnedValue>) -> Vec<u8> {
+    fn read_value(&self, options: HashMap<String, OwnedValue>) -> Vec<u8> {
+        self.hosts.lock().unwrap().asked(&options);
         self.value.clone()
     }
 
     /// Protocol Mode and the Control Point: taken and ignored. Report mode is the
     /// only one there is, and suspend means nothing to a remote control.
-    fn write_value(&mut self, _value: Vec<u8>, _options: HashMap<String, OwnedValue>) {}
+    fn write_value(&mut self, _value: Vec<u8>, options: HashMap<String, OwnedValue>) {
+        self.hosts.lock().unwrap().asked(&options);
+    }
 
     fn start_notify(&mut self) {
         self.notifying = true;
-        *self.subscribed.lock().unwrap() = true;
+        if let Some(id) = self.report {
+            self.hosts.lock().unwrap().reports.insert(id);
+        }
     }
 
     fn stop_notify(&mut self) {
         self.notifying = false;
+        if let Some(id) = self.report {
+            self.hosts.lock().unwrap().reports.remove(&id);
+        }
     }
 }
 
@@ -224,7 +277,7 @@ impl Agent {
 const REPORTS: [(u8, &str); 3] = [(1, "hid/keyboard"), (2, "hid/mouse"), (3, "hid/media")];
 
 /// Put the objects on the bus. Returns the connection that serves them.
-async fn serve(subscribed: &Arc<Mutex<bool>>) -> zbus::Result<Connection> {
+async fn serve(hosts: &Arc<Mutex<Hosts>>) -> zbus::Result<Connection> {
     let hid = path("hid");
     let ch = |uuid: u16, service: &OwnedObjectPath, flags: &[&'static str], value: Vec<u8>| {
         Characteristic {
@@ -233,7 +286,8 @@ async fn serve(subscribed: &Arc<Mutex<bool>>) -> zbus::Result<Connection> {
             flags: flags.to_vec(),
             value,
             notifying: false,
-            subscribed: Arc::clone(subscribed),
+            report: None,
+            hosts: Arc::clone(hosts),
         }
     };
     let info = path("info");
@@ -259,7 +313,10 @@ async fn serve(subscribed: &Arc<Mutex<bool>>) -> zbus::Result<Connection> {
         .serve_at(path("adv"), Advertisement)?
         .serve_at(path("agent"), Agent)?;
     for (id, at) in REPORTS {
-        let report = ch(0x2a4d, &hid, &["read", "encrypt-read", "notify"], vec![0; size(id)]);
+        let report = Characteristic {
+            report: Some(id),
+            ..ch(0x2a4d, &hid, &["read", "encrypt-read", "notify"], vec![0; size(id)])
+        };
         b = b.serve_at(path(at), report)?.serve_at(
             path(&format!("{at}/ref")),
             Descriptor { characteristic: path(at), value: vec![id, 1] },
@@ -293,19 +350,46 @@ async fn register(conn: &Connection) -> zbus::Result<()> {
     Ok(())
 }
 
-/// Take it all back: the advertisement, the application and the agent.
-async fn unregister(conn: &Connection) {
-    let root = OwnedObjectPath::try_from(ROOT).expect("a valid object path");
-    let calls = [
-        (ADAPTER, "org.bluez.LEAdvertisingManager1", "UnregisterAdvertisement", path("adv")),
-        (ADAPTER, "org.bluez.GattManager1", "UnregisterApplication", root),
-        ("/org/bluez", "org.bluez.AgentManager1", "UnregisterAgent", path("agent")),
-    ];
-    for (at, iface, method, arg) in calls {
+/// Take it all back: the advertisement, the host's connection, the application and the
+/// agent. In that order, or the host connects again at once.
+async fn unregister(conn: &Connection, hosts: &Mutex<Hosts>) {
+    let call = async |at: &str, iface: &str, method: &str, arg: OwnedObjectPath| {
         if let Ok(p) = Proxy::new(conn, "org.bluez", at, iface).await {
             let _ = p.call_method(method, &(ObjectPath::from(arg),)).await;
         }
+    };
+    let root = OwnedObjectPath::try_from(ROOT).expect("a valid object path");
+    let adverts = "org.bluez.LEAdvertisingManager1";
+    call(ADAPTER, adverts, "UnregisterAdvertisement", path("adv")).await;
+    look(conn, hosts).await;
+    let there: Vec<String> = hosts.lock().unwrap().connected().cloned().collect();
+    for device in there {
+        if let Ok(p) = Proxy::new(conn, "org.bluez", device, DEVICE).await {
+            let _ = p.call_method("Disconnect", &()).await;
+        }
     }
+    call(ADAPTER, "org.bluez.GattManager1", "UnregisterApplication", root).await;
+    call("/org/bluez", "org.bluez.AgentManager1", "UnregisterAgent", path("agent")).await;
+}
+
+/// Note which devices are connected. What they are to this device is in their icon: a
+/// headset or a keyboard that connects meanwhile is no host.
+async fn look(conn: &Connection, hosts: &Mutex<Hosts>) {
+    let found = async {
+        let bluez = zbus::fdo::ObjectManagerProxy::new(conn, "org.bluez", "/").await?;
+        zbus::Result::Ok(bluez.get_managed_objects().await?)
+    };
+    let connected = found.await.ok().map(|objects| {
+        let devices = objects.into_iter().filter_map(|(path, interfaces)| {
+            let device = interfaces.into_iter().find(|(name, _)| name.as_str() == DEVICE)?.1;
+            let icon = device.get("Icon").and_then(|v| <&str>::try_from(v).ok()).unwrap_or("");
+            let on = device.get("Connected").and_then(|v| bool::try_from(v).ok());
+            let host = !icon.starts_with("audio") && !icon.starts_with("input");
+            (on == Some(true) && host).then(|| path.to_string())
+        });
+        devices.collect()
+    });
+    hosts.lock().unwrap().connected = connected;
 }
 
 /// A report on a characteristic, sent as a notification if the host subscribed.
@@ -325,7 +409,9 @@ async fn notify(conn: &Connection, at: &str, value: &[u8]) -> zbus::Result<()> {
 pub struct Bluetooth {
     reports: Sender<Vec<u8>>,
     state: Arc<Mutex<String>>,
-    subscribed: Arc<Mutex<bool>>,
+    hosts: Arc<Mutex<Hosts>>,
+    /// Closes when the radio has been given back.
+    ended: Receiver<()>,
 }
 
 impl Bluetooth {
@@ -333,10 +419,28 @@ impl Bluetooth {
     pub fn start() -> Bluetooth {
         let (reports, rx) = channel::<Vec<u8>>();
         let state = Arc::new(Mutex::new("starting".to_string()));
-        let subscribed = Arc::new(Mutex::new(false));
-        let (s, sub) = (Arc::clone(&state), Arc::clone(&subscribed));
-        std::thread::spawn(move || run(rx, s, sub));
-        Bluetooth { reports, state, subscribed }
+        let hosts = Arc::<Mutex<Hosts>>::default();
+        let (ending, ended) = channel();
+        let (s, h) = (Arc::clone(&state), Arc::clone(&hosts));
+        std::thread::spawn(move || {
+            let _ending = ending;
+            run(rx, s, h);
+        });
+        Bluetooth { reports, state, hosts, ended }
+    }
+
+    /// Let the host go before the app ends, which would leave it connected to nothing.
+    pub fn close(self) {
+        drop(self.reports);
+        let _ = self.ended.recv_timeout(CLOSING);
+    }
+
+    /// Served, with no host yet, and what is sent to one.
+    #[cfg(test)]
+    pub fn for_test() -> (Bluetooth, Receiver<Vec<u8>>) {
+        let (reports, sent) = channel();
+        let state = Arc::new(Mutex::new("ready".to_string()));
+        (Bluetooth { reports, state, hosts: Arc::default(), ended: channel().1 }, sent)
     }
 
     /// One report, its ID first as the USB device sends it.
@@ -346,14 +450,14 @@ impl Bluetooth {
 
     pub fn state(&self) -> String {
         let state = self.state.lock().unwrap().clone();
-        if state == "ready" && !*self.subscribed.lock().unwrap() {
+        if state == "ready" && !self.hosts.lock().unwrap().ready() {
             return "waiting".into();
         }
         state
     }
 }
 
-fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<bool>>) {
+fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, hosts: Arc<Mutex<Hosts>>) {
     let set = |s: &str| {
         *state.lock().unwrap() = s.to_string();
         flipctl_app::redraw();
@@ -365,27 +469,41 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
     };
     // Passive allows no advertisement. The claim is what powers the radio, so it
     // is asked before that, before advertising, and for as long as this runs.
+    let _radio = RADIO.lock().unwrap_or_else(PoisonError::into_inner);
     if passive::active() {
         return set(passive::LOCKED);
+    }
+    if matches!(rx.try_recv(), Err(TryRecvError::Disconnected)) {
+        return;
     }
     // Held for as long as the thread runs: closing it gives the radio back
     let _claim = match flipctl_app::claim("bt-hid") {
         Ok(c) => c,
         Err(e) => return fail(e),
     };
-    let conn = match zbus::block_on(serve(&subscribed)) {
+    let conn = match zbus::block_on(serve(&hosts)) {
         Ok(c) => c,
         Err(e) => return fail(format!("D-Bus: {e}")),
     };
     if passive::active() {
         return set(passive::LOCKED);
     }
+    zbus::block_on(look(&conn, &hosts));
+    {
+        let mut hosts = hosts.lock().unwrap();
+        hosts.before = hosts.connected.clone().unwrap_or_default();
+    }
     if let Err(e) = zbus::block_on(register(&conn)) {
-        zbus::block_on(unregister(&conn));
+        zbus::block_on(unregister(&conn, &hosts));
         return fail(format!("BlueZ: {e}"));
     }
     set("ready");
+    let mut looked = Instant::now();
     while !passive::active() {
+        if looked.elapsed() >= LOOK {
+            zbus::block_on(look(&conn, &hosts));
+            looked = Instant::now();
+        }
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(report) => {
                 let Some((&id, body)) = report.split_first() else { continue };
@@ -397,7 +515,7 @@ fn run(rx: Receiver<Vec<u8>>, state: Arc<Mutex<String>>, subscribed: Arc<Mutex<b
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    zbus::block_on(unregister(&conn));
+    zbus::block_on(unregister(&conn, &hosts));
     set(if passive::active() { passive::LOCKED } else { "idle" });
 }
 
@@ -412,5 +530,60 @@ mod tests {
         let ids: Vec<u8> = REPORT_MAP.windows(2).filter(|w| w[0] == 0x85).map(|w| w[1]).collect();
         assert_eq!(ids, [1, 2, 3]);
         assert_eq!(uuid(0x1812), "00001812-0000-1000-8000-00805f9b34fb");
+    }
+
+    fn report(id: u8, hosts: &Arc<Mutex<Hosts>>) -> Characteristic {
+        Characteristic {
+            uuid: 0x2a4d,
+            service: path("hid"),
+            flags: vec![],
+            value: vec![],
+            notifying: false,
+            report: Some(id),
+            hosts: Arc::clone(hosts),
+        }
+    }
+
+    fn served() -> (Bluetooth, Characteristic, Characteristic) {
+        let bt = Bluetooth::for_test().0;
+        let (keyboard, mouse) = (report(1, &bt.hosts), report(2, &bt.hosts));
+        (bt, keyboard, mouse)
+    }
+
+    #[test]
+    fn the_last_subscription_that_ends_leaves_no_host() {
+        let (bt, mut keyboard, mut mouse) = served();
+        assert_eq!(bt.state(), "waiting");
+        keyboard.start_notify();
+        mouse.start_notify();
+        assert_eq!(bt.state(), "ready");
+        keyboard.stop_notify();
+        assert_eq!(bt.state(), "ready", "the mouse is still subscribed to");
+        mouse.stop_notify();
+        assert_eq!(bt.state(), "waiting");
+        // A battery level that is watched is no way to type.
+        let mut battery = Characteristic { report: None, ..report(0, &bt.hosts) };
+        battery.start_notify();
+        assert_eq!(bt.state(), "waiting");
+    }
+
+    #[test]
+    fn a_paired_host_that_goes_away_keeps_its_subscription_and_is_not_there() {
+        const PHONE: &str = "/org/bluez/hci0/dev_PHONE";
+        const SPEAKER: &str = "/org/bluez/hci0/dev_SPEAKER";
+        let set = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
+        let (bt, mut keyboard, _) = served();
+        bt.hosts.lock().unwrap().before = set(&[SPEAKER]);
+        bt.hosts.lock().unwrap().connected = Some(set(&[SPEAKER]));
+        keyboard.start_notify();
+        assert_eq!(bt.state(), "waiting", "what was connected before is no host");
+        let device = Value::from(ObjectPath::try_from(PHONE).unwrap()).try_into().unwrap();
+        let _ = keyboard.read_value(HashMap::from([("device".to_string(), device)]));
+        assert_eq!(bt.state(), "ready", "at once, not when BlueZ is next asked");
+        assert_eq!(bt.hosts.lock().unwrap().connected().collect::<Vec<_>>(), [PHONE]);
+        bt.hosts.lock().unwrap().connected = Some(set(&[SPEAKER]));
+        assert_eq!(bt.state(), "waiting");
+        bt.hosts.lock().unwrap().connected = Some(set(&[PHONE, SPEAKER]));
+        assert_eq!(bt.state(), "ready", "back, with no new subscription");
     }
 }

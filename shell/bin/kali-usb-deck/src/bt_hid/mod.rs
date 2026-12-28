@@ -155,7 +155,7 @@ impl State {
     /// The soft keys, which are `Fn+4` to `Fn+8` here: the bare digits are typed.
     fn buttons(&self) -> [&'static str; 5] {
         let connect = match (self.live(), self.locked()) {
-            (true, _) => "",
+            (true, _) => "Disconn",
             (false, true) => passive::LOCKED,
             (false, false) => "Connect",
         };
@@ -171,6 +171,15 @@ impl State {
             (false, Link::Bluetooth) => "Visible to nearby devices while open",
             (true, _) if self.to_host => "Arrows move, Enter clicks, 5/7 volume",
             (true, _) => "",
+        }
+    }
+
+    /// Connect, or let the host go.
+    fn connect_or_release(&mut self) {
+        if self.live() {
+            self.release(IDLE, PRESS_ENTER);
+        } else {
+            self.connect();
         }
     }
 
@@ -217,7 +226,7 @@ impl State {
         match tev {
             TypedEvent::Esc | TypedEvent::F4 => return false,
             TypedEvent::F5 => {
-                self.connect();
+                self.connect_or_release();
                 return true;
             }
             TypedEvent::F6 => {
@@ -427,6 +436,8 @@ impl State {
         } else if state != self.state {
             if state == "ready" {
                 self.last_sent = "Ready".into();
+            } else if self.state == "ready" {
+                self.last_sent = "The host went away".into();
             }
             self.state = state;
             changed = true;
@@ -483,14 +494,7 @@ fn key(s: &mut State, key: Key, down: bool) -> bool {
         Key::Edit => {
             let _ = s.handle_typed(TypedEvent::Backspace);
         }
-        Key::View => {
-            if !s.live() {
-                s.connect();
-            } else if s.to_host {
-                s.tap_consumer(hid::VOLUME_DOWN);
-                s.last_sent = "Media: Volume -".into();
-            }
-        }
+        Key::View => s.connect_or_release(),
     }
     true
 }
@@ -545,7 +549,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
         apply(&ui, &s);
     });
 
-    ui.run()
+    let ran = ui.run();
+    let mut s = state.borrow_mut();
+    if let Some(bt) = s.bt.take() {
+        bt.close();
+    }
+    ran
 }
 
 #[cfg(test)]
@@ -594,6 +603,37 @@ mod tests {
     }
 
     #[test]
+    fn a_connected_host_can_be_let_go() {
+        for link in [Link::Usb, Link::Bluetooth] {
+            let mut s = idle(|| false);
+            s.link = link;
+            match link {
+                Link::Usb => s.usb = Some(Usb::start()),
+                Link::Bluetooth => s.bt = Some(Bluetooth::for_test().0),
+            }
+            s.state = "ready".into();
+            assert_eq!(s.buttons()[1], "Disconn");
+            shot(&s);
+            assert!(s.handle_typed(TypedEvent::F5));
+            assert!(!s.live());
+            assert_eq!((s.state.as_str(), s.last_sent.as_str()), (IDLE, PRESS_ENTER));
+            assert_eq!(s.buttons()[1], "Connect");
+        }
+    }
+
+    #[test]
+    fn a_host_that_goes_away_is_waited_for() {
+        let mut s = idle(|| false);
+        let (bt, _sent) = Bluetooth::for_test();
+        s.link = Link::Bluetooth;
+        s.state = "ready".into();
+        s.bt = Some(bt);
+        s.poll();
+        assert_eq!((s.state.as_str(), s.last_sent.as_str()), ("waiting", "The host went away"));
+        assert!(s.live(), "it can come back");
+    }
+
+    #[test]
     fn nothing_is_claimed_until_it_is_asked_for() {
         let mut s = idle(|| false);
         assert!(!s.live());
@@ -610,7 +650,7 @@ mod tests {
         assert!(s.link == Link::Usb && !s.live());
         assert!(s.handle_typed(TypedEvent::Enter));
         assert!(s.usb.is_some() && s.bt.is_none());
-        assert_eq!(s.buttons(), ["Close", "", "Mouse", "", "BT"]);
+        assert_eq!(s.buttons(), ["Close", "Disconn", "Mouse", "", "BT"]);
     }
 
     #[test]
