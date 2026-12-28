@@ -2,7 +2,7 @@
 //! and a [`Screen`] rendered from it. No Slint here, so it is unit-testable.
 
 use cz_hub::{HubFile, Kind, Target};
-use cz_kit::geometry::{fit_px, row_px};
+use cz_kit::geometry::{fit_px, wrap_px};
 use cz_kit::keys::DeckKey;
 use cz_kit::picker::{Entry, TargetPicker};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
@@ -152,33 +152,56 @@ pub struct Model {
     detail_heading: String,
     detail_items: Vec<Kv>,
     detail_nav: ListNav,
+    /// What the open detail can pivot to. The list below it can change meanwhile.
+    detail_tokens: Vec<(Kind, String)>,
+    /// The hop that the open detail shows, so that it follows the trace.
+    detail_hop: Option<u32>,
 
     pivot: Vec<(Kind, String)>,
     pivot_nav: ListNav,
 }
 
-/// Wrap long RDATA / descriptions to fit inside a detail value cell (`max_px`).
-fn wrap_px(text: &str, max_px: u32) -> Vec<String> {
-    if text.is_empty() {
-        return vec!["-".into()];
-    }
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for ch in text.chars() {
-        let clean = if ch.is_control() { ' ' } else { ch };
-        let mut probe = cur.clone();
-        probe.push(clean);
-        if row_px(&probe) > max_px && !cur.is_empty() {
-            lines.push(cur);
-            cur = clean.to_string();
-        } else {
-            cur = probe;
+/// A long value on as many detail lines as it needs, with `key` before the first.
+fn wrapped(key: &str, value: &str, tone: Tone) -> Vec<Kv> {
+    let value = if value.is_empty() { "-" } else { value };
+    let lines = wrap_px(value, 224).into_iter().enumerate();
+    lines.map(|(i, line)| Kv::new(if i == 0 { key } else { "" }, line).tone(tone)).collect()
+}
+
+fn tokens(text: &str) -> Vec<(Kind, String)> {
+    let mut toks: Vec<(Kind, String)> = Vec::new();
+    for (k, v) in cz_hub::extract(text) {
+        if !toks.iter().any(|(_, x)| x.eq_ignore_ascii_case(&v)) {
+            toks.push((k, v));
         }
     }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
+    toks
+}
+
+fn hop_text(h: &Hop) -> String {
+    format!("{} {}", h.ip.as_deref().unwrap_or_default(), h.name.as_deref().unwrap_or_default())
+}
+
+fn hop_items(h: &Hop) -> Vec<Kv> {
+    let fmt = |v: Option<f32>| v.map(|x| format!("{x:.1} ms")).unwrap_or_else(|| "--".into());
+    let loss = h.loss_pct();
+    let loss_tone = if h.ip.is_none() || loss >= 100.0 {
+        Tone::Bad
+    } else if loss > 0.0 {
+        Tone::Warn
+    } else {
+        Tone::Ok
+    };
+    vec![
+        Kv::new("Hop", format!("#{}", h.idx + 1)).tone(Tone::Accent),
+        Kv::new("Host", h.name.clone().unwrap_or_else(|| "-".into())),
+        Kv::new("IP", h.ip.clone().unwrap_or_else(|| "??? (no reply)".into())),
+        Kv::new("Loss", format!("{loss:.0}%  ({} sent, {} recv)", h.sent, h.recv)).tone(loss_tone),
+        Kv::new("Last", fmt((h.recv > 0).then(|| h.last_us as f32 / 1000.0))),
+        Kv::new("Best", fmt((h.recv > 0).then(|| h.best_us as f32 / 1000.0))),
+        Kv::new("Avg", fmt(h.avg_ms())),
+        Kv::new("Worst", fmt(h.worst_ms())),
+    ]
 }
 
 impl Model {
@@ -215,6 +238,8 @@ impl Model {
             detail_heading: String::new(),
             detail_items: Vec::new(),
             detail_nav: ListNav::detail(),
+            detail_tokens: Vec::new(),
+            detail_hop: None,
             pivot: Vec::new(),
             pivot_nav: ListNav::compact_table(),
         }
@@ -363,6 +388,9 @@ impl Model {
 
     /// Text tokens of the selected item, for the pivot sheet.
     fn selected_tokens(&self) -> Vec<(Kind, String)> {
+        if self.level() == Level::ItemDetail {
+            return self.detail_tokens.clone();
+        }
         let text = match self.view {
             View::Dns => self
                 .dns
@@ -371,22 +399,14 @@ impl Model {
                 .map(|r| format!("{} {}", r.name, parse::value_cell(r))),
             View::Mtr => {
                 let hops = self.mtr.hops();
-                self.mtr_nav
-                    .selected(&hops)
-                    .map(|h| format!("{} {}", h.ip.clone().unwrap_or_default(), h.name.clone().unwrap_or_default()))
+                self.mtr_nav.selected(&hops).map(hop_text)
             }
             View::Tls => {
                 let items = self.tls_items();
                 self.tls_nav.selected(&items).map(|kv| kv.value.replace("*.", ""))
             }
         };
-        let mut toks: Vec<(Kind, String)> = Vec::new();
-        for (k, v) in cz_hub::extract(&text.unwrap_or_default()) {
-            if !toks.iter().any(|(_, x)| x.eq_ignore_ascii_case(&v)) {
-                toks.push((k, v));
-            }
-        }
-        toks
+        tokens(&text.unwrap_or_default())
     }
 
     fn open_pivot(&mut self) {
@@ -402,10 +422,12 @@ impl Model {
         }
     }
 
-    /// Drill into the selected DNS record or MTR hop so long TXT/SOA values and
-    /// full hop latency stats can be read without truncation.
+    /// Drill into the selected record, hop or TLS line, to read the whole of a long value and
+    /// all the times of a hop.
     fn open_item_detail(&mut self) {
-        match self.view {
+        let toks = self.selected_tokens();
+        self.detail_hop = None;
+        let (heading, items) = match self.view {
             View::Dns => {
                 let Some(d) = &self.dns else { return };
                 let Some(r) = self.dns_nav.selected(&d.records) else { return };
@@ -419,49 +441,56 @@ impl Model {
                 if let Some(srv) = &d.server {
                     items.push(Kv::new("Resolver", srv.clone()));
                 }
-                for (idx, line) in wrap_px(&val, 224).into_iter().enumerate() {
-                    items.push(Kv::new(if idx == 0 { "Value" } else { "" }, line));
-                }
-                let toks = self.selected_tokens();
+                items.extend(wrapped("Value", &val, Tone::Fg));
                 if !toks.is_empty() {
                     items.push(Kv::new("Pivot", format!("{} found here", toks.len())).tone(Tone::Accent));
                 }
-                self.detail_heading = format!("{}  {}", r.name, ty);
-                self.detail_items = items;
-                self.detail_nav = ListNav::detail();
-                self.detail_nav.set_len(self.detail_items.len());
-                self.stack.push(Level::ItemDetail);
+                (format!("{}  {}", r.name, ty), items)
             }
             View::Mtr => {
                 let hops = self.mtr.hops();
                 let Some(h) = self.mtr_nav.selected(&hops) else { return };
-                let fmt = |v: Option<f32>| v.map(|x| format!("{x:.1} ms")).unwrap_or_else(|| "--".into());
-                let loss = h.loss_pct();
-                let loss_tone = if h.ip.is_none() || loss >= 100.0 {
-                    Tone::Bad
-                } else if loss > 0.0 {
-                    Tone::Warn
-                } else {
-                    Tone::Ok
-                };
-                let items = vec![
-                    Kv::new("Hop", format!("#{}", h.idx + 1)).tone(Tone::Accent),
-                    Kv::new("Host", h.name.clone().unwrap_or_else(|| "-".into())),
-                    Kv::new("IP", h.ip.clone().unwrap_or_else(|| "??? (no reply)".into())),
-                    Kv::new("Loss", format!("{loss:.0}%  ({} sent, {} recv)", h.sent, h.recv)).tone(loss_tone),
-                    Kv::new("Last", fmt((h.recv > 0).then(|| h.last_us as f32 / 1000.0))),
-                    Kv::new("Best", fmt((h.recv > 0).then(|| h.best_us as f32 / 1000.0))),
-                    Kv::new("Avg", fmt(h.avg_ms())),
-                    Kv::new("Worst", fmt(h.worst_ms())),
-                ];
-                self.detail_heading = format!("Hop #{}  {}", h.idx + 1, h.host());
-                self.detail_items = items;
-                self.detail_nav = ListNav::detail();
-                self.detail_nav.set_len(self.detail_items.len());
-                self.stack.push(Level::ItemDetail);
+                self.detail_hop = Some(h.idx);
+                (format!("Hop #{}  {}", h.idx + 1, h.host()), hop_items(h))
             }
-            View::Tls => self.open_pivot(),
-        }
+            View::Tls => {
+                let items = self.tls_items();
+                let Some(at) = self.tls_nav.selected(&items) else { return };
+                // The lines of a list have a key on the first one only.
+                let key = items[..=self.tls_nav.sel].iter().rev().find(|kv| !kv.key.is_empty());
+                let key = key.map_or("", |kv| kv.key.as_str());
+                // The list shows the common name and the days that are left.
+                let whole = match key {
+                    "Subject" => self.tls.subject.as_deref(),
+                    "Issuer" => self.tls.issuer.as_deref(),
+                    _ => None,
+                };
+                let mut lines = wrapped("Value", whole.unwrap_or(&at.value), at.tone);
+                if let ("Expires", Some(until)) = (key, &self.tls.not_after) {
+                    lines.extend(wrapped("Not after", until, Tone::Fg));
+                }
+                if !toks.is_empty() {
+                    lines.push(Kv::new("Pivot", format!("{} found here", toks.len())).tone(Tone::Accent));
+                }
+                let target = self.target.as_ref().map_or("", |t| t.value.as_str());
+                (format!("{key}  {target}"), lines)
+            }
+        };
+        self.detail_heading = heading;
+        self.detail_items = items;
+        self.detail_tokens = toks;
+        self.detail_nav = ListNav::detail();
+        self.detail_nav.set_len(self.detail_items.len());
+        self.stack.push(Level::ItemDetail);
+    }
+
+    /// The trace goes on under an open hop.
+    fn refresh_hop(&mut self) {
+        let hops = self.mtr.hops();
+        let Some(h) = hops.iter().find(|h| Some(h.idx) == self.detail_hop) else { return };
+        self.detail_heading = format!("Hop #{}  {}", h.idx + 1, h.host());
+        self.detail_items = hop_items(h);
+        self.detail_tokens = tokens(&hop_text(h));
     }
 
     fn nav_key(&mut self, k: DeckKey) -> bool {
@@ -645,6 +674,7 @@ impl Model {
                     self.mtr.feed(l);
                 }
                 self.mtr_nav.set_len(self.mtr.hops().len());
+                self.refresh_hop();
             }
             Msg::MtrDone { gen, error } if gen == self.mtr_gen => {
                 self.mtr_running = false;
@@ -653,23 +683,27 @@ impl Model {
                 }
             }
             Msg::Http { gen, chain, error } if gen == self.tls_gen => {
+                let before = self.tls_items();
                 self.http = chain;
                 if let Some(e) = error {
                     self.tls_errs.push(e);
                 }
-                self.tls_done_part();
+                self.tls_done_part(&before);
             }
             Msg::TlsSession { gen, text } if gen == self.tls_gen => {
+                let before = self.tls_items();
                 parse::parse_openssl_brief(&text, &mut self.tls);
-                self.tls_done_part();
+                self.tls_done_part(&before);
             }
             Msg::X509 { gen, text } if gen == self.tls_gen => {
+                let before = self.tls_items();
                 parse::parse_x509(&text, &mut self.tls);
-                self.tls_done_part();
+                self.tls_done_part(&before);
             }
             Msg::TlsPartFailed { gen, error } if gen == self.tls_gen => {
+                let before = self.tls_items();
                 self.tls_errs.push(error);
-                self.tls_done_part();
+                self.tls_done_part(&before);
             }
             Msg::Saved(r) => match r {
                 Ok(path) => self.toast(format!("Saved {}", path.rsplit('/').next().unwrap_or(&path))),
@@ -679,10 +713,15 @@ impl Model {
         }
     }
 
-    fn tls_done_part(&mut self) {
+    fn tls_done_part(&mut self, before: &[Kv]) {
         self.tls_pending = self.tls_pending.saturating_sub(1);
-        let n = self.tls_items().len();
-        self.tls_nav.set_len(n);
+        let items = self.tls_items();
+        // The parts come in any order, and a late one can go above the cursor.
+        let at = self.tls_nav.selected(before).filter(|_| self.tls_nav.sel > 0);
+        match at.and_then(|kv| items.iter().position(|x| x == kv)) {
+            Some(i) => self.tls_nav.moved(i, items.len()),
+            None => self.tls_nav.set_len(items.len()),
+        }
     }
 
     /// `[4]` leaves, `[8]` queries, and what stays between them keeps its place
@@ -1174,6 +1213,63 @@ mod tests {
         let mut out = Vec::new();
         m.set_target(Target::new(Kind::Fqdn, "example.com", "x", ""), &mut out);
         assert!(!m.mtr_started && m.dns.is_none(), "another target has nothing yet");
+    }
+
+    #[test]
+    fn an_open_hop_follows_the_trace() {
+        let mut m = traced();
+        press(&mut m, DeckKey::Down);
+        press(&mut m, DeckKey::Enter);
+        assert_eq!(m.level(), Level::ItemDetail);
+        let loss = |m: &Model| m.detail_items.iter().find(|kv| kv.key == "Loss").unwrap().value.clone();
+        press(&mut m, DeckKey::End);
+        let before = loss(&m);
+        m.apply(Msg::MtrLines { gen: m.mtr_gen, lines: vec!["x 1 99".into(), "h 1 10.9.9.9".into(), "p 1 250000 99".into()] });
+        assert_ne!(loss(&m), before);
+        let text = m.render().text();
+        assert!(text.contains("IP: 10.9.9.9") && text.contains("Last: 250.0 ms"), "{text}");
+        assert_eq!(m.detail_nav.sel, 7, "the cursor stays");
+        press(&mut m, DeckKey::Soft(2));
+        assert!(m.render().text().contains("10.9.9.9"), "the pivot has the new address");
+    }
+
+    #[test]
+    fn a_tls_line_opens_whole_and_keeps_its_pivot() {
+        let mut m = model();
+        m.view = View::Tls;
+        let out = press(&mut m, DeckKey::Enter);
+        let [Effect::Tls { gen, .. }] = &out[..] else { panic!("{out:?}") };
+        let gen = *gen;
+        m.apply(Msg::X509 { gen, text: fx("openssl_x509_kali.org.txt") });
+        press(&mut m, DeckKey::Down);
+        let at = |m: &Model| m.tls_nav.selected(&m.tls_items()).unwrap().clone();
+        let issuer = at(&m);
+        assert_eq!(issuer.key, "Issuer");
+
+        // The headers come later, and go above it.
+        let policy = "default-src 'self'; script-src 'self' https://cdn.example.com; ".repeat(6);
+        let mut chain = parse::parse_curl_head(&fx("curl_head_kali.org.txt"));
+        chain.last_mut().unwrap().headers.push(("content-security-policy".into(), policy.clone()));
+        m.apply(Msg::Http { gen, chain, error: None });
+        assert_eq!(at(&m), issuer);
+        assert!(press(&mut m, DeckKey::Enter).is_empty());
+        assert_eq!(m.level(), Level::ItemDetail);
+        assert!(m.render().text().contains("O = ") || m.render().text().contains("O="), "the whole name: {}", m.render().text());
+        press(&mut m, DeckKey::Back);
+
+        while at(&m).key != "CSP" {
+            assert!(m.tls_nav.sel > 0);
+            press(&mut m, DeckKey::Up);
+        }
+        press(&mut m, DeckKey::Enter);
+        assert_eq!(m.detail_heading, "CSP  kali.org");
+        let value = m.detail_items.iter().filter(|kv| kv.key != "Pivot");
+        assert_eq!(value.clone().map(|kv| kv.value.as_str()).collect::<String>().replace(' ', ""), policy.replace(' ', ""));
+        assert!(value.count() > 5);
+        assert!(m.detail_items.iter().all(|kv| cz_kit::row_px(&kv.value) <= 224));
+        assert_eq!(m.softkeys()[2].label, "Pivot");
+        press(&mut m, DeckKey::Soft(2));
+        assert!(m.render().text().contains("cdn.example.com"), "{}", m.render().text());
     }
 
     #[test]

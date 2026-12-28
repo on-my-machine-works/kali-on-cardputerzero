@@ -71,11 +71,13 @@ fn every_view_renders_inside_chrome() {
     }
     save("tls_cert");
 
-    // Enter on a SAN line -> pivot sheet, ToHub shares the token on the hub.
     for _ in 0..12 {
         shot::press(w, DeckKey::Down);
     }
     shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.level()).unwrap(), Level::ItemDetail);
+    save("tls_detail");
+    shot::press(w, DeckKey::Soft(2));
     assert_eq!(app.inspect(|m| m.level()).unwrap(), Level::Pivot);
     save("pivot");
     shot::press(w, DeckKey::Soft(2));
@@ -83,6 +85,7 @@ fn every_view_renders_inside_chrome() {
     assert_eq!(hub.recent_targets[0].source, "cz-lookglass", "{hub:?}");
 
     // Export writes a JSON report under ~/captures/lookglass.
+    shot::press(w, DeckKey::Back);
     shot::press(w, DeckKey::Back);
     shot::press(w, DeckKey::Soft(3));
     let saved: Vec<_> = std::fs::read_dir(dir.join("captures/lookglass")).unwrap().collect();
