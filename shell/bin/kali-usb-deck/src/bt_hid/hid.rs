@@ -5,10 +5,12 @@
 
 /// Modifier bits in the boot keyboard report.
 pub const CTRL: u8 = 0x01;
-const SHIFT: u8 = 0x02;
+pub const SHIFT: u8 = 0x02;
 
 pub const ENTER: u8 = 0x28;
+pub const ESCAPE: u8 = 0x29;
 pub const BACKSPACE: u8 = 0x2a;
+pub const TAB: u8 = 0x2b;
 pub const HOME: u8 = 0x4a;
 pub const PAGE_UP: u8 = 0x4b;
 pub const DELETE: u8 = 0x4c;

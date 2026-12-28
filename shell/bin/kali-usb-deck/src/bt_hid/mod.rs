@@ -6,15 +6,19 @@
 //!
 //! It starts connected to nothing: a USB-C connection stops the USB network and the
 //! header's 5V power, and a Bluetooth one advertises, so either is the user's to ask
-//! for, with `Enter` (or `Fn+5`) once the page has said so. `Fn+6` toggles between
-//! Live Keyboard mode and Mouse + Media mode; `Fn+8` lets go of one host and picks
-//! the other; `Fn+4` and `Esc` close the app.
+//! for, with `Enter` (or `Fn+5`) once the page has said so. `Fn+5` lets the host go
+//! again. `Fn+6` toggles between Live Keyboard mode and Mouse + Media mode; `Fn+8` lets
+//! go of one host and picks the other; `Fn+4` and `Esc` close the app.
+//!
+//! With a host, `Esc` and `Tab` are typed there too, so there `Esc` closes the app only
+//! when it is held.
 
 mod bt;
 pub(crate) mod hid;
 mod usb;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -35,6 +39,20 @@ const LOOK: Duration = Duration::from_secs(1);
 const IDLE: &str = "idle";
 const FAILED: &str = "failed";
 const PRESS_ENTER: &str = "Enter: Connect";
+
+/// Where czctl and this app leave notes for each other (`cz/app_notes.rs` in czctl).
+/// `keys` keeps `Esc` and `Tab` for this app, `behind` says another screen has the keys.
+fn note(name: &str) -> Option<PathBuf> {
+    std::env::var_os("FLIPCTL_HOSTED")?;
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    Some(dir.join(format!("{name}-{}", std::process::id())))
+}
+
+/// How long `Esc` is held to quit, which is a setting.
+fn esc_hold() -> Duration {
+    let saved = flipctl_app::xdg::read_pref(cz_hub::esc_hold::PREF);
+    Duration::from_millis(cz_hub::esc_hold::parse(saved.as_deref()).into())
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Link {
@@ -65,6 +83,12 @@ struct State {
     pauses: String,
     looked: Instant,
     passive: fn() -> bool,
+    /// `Esc` is down, and is typed when it comes up or the next key goes down.
+    esc: bool,
+    /// Whether another screen had the keys at the last look.
+    behind: bool,
+    /// Whether czctl was told that this app keeps `Esc` and `Tab`.
+    keeps: Option<bool>,
 }
 
 /// What the `hid` claim takes away for as long as it is held.
@@ -88,9 +112,12 @@ impl State {
     fn new() -> State {
         let port = flipctl_app::device_port_name();
         #[cfg(not(test))]
-        let ev = EvdevSource::open().ok();
+        let mut ev = EvdevSource::open().ok();
         #[cfg(test)]
-        let ev = None;
+        let mut ev: Option<EvdevSource> = None;
+        if let Some(ev) = ev.as_mut() {
+            ev.type_tab(true);
+        }
         State {
             usb: None,
             bt: None,
@@ -106,6 +133,9 @@ impl State {
             pauses: pauses_now(),
             looked: Instant::now(),
             passive: passive::active,
+            esc: false,
+            behind: false,
+            keeps: None,
         }
     }
 
@@ -125,8 +155,20 @@ impl State {
         self.bt = None;
         self.stroke = None;
         self.pointer.reset();
+        self.esc = false;
         self.state = state.into();
         self.last_sent = note.into();
+    }
+
+    /// Tell czctl whose keys `Esc` and `Tab` are.
+    fn keep_keys(&mut self, keep: bool) {
+        if self.keeps == Some(keep) {
+            return;
+        }
+        self.keeps = Some(keep);
+        if let Some(note) = note("keys") {
+            let _ = if keep { std::fs::write(note, "") } else { std::fs::remove_file(note) };
+        }
     }
 
     fn connect(&mut self) {
@@ -170,7 +212,7 @@ impl State {
             (false, Link::Bluetooth) if self.locked() => "Off while Passive is on",
             (false, Link::Bluetooth) => "Visible to nearby devices while open",
             (true, _) if self.to_host => "Arrows move, Enter clicks, 5/7 volume",
-            (true, _) => "",
+            (true, _) => "Esc and Tab are typed. Hold Esc to close.",
         }
     }
 
@@ -222,9 +264,32 @@ impl State {
         self.send(&hid::consumer(0));
     }
 
+    fn type_esc(&mut self) {
+        if std::mem::take(&mut self.esc) {
+            self.tap_key(0, hid::ESCAPE);
+            self.last_sent = "Sent: Esc".into();
+        }
+    }
+
+    /// Type the `Esc` that came up. False when it is `down` for long enough to quit.
+    fn esc_up(&mut self, down: Option<Duration>, quits: Duration) -> bool {
+        match down {
+            Some(held) if self.esc => held < quits,
+            _ => {
+                self.type_esc();
+                true
+            }
+        }
+    }
+
     fn handle_typed(&mut self, tev: TypedEvent) -> bool {
+        self.type_esc();
         match tev {
-            TypedEvent::Esc | TypedEvent::F4 => return false,
+            TypedEvent::Esc => {
+                self.esc = self.live();
+                return self.esc;
+            }
+            TypedEvent::F4 => return false,
             TypedEvent::F5 => {
                 self.connect_or_release();
                 return true;
@@ -244,6 +309,11 @@ impl State {
             if tev == TypedEvent::Enter {
                 self.connect();
             }
+            return true;
+        }
+        if let TypedEvent::Tab { shift } = tev {
+            self.tap_key(if shift { hid::SHIFT } else { 0 }, hid::TAB);
+            self.last_sent = if shift { "Sent: Shift+Tab".into() } else { "Sent: Tab".into() };
             return true;
         }
         if !self.to_host {
@@ -410,6 +480,15 @@ impl State {
         if self.ev.as_mut().is_some_and(EvdevSource::swallow_if_backlight_off) {
             return (true, looked);
         }
+        // What is typed in the switcher or on the lock screen is not for the host, nor is
+        // what is left of it when this app comes back.
+        let behind = note("behind").is_some_and(|note| note.exists());
+        if std::mem::replace(&mut self.behind, behind) || behind {
+            self.esc = false;
+            if let Some(ev) = self.ev.as_mut() {
+                ev.clear_queues();
+            }
+        }
         let mut alive = true;
         let mut changed = looked;
         while let Some(tev) = self.ev.as_mut().and_then(EvdevSource::poll_typed) {
@@ -421,6 +500,11 @@ impl State {
         }
         if let Some(ev) = self.ev.as_mut() {
             ev.discard_navigation();
+            let down = ev.esc_down_for();
+            if self.esc {
+                alive &= self.esc_up(down, esc_hold());
+                changed |= !self.esc;
+            }
         }
         let state = match (self.usb.as_mut(), self.bt.as_ref()) {
             (Some(usb), _) => {
@@ -442,6 +526,7 @@ impl State {
             self.state = state;
             changed = true;
         }
+        self.keep_keys(self.live());
         (alive, changed)
     }
 }
@@ -499,6 +584,17 @@ fn key(s: &mut State, key: Key, down: bool) -> bool {
     true
 }
 
+/// A key from Web KVM that is typed on the host rather than going back here.
+fn typed_from_slint(text: &str) -> Option<TypedEvent> {
+    use slint::platform::Key as K;
+    match text.chars().next()? {
+        c if c == char::from(K::Escape) => Some(TypedEvent::Esc),
+        c if c == char::from(K::Backspace) => Some(TypedEvent::Backspace),
+        c @ ('q' | 'Q') => Some(TypedEvent::Char(c)),
+        _ => None,
+    }
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = BtHidWindow::new()?;
     let mut cur_theme = flipctl_app::theme_choice::load();
@@ -540,8 +636,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let keyed = Rc::clone(&state);
     ui.on_keyed(move |text, down| {
         let Some(ui) = keys.upgrade() else { return };
-        let Some(pressed) = Key::from_slint(text.as_str()) else { return };
         let mut s = keyed.borrow_mut();
+        if let Some(tev) = typed_from_slint(text.as_str()).filter(|_| s.live()) {
+            if down {
+                let _ = s.handle_typed(tev);
+                s.type_esc();
+                apply(&ui, &s);
+            }
+            return;
+        }
+        let Some(pressed) = Key::from_slint(text.as_str()) else { return };
         if !key(&mut s, pressed, down) {
             let _ = slint::quit_event_loop();
             return;
@@ -551,6 +655,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     let ran = ui.run();
     let mut s = state.borrow_mut();
+    s.keep_keys(false);
     if let Some(bt) = s.bt.take() {
         bt.close();
     }
@@ -597,9 +702,49 @@ mod tests {
         s.to_host = false;
         s.state = FAILED.into();
         shot(&s);
-        assert!(!s.handle_typed(TypedEvent::Esc));
         assert!(!s.handle_typed(TypedEvent::F4));
         assert!(!key(&mut s, Key::Escape, true));
+    }
+
+    #[test]
+    fn esc_and_tab_are_typed_on_a_host_and_a_held_esc_quits() {
+        const QUITS: Duration = Duration::from_millis(1600);
+        let ms = |n| Some(Duration::from_millis(n));
+        let mut s = idle(|| false);
+        assert!(!s.handle_typed(TypedEvent::Esc), "with no host, Esc closes the app");
+        assert!(s.handle_typed(TypedEvent::Tab { shift: false }));
+        assert_eq!(s.last_sent, PRESS_ENTER);
+
+        let (bt, sent) = Bluetooth::for_test();
+        s.link = Link::Bluetooth;
+        s.bt = Some(bt);
+        s.state = "ready".into();
+        let keys = || -> Vec<(u8, u8)> {
+            let reports: Vec<Vec<u8>> = sent.try_iter().collect();
+            // Every key that goes down comes up.
+            assert!(reports.iter().skip(1).step_by(2).all(|r| r[1..] == [0; 8]));
+            reports.iter().step_by(2).map(|r| (r[1], r[3])).collect()
+        };
+        assert!(s.handle_typed(TypedEvent::Tab { shift: false }));
+        assert!(s.handle_typed(TypedEvent::Tab { shift: true }));
+        assert_eq!(keys(), [(0, 0x2b), (hid::SHIFT, 0x2b)]);
+
+        assert!(s.handle_typed(TypedEvent::Esc));
+        assert!(s.esc_up(ms(300), QUITS));
+        assert!(keys().is_empty(), "it may still be held to quit");
+        assert!(s.esc_up(None, QUITS));
+        assert_eq!(keys(), [(0, 0x29)]);
+        assert_eq!(s.last_sent, "Sent: Esc");
+        assert!(s.esc_up(None, QUITS));
+        assert!(keys().is_empty(), "once");
+
+        assert!(s.handle_typed(TypedEvent::Esc));
+        assert!(s.handle_typed(TypedEvent::Char(':')));
+        assert_eq!(keys(), [(0, 0x29), (hid::SHIFT, 0x33)], "in the order they were typed");
+
+        assert!(s.handle_typed(TypedEvent::Esc));
+        assert!(!s.esc_up(ms(1600), QUITS));
+        assert!(keys().is_empty(), "the one that quits is not typed");
     }
 
     #[test]
