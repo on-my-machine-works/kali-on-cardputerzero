@@ -129,6 +129,11 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
         )
     };
     let finish = || assert!(shot::pump_until(|| !busy(), Duration::from_secs(5)));
+    // czctl freezes an app nobody sees, but not during a run.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    std::env::set_var("XDG_RUNTIME_DIR", &dir);
+    std::env::set_var("FLIPCTL_HOSTED", "1");
+    let awake = || dir.join(format!("active-{}", std::process::id())).exists();
     let refused = |why: &str| {
         assert_eq!(
             app.inspect(|s| s.probe.clone()).unwrap(),
@@ -148,11 +153,12 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
     drop(other);
 
     shot::press(w, DeckKey::Soft(4));
-    assert!(busy());
+    assert!(busy() && awake());
     assert_eq!(held(), (true, true));
     finish();
     assert!(app.inspect(|s| s.chip_info().is_some()).unwrap());
     assert_eq!(held(), (false, false));
+    assert!(!awake());
 
     // Both reads use the header, also when the picker moves on to another programmer.
     shot::press(w, DeckKey::Enter);
@@ -166,6 +172,7 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
         Duration::from_secs(5)
     ));
     assert_eq!(held(), (true, true));
+    assert!(awake());
     finish();
     assert!(app.inspect(|s| s.step4_unlocked()).unwrap());
     assert_eq!(held(), (false, false));
@@ -182,8 +189,17 @@ fn ext_spi_takes_the_header_and_gives_it_back() {
 
     drop(app);
     cz_runner::shutdown();
-    for k in ["CZ_CAP_SYSFS_ROOT", "CZ_CAP_LOCK", "CZ_MOCK_CAP"] {
+    for k in [
+        "CZ_CAP_SYSFS_ROOT",
+        "CZ_CAP_LOCK",
+        "CZ_MOCK_CAP",
+        "FLIPCTL_HOSTED",
+    ] {
         std::env::remove_var(k);
+    }
+    match runtime {
+        Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+        None => std::env::remove_var("XDG_RUNTIME_DIR"),
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

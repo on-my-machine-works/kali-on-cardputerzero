@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cz_cap::CapSession;
+use cz_cap::{set_app_background_active, BackgroundWork, CapSession};
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Job, Spec};
 use slint::ComponentHandle;
@@ -66,6 +66,7 @@ struct Inner {
     header: Option<CapSession>,
     /// The programmer of the run, as the picker can change before it ends.
     prog: String,
+    awake: Option<BackgroundWork>,
     toast_timer: slint::Timer,
     shown_toast: String,
 }
@@ -99,6 +100,10 @@ fn combined(c: &cz_runner::Collected) -> String {
 
 impl Inner {
     fn render(&mut self) {
+        if self.state.busy != self.awake.is_some() {
+            // A frozen app would not start the second read, and leave the header's power on.
+            self.awake = self.state.busy.then(BackgroundWork::start);
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         let s = &self.state;
         ui.global::<DeckChrome>()
@@ -291,6 +296,7 @@ impl App {
                 job: None,
                 header: None,
                 prog: String::new(),
+                awake: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
             })
@@ -340,6 +346,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::on_exit(|| {
         cz_runner::shutdown();
         cz_cap::emergency_teardown();
+        set_app_background_active(false);
     });
     let app = App::new()?;
     app.ui.run()?;
