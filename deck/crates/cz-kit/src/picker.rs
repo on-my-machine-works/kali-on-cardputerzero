@@ -94,14 +94,15 @@ impl TargetPicker {
     }
 
     /// Replace the MRU part from a fresh hub read. When another app pushes a
-    /// new top MRU target (and no filter is active), jump selection to row 0
-    /// so `Tab -> Enter` acts on it immediately; otherwise preserve selection.
+    /// new top MRU target, a selection that is still at the top (and has no
+    /// filter) goes to it, so `Tab -> Enter` acts on it immediately. A user who
+    /// has moved down keeps the target under the cursor.
     pub fn refresh(&mut self, file: &HubFile) {
         self.recent = file.recent_targets.iter().filter(|t| self.accepts(t)).cloned().collect();
         let new_top = self.recent.first().map(Target::key);
         let top_changed = new_top.is_some() && new_top != self.last_top_recent;
         self.last_top_recent = new_top;
-        self.rebuild_with(top_changed && self.filter.is_empty());
+        self.rebuild_with(top_changed && self.filter.is_empty() && self.nav.sel == 0);
     }
 
     pub fn set_presets(&mut self, presets: Vec<Target>) {
@@ -240,9 +241,20 @@ mod tests {
         p.refresh(&f);
         assert_eq!(p.selected().unwrap().value, "10.55.0.0/24");
 
-        // Another app pushes a brand-new top MRU target -> jumps to row 0.
+        // A new top target moves the rows, and the cursor stays with its own.
         let mut f2 = f;
         f2.push_front([Target::new(Kind::Cidr, "192.168.1.0/24", "cz-netmap", "")]);
+        p.refresh(&f2);
+        assert_eq!(p.shown()[0].value, "192.168.1.0/24");
+        assert_eq!(p.selected().unwrap().value, "10.55.0.0/24");
+        assert_eq!(p.nav.sel, 2);
+
+        // At the top, the next one is selected at once.
+        p.nav.home();
+        let mut f3 = f2.clone();
+        f3.push_front([Target::new(Kind::Cidr, "172.16.0.0/16", "cz-jack", "")]);
+        p.refresh(&f3);
+        assert_eq!(p.selected().unwrap().value, "172.16.0.0/16");
         p.refresh(&f2);
         assert_eq!(p.selected().unwrap().value, "192.168.1.0/24");
         let rows = p.visible_rows();
