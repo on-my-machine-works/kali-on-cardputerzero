@@ -441,10 +441,12 @@ impl State {
             DeckKey::Enter => self.on_enter(),
             DeckKey::Soft(1) => {
                 match self.step {
-                    Step::Bus | Step::Probe => {
+                    Step::Bus | Step::Probe if self.has_speed() && !self.busy => {
                         self.speed = self.speed.next();
                         self.toast = format!("Speed: {}", self.speed.label());
                     }
+                    Step::Bus | Step::Probe if self.busy => self.toast = "Busy: Stop first".into(),
+                    Step::Bus | Step::Probe => self.toast = "Only EXT SPI has a speed".into(),
                     Step::DualRead | Step::Map => self.on_soft_save(),
                 }
                 Action::None
@@ -472,6 +474,11 @@ impl State {
             }
             _ => Action::None,
         }
+    }
+
+    /// flashrom sets the clock of the header only.
+    fn has_speed(&self) -> bool {
+        self.programmer == ProgrammerPreset::ExtSpi
     }
 
     fn sync_selected_programmer(&mut self) {
@@ -785,7 +792,9 @@ impl State {
         [
             Softkey::close(self.step != Step::Bus),
             match self.step {
-                Step::Bus | Step::Probe => Softkey::new("Speed"),
+                Step::Bus | Step::Probe => {
+                    Softkey::new("Speed").enabled(self.has_speed() && !self.busy)
+                }
                 Step::DualRead | Step::Map => save,
             },
             Softkey::new("Step"),
@@ -1370,6 +1379,21 @@ mod tests {
         assert_eq!(st.programmer, ProgrammerPreset::Ch341a);
         assert!(st.probe.is_none() && st.dual_read.is_none() && st.partitions.is_empty());
         assert!(!st.step4_unlocked() && !st.can_save());
+
+        // The picker stays where it is while a tool runs.
+        let mut st = mapped();
+        st.step = Step::Bus;
+        st.begin_probe();
+        for k in [DeckKey::Down, DeckKey::End, DeckKey::PageDown] {
+            st.on_key(k);
+            assert_eq!(
+                (st.programmer, st.bus_nav.sel),
+                (ProgrammerPreset::ExtSpi, 0)
+            );
+            assert_eq!(st.toast, "Busy: Stop first");
+        }
+        st.on_key(DeckKey::Soft(1));
+        assert_eq!(st.speed, SpiSpeed::Mhz2);
     }
 
     #[test]
@@ -1407,6 +1431,20 @@ mod tests {
         st.begin_probe();
         st.apply_stop();
         assert_eq!((st.partitions.len(), st.binwalk_error), (4, None));
+    }
+
+    #[test]
+    fn speed_is_for_the_header_only() {
+        let mut st = State::new();
+        assert!(st.softkeys()[1].usable());
+        for p in &ProgrammerPreset::ALL[1..] {
+            st.on_key(DeckKey::Down);
+            assert_eq!(st.programmer, *p);
+            assert!(!st.softkeys()[1].usable());
+            st.on_key(DeckKey::Soft(1));
+            assert_eq!(st.speed, SpiSpeed::Mhz2);
+            assert_eq!(st.toast, "Only EXT SPI has a speed");
+        }
     }
 
     #[test]
