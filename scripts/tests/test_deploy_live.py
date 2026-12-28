@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 DEPLOY = (SCRIPTS / "deploy-live.sh").read_text()
+REMOTE = DEPLOY.split("<<'REMOTE'\n")[1].split("\nREMOTE\n")[0]
 
 
 def fill_stock_configs(text: str) -> str:
@@ -85,37 +87,6 @@ class StagedInputs(unittest.TestCase):
             self.assertTrue(rebuild(), "removed launcher must disappear from the staged apps")
 
 
-class InstallPrograms(unittest.TestCase):
-    def test_the_vault_tool_can_start_at_every_step(self):
-        start = DEPLOY.index("# With renames, and the links last")
-        steps = DEPLOY[start:DEPLOY.index("ln -sfn czctl /usr/bin/flipctl", start)].replace("\\$", "$")
-        for before in ("programs", "links"):
-            with self.subTest(before=before), tempfile.TemporaryDirectory() as tmp:
-                new, device = Path(tmp, "usr/bin"), Path(tmp, "device")
-                new.mkdir(parents=True)
-                device.mkdir()
-                (new / "cz-sys").write_text("#!/bin/sh\necho new\n")
-                for tool in ("cz-tunnel", "cz-vault"):
-                    (new / tool).symlink_to("cz-sys")
-                    if before == "links":
-                        (device / tool).symlink_to("cz-sys")
-                    else:
-                        (device / tool).write_text("#!/bin/sh\necho old\n")
-                        (device / tool).chmod(0o755)
-                if before == "links":
-                    (device / "cz-sys").write_text("#!/bin/sh\necho old\n")
-                    (device / "cz-sys").chmod(0o755)
-                watch = "".join(f'{cmd}() {{ command {cmd} "$@"; "$DEVICE/cz-vault"; }}\n' for cmd in ("install", "ln", "mv"))
-                done = subprocess.run(["bash", "-euc", watch + steps.replace("/usr/bin/", "$DEVICE/")], cwd=tmp,
-                                      env=dict(os.environ, DEVICE=str(device)), capture_output=True, text=True)
-                self.assertEqual((done.returncode, done.stderr), (0, ""))
-                self.assertEqual(sorted(set(done.stdout.split())), ["new", "old"])
-                self.assertEqual({p.name: p.is_symlink() for p in device.iterdir()},
-                                 {"cz-sys": False, "cz-tunnel": True, "cz-vault": True})
-                self.assertEqual(os.readlink(device / "cz-vault"), "cz-sys")
-                self.assertEqual((device / "cz-sys").stat().st_mode & 0o777, 0o755)
-
-
 class MtpUpdate(unittest.TestCase):
     def test_no_update_with_any_active_responder(self):
         guard = DEPLOY[DEPLOY.index("check_mtp_idle() {"):DEPLOY.index("exec 9>")]
@@ -133,6 +104,67 @@ pgrep() { [[ "$ACTIVE" == legacy ]]; }
 check_mtp_idle
 """], env=dict(os.environ, ACTIVE=active, GADGET=str(link)), capture_output=True)
                     self.assertEqual(result.returncode, int(active != "none"), result.stderr)
+
+
+def remote_function(name: str) -> str:
+    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", REMOTE, re.M | re.S)[0]
+
+
+class RestartOnlyWhatChanged(unittest.TestCase):
+    def run_remote(self, functions, body, changes=(), redo=0, path=""):
+        script = "set -euo pipefail\n" + "".join(map(remote_function, functions)) + body
+        env = {**os.environ, "changes": "\n".join(changes), "redo": str(redo)}
+        if path:
+            env["PATH"] = f"{path}:{env['PATH']}"
+        res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(res.stderr, "")
+        return res
+
+    def test_changed_matches_the_start_of_a_path(self):
+        def changed(pattern, *paths, redo=0):
+            return self.run_remote(["changed"], f"changed '{pattern}'", paths, redo).returncode == 0
+
+        self.assertTrue(changed("etc/udev/|usr/lib/modules/", "usr/bin/ov", "usr/lib/modules/6/a.ko"))
+        self.assertFalse(changed("etc/udev/|usr/lib/modules/", "usr/bin/ov", "x/etc/udev/a.rules"))
+        self.assertFalse(changed("etc/udev/"))
+        self.assertTrue(changed("etc/udev/", redo=1))
+
+    def test_a_service_restarts_only_for_its_own_programs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp) / "x.service/app"
+            unit.mkdir(parents=True)
+            (unit.parent / "cgroup.procs").touch()
+            script = Path(tmp) / "script"
+            script.write_text("read -r line\n")
+            script.chmod(0o755)
+            program = os.path.realpath(shutil.which("bash"))
+            with subprocess.Popen(["a-shell", script, "/"], executable=program, stdin=subprocess.PIPE) as proc:
+                (unit / "cgroup.procs").write_text(f"{proc.pid}\n")
+                function = remote_function("uses_changes").replace("/sys/fs/cgroup/system.slice", tmp)
+                for changes, redo, uses in (
+                    ((), 0, False), ((program[1:],), 0, True), ((str(script)[1:],), 0, True), ((program[1:] + "x",), 0, False),
+                    (("etc/systemd/system/x.service",), 0, True), (("etc/systemd/system/y.service",), 0, False), ((), 1, True),
+                ):
+                    with self.subTest(changes=changes, redo=redo):
+                        res = self.run_remote(["changed"], function + "uses_changes x.service", changes, redo)
+                        self.assertEqual(res.returncode == 0, uses)
+                self.assertEqual(self.run_remote(["changed"], function + "uses_changes gone.service", [program[1:]]).returncode, 1)
+                proc.communicate(b"\n")
+
+    def test_units_that_are_right_already_are_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "systemctl"
+            fake.write_text('#!/bin/sh\n[ "$1" = is-enabled ] || { echo "$1 $2"; exit 1; }\n'
+                            'case "$2" in none) exit 1;; esac\necho "$2"\n[ "$2" = enabled ]\n')
+            fake.chmod(0o755)
+            for verb, acts in (("enable", {"disabled", "static"}), ("disable", {"enabled", "enabled-runtime", "static"}),
+                               ("mask", {"enabled", "disabled", "static", "enabled-runtime"})):
+                units = ["enabled", "disabled", "masked", "not-found", "none", "static", "enabled-runtime"]
+                res = self.run_remote(["set_units"], f"set_units {verb} {' '.join(units)}", path=tmp)
+                self.assertEqual(res.returncode, 0)
+                done = set(re.findall(rf"^{verb} (.+)$", res.stdout, re.M))
+                self.assertEqual(done - {"masked", "enabled-runtime"}, acts - {"enabled-runtime"}, verb)
+                self.assertFalse(done & {"not-found", "none"}, verb)
 
 
 class DeployConfigRespectTests(unittest.TestCase):
@@ -157,6 +189,7 @@ class DeployConfigRespectTests(unittest.TestCase):
                 + self.parse_fn
                 + 'parse_deploy_args "$@"\n'
                 + 'printf "%s|%s|%s|%s|%s\\n" "$TARGET" "$REBUILD" "$SKIP_APT" "$RESET_CONFIGS" "$UI_MODE"\n'
+                + 'printf "full=%s\\n" "$FULL" >&2\n'
             )
             return subprocess.run(
                 ["bash", "-c", script, "deploy-live.sh", *args],
@@ -168,6 +201,8 @@ class DeployConfigRespectTests(unittest.TestCase):
         r1 = parse("kali@198.51.100.10")
         self.assertEqual(r1.returncode, 0)
         self.assertEqual(r1.stdout.strip(), "kali@198.51.100.10|0|0|0|czctl")
+        self.assertEqual(r1.stderr, "full=0\n")
+        self.assertEqual(parse("kali@198.51.100.10", "--full").stderr, "full=1\n")
 
         r2 = parse("--reset-configs", "kali@198.51.100.10", "--skip-apt")
         self.assertEqual(r2.returncode, 0)
@@ -179,7 +214,8 @@ class DeployConfigRespectTests(unittest.TestCase):
 
         r_help = parse("--help")
         self.assertEqual(r_help.returncode, 0)
-        self.assertIn("--reset-configs", r_help.stdout)
+        for option in ("--full", "--reset-configs"):
+            self.assertIn(option, r_help.stdout)
 
         r_bad = parse("--unknown-flag", "kali@198.51.100.10")
         self.assertNotEqual(r_bad.returncode, 0)
@@ -200,6 +236,36 @@ class DeployConfigRespectTests(unittest.TestCase):
             record = (root / "var/lib/cz-ota/installed.files").read_text().split("\t")
             self.assertEqual(record[:3], ["f", "0644", hashlib.sha256(b"DEVICES=ours\n").hexdigest()])
             self.assertEqual(record[5], "etc/default/gpsd\n")
+
+    def test_python_starts_only_for_a_config_that_may_need_work(self):
+        call = 'python3() { echo started; command python3 "$@"; }\ndeploy_conffile "$SRC" etc/default/gpsd 0644'
+        with tempfile.TemporaryDirectory() as tmp:
+            root, src = Path(tmp) / "root", Path(tmp) / "gpsd"
+            dest, record = root / "etc/default/gpsd", root / "var/lib/cz-ota/installed.files"
+            src.write_bytes(b"DEVICES=ours\n")
+
+            def starts(reset=0):
+                res = self.run_helper(root, call.replace("$SRC", str(src)), reset)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return res.stdout == "started\n"
+
+            self.assertTrue(starts(), "missing")
+            self.assertFalse(starts(), "ours")
+            self.assertTrue(starts(reset=1), "reset")
+            dest.chmod(0o600)
+            self.assertTrue(starts(), "other mode")
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o644)
+            record.write_text(record.read_text().replace("\t0644\t", "\t0600\t"))
+            self.assertTrue(starts(), "other record")
+            record.unlink()
+            self.assertTrue(starts(), "no record")
+            self.assertFalse(starts())
+            src.write_bytes(b"DEVICES=new\n")
+            self.assertTrue(starts(), "new default")
+            self.assertEqual(dest.read_bytes(), src.read_bytes())
+            dest.write_bytes(b"DEVICES=mine\n")
+            self.assertTrue(starts(), "edited")
+            self.assertEqual(dest.read_bytes(), b"DEVICES=mine\n")
 
     def test_edited_drop_ins_stay_and_do_not_stop_the_deploy(self):
         shipped = SCRIPTS.parent / "overlays/rootfs/etc/chromium.d/50-cz-lowram"

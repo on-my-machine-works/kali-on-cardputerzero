@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
-# deploy-live.sh — Unified live SSH deployer for Kali Cyberdeck Edition on M5Stack CardputerZero
+# deploy-live.sh: updates a running CardputerZero over SSH to the state of this folder.
 #
-# Builds & deploys in one idempotent SSH session:
-#   1. Cortex-A53 ARM64 `czctl` shell (with `flipctl` symlink), unified `kali-usb-deck`,
-#      and `cz-term` (`cz-flipper-term`)
-#   2. App `.fap.sh` bundles, `:8899` Web KVM assets, `.duck` & `.ir` payloads, `umtprd.conf`
-#   3. Native `320x170` C framebuffer utilities (`libcz_fb_lcd.so`),
-#      Kali boot splash, and stock on-demand M5 `APPLaunch` (`0.6.111+` + `Kali Cyberdeck` return card)
-#   4. Composite USB-C OTG Arsenal (`cz-usb-gadget`, `cz-flipper-gadget`, `cz-badusb`) & `cz-ui-mode`
-#   5. IMX219 camera `/opt/rpi-libcamera` `0.7.2` SONAME alignment & `/usr/bin/camera_app` fix
+#   1. Builds the shell when its sources changed.
+#   2. Stages everything that the device must have, and asks the device what is missing or different.
+#   3. Sends only that, and the packages of the steps that have to run again.
+#   4. Runs _deploy_remote.sh on the device. It places the files and restarts what uses them.
 #
 # Usage:
-#   ./scripts/deploy-live.sh kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]
+#   ./scripts/deploy-live.sh kali@<cardputer-ip> [--full] [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]
+#
+# --full sends, installs and restarts everything, changed or not.
 
 set -euo pipefail
 umask 022
@@ -19,25 +17,29 @@ umask 022
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
+KMOD_DIR="${PREBUILT_KMOD_DIR:-$REPO_ROOT/work/prebuilt-kmod}"
 CAM_CACHE_DIR="$REPO_ROOT/cache/camera"
 source "$SCRIPT_DIR/lib/stock-configs.sh"
+source "$SCRIPT_DIR/lib/drivers.sh"
 
 parse_deploy_args() {
     TARGET=""
+    FULL=0
     REBUILD=0
     SKIP_APT=0
     RESET_CONFIGS=0
     UI_MODE="czctl"
 
-    local arg
+    local arg usage="Usage: $0 kali@<cardputer-ip> [--full] [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]"
     for arg in "$@"; do
         case "$arg" in
+            --full)           FULL=1 ;;
             --rebuild)        REBUILD=1 ;;
             --skip-apt)       SKIP_APT=1 ;;
             --keep-applaunch) UI_MODE="applaunch" ;;
             --reset-configs)  RESET_CONFIGS=1 ;;
             -h|--help)
-                echo "Usage: $0 kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]"
+                echo "$usage"
                 exit 0
                 ;;
             -*)
@@ -56,7 +58,7 @@ parse_deploy_args() {
     done
 
     if [[ -z "$TARGET" ]]; then
-        echo "Usage: $0 kali@<cardputer-ip> [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]" >&2
+        echo "$usage" >&2
         exit 1
     fi
 }
@@ -80,10 +82,16 @@ if [[ "$need_build" -eq 1 ]]; then
     PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh"
 fi
 
-# Ensure SHA256-verified M5 CameraApp 1.0.4+, APPLaunch 0.6.111+, & RPi libcamera runtime debs are cached locally
-python3 "$REPO_ROOT/scripts/resolve-upstream.py" resolve-camera \
-    --lock-file "$REPO_ROOT/upstream.lock.json" \
-    --cache-dir "$REPO_ROOT/cache"
+# Ensure SHA256-verified M5 CameraApp, APPLaunch and RPi libcamera runtime debs are cached locally.
+# The servers of Raspberry Pi and Debian take several seconds, so ask them once a day.
+resolved="$CAM_CACHE_DIR/.resolved"
+if (( FULL )) || [[ ! "$resolved" -nt "$REPO_ROOT/upstream.lock.json" || ! "$resolved" -nt "$REPO_ROOT/work/resolved-lock.json" ||
+                    -z "$(find "$resolved" -mtime -1)" ]]; then
+    python3 "$REPO_ROOT/scripts/resolve-upstream.py" resolve-camera \
+        --lock-file "$REPO_ROOT/upstream.lock.json" \
+        --cache-dir "$REPO_ROOT/cache"
+    touch "$resolved"
+fi
 python3 "$REPO_ROOT/scripts/resolve-upstream.py" resolve-launcher \
     --lock-file "$REPO_ROOT/upstream.lock.json" \
     --cache-dir "$REPO_ROOT/cache"
@@ -92,61 +100,190 @@ CAMERA_APP_DEB="$(ls "$REPO_ROOT/cache/apps/active/"*[Cc]amera*_arm64.deb "$REPO
 APPLAUNCH_DEB="$(ls "$REPO_ROOT/cache/apps/active/applaunch_"*_arm64.deb "$REPO_ROOT/cache/apps/locked/applaunch_"*_arm64.deb 2>/dev/null | head -n1)"
 [[ -n "$APPLAUNCH_DEB" && -f "$APPLAUNCH_DEB" ]] || { echo "ERROR: APPLaunch .deb missing in cache/apps" >&2; exit 1; }
 
-TMP_BUNDLE="$(mktemp -d)"
-trap 'rm -rf "$TMP_BUNDLE"' EXIT
+WORK="$(mktemp -d)"
+TMP_BUNDLE="$WORK/bundle"
+FILES="$TMP_BUNDLE/files"
+MANIFEST="$TMP_BUNDLE/manifest"
+REMOTE_DIR=""
+SSH=(ssh)
 
-mkdir -p "$TMP_BUNDLE/c-src" \
-         "$TMP_BUNDLE/usr/bin" \
-         "$TMP_BUNDLE/usr/local/bin" \
-         "$TMP_BUNDLE/usr/lib/cz-unleashed" \
-         "$TMP_BUNDLE/usr/share/doc/cz-unleashed" \
-         "$TMP_BUNDLE/usr/share/applications" \
-         "$TMP_BUNDLE/usr/share/czctl/assets" \
-         "$TMP_BUNDLE/usr/share/czctl/apps" \
-         "$TMP_BUNDLE/usr/share/czctl/payloads" \
-         "$TMP_BUNDLE/usr/share/czctl/desktop" \
-         "$TMP_BUNDLE/etc/default" \
-         "$TMP_BUNDLE/etc/sudoers.d" \
-         "$TMP_BUNDLE/etc/umtprd" \
-         "$TMP_BUNDLE/etc/systemd/system" \
-         "$TMP_BUNDLE/etc/udev/rules.d" \
-         "$TMP_BUNDLE/camera-debs"
+finish() {
+    [[ -z "$REMOTE_DIR" ]] || "${SSH[@]}" "$TARGET" "rm -rf $REMOTE_DIR" </dev/null || true
+    [[ ! -S "$WORK/ssh" ]] || "${SSH[@]}" -O exit "$TARGET" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap finish EXIT
 
-cp "$REPO_ROOT/src/Makefile" \
-   "$REPO_ROOT/src/libcz_fb_lcd.c" \
-   "$REPO_ROOT/src/libcz_mtp_gate.c" \
-   "$REPO_ROOT/src/cz-splash.c" \
-   "$TMP_BUNDLE/c-src/"
+# What goes on the device as it is. Everything in $FILES has its final path.
+mkdir -p "$FILES/usr/bin" "$FILES/usr/lib" "$FILES/usr/local/bin" "$FILES/usr/share/doc" \
+         "$FILES/usr/share/czctl/ota-tools" "$FILES/usr/share/czctl/payloads" "$FILES/usr/share/czctl/board" \
+         "$FILES/etc/systemd/system" "$TMP_BUNDLE/conffiles/etc/default" "$TMP_BUNDLE/conffiles/etc/umtprd"
 
-cp "$REPO_ROOT/scripts/gen-kali-splash.py" \
-   "$REPO_ROOT/scripts/configure-kali-launcher.py" \
-   "$TMP_BUNDLE/"
-
-cp -a "$PREBUILT_DIR/bin/"* "$TMP_BUNDLE/usr/bin/"
-for sb in "$PREBUILT_DIR/bin/"*; do
-    sb_name="$(basename "$sb")"
-    [[ "$sb_name" == cz-* ]] && ln -sfn "../../bin/$sb_name" "$TMP_BUNDLE/usr/local/bin/$sb_name"
+cp -a "$PREBUILT_DIR/bin/." "$FILES/usr/bin/"
+cp -a "$PREBUILT_DIR/lib/cz-unleashed" "$FILES/usr/lib/cz-unleashed"
+cp -a "$PREBUILT_DIR/share/doc/cz-unleashed" "$FILES/usr/share/doc/cz-unleashed"
+cp -a "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$FILES/usr/share/doc/cz-unleashed/README.md"
+cp -a "$PREBUILT_DIR/share/czctl/." "$FILES/usr/share/czctl/"
+find "$FILES/usr/share/czctl/apps" -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
+    cp -a "$REPO_ROOT/scripts/$s" "$FILES/usr/bin/$s"
 done
-cp -a "$PREBUILT_DIR/lib/cz-unleashed/." "$TMP_BUNDLE/usr/lib/cz-unleashed/"
-cp -a "$PREBUILT_DIR/share/doc/cz-unleashed/." "$TMP_BUNDLE/usr/share/doc/cz-unleashed/"
-[[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]] && \
-    install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$TMP_BUNDLE/usr/share/doc/cz-unleashed/README.md"
-cp -a "$PREBUILT_DIR/share/czctl/assets/remote" "$TMP_BUNDLE/usr/share/czctl/assets/remote"
-cp -a "$PREBUILT_DIR/share/czctl/apps/." "$TMP_BUNDLE/usr/share/czctl/apps/"
-find "$TMP_BUNDLE/usr/share/czctl/apps" -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
-cp -a "$REPO_ROOT/overlays/payloads/"* "$TMP_BUNDLE/usr/share/czctl/payloads/"
-cp -a "$REPO_ROOT/overlays/ota/ota-pub.pem" "$TMP_BUNDLE/usr/share/czctl/ota-pub.pem"
-mkdir -p "$TMP_BUNDLE/usr/share/czctl/ota-tools" "$TMP_BUNDLE/etc"
-cp -a "$REPO_ROOT/scripts/configure-kali-launcher.py" "$TMP_BUNDLE/usr/share/czctl/ota-tools/"
-cp -a "$REPO_ROOT/scripts/gen-kali-splash.py" "$TMP_BUNDLE/usr/share/czctl/ota-tools/"
-cp -a "$REPO_ROOT/src/powerfail_suo.c" "$TMP_BUNDLE/usr/share/czctl/ota-tools/powerfail_suo.c"
-cp -a "$REPO_ROOT/overlays/etc/umtprd/umtprd.conf" "$TMP_BUNDLE/etc/umtprd/umtprd.conf"
+cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$FILES/usr/bin/rpicam-hello"
+for tool in still vid jpeg raw detect; do
+    ln -s rpicam-hello "$FILES/usr/bin/rpicam-$tool"
+done
+for prog in "$FILES/usr/bin/cz-"* "$FILES/usr/bin/"{gen-kali-wallpaper.py,px,monstart,monstop}; do
+    ln -s "../../bin/${prog##*/}" "$FILES/usr/local/bin/${prog##*/}"
+done
+for tool in hello still vid jpeg raw detect; do
+    ln -s "rpicam-$tool" "$FILES/usr/bin/libcamera-$tool"
+done
+cp -a "$REPO_ROOT/scripts/"{gpspipe,bench-cma-stress.sh} "$FILES/usr/local/bin/"
+mkdir -p "$FILES/usr/lib/aarch64-linux-gnu"
+ln -s /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-{preview,postproc} "$FILES/usr/lib/aarch64-linux-gnu/"
+ln -s /opt/rpi-libcamera/usr/share/rpi-camera-assets "$FILES/usr/share/rpi-camera-assets"
 
+cp -a "$REPO_ROOT/overlays/payloads/." "$FILES/usr/share/czctl/payloads/"
+cp -a "$REPO_ROOT/overlays/ota/ota-pub.pem" "$FILES/usr/share/czctl/ota-pub.pem"
+cp -a "$REPO_ROOT/scripts/"{configure-kali-launcher,gen-kali-splash}.py "$REPO_ROOT/src/powerfail_suo.c" "$FILES/usr/share/czctl/ota-tools/"
+ln -s czctl "$FILES/usr/share/flipctl"
+for s in cz-v3-keys cz-v3-board cz-v3-headphones; do
+    dtc -@ -q -I dts -O dtb -o "$FILES/usr/share/czctl/board/$s.dtbo" "$REPO_ROOT/overlays/boot/$s.dts"
+done
+
+while read -r path; do
+    [[ -n "$path" ]] || continue
+    mkdir -p "$FILES/$(dirname "$path")"
+    cp -a "$REPO_ROOT/overlays/rootfs/$path" "$FILES/$path"
+done <<'ROOTFS'
+etc/NetworkManager/dispatcher.d/90-cz-tunnel
+etc/apt/apt.conf.d/90cz-tunnel
+etc/apt/apt.conf.d/91cz-zcompdump
+etc/czctl/completion.zsh
+etc/czctl/shell-integration.sh
+etc/environment.d/50-cz-m5-store.conf
+etc/initramfs-tools/conf.d/cz-slim.conf
+etc/initramfs-tools/hooks/zz-cz-slim
+etc/modprobe.d/blacklist-rtlsdr.conf
+etc/modprobe.d/cz-battery.conf
+etc/nfc/devices.d/cardputerzero-cap.conf
+etc/profile.d/cz-cli-qol.sh
+etc/profile.d/cz-editor.sh
+etc/profile.d/cz-tunnel.sh
+etc/skel/.config/chawan/config.toml
+etc/skel/.config/foot/foot.ini
+etc/skel/.config/fuzzel/fuzzel.ini
+etc/skel/.config/sway/config
+etc/systemd/system/fb_load.service.d/kali-splash.conf
+etc/systemd/system/gpsd.service.d/cz-gnss.conf
+etc/systemd/system/sing-box.service.d/90-cz-lowram.conf
+etc/systemd/system/tailscaled.service.d/90-cz-lowram.conf
+etc/systemd/system/tor.service.d/90-cz-lowram.conf
+etc/systemd/system/tor@default.service.d/90-cz-lowram.conf
+etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
+etc/tmpfiles.d/cz-nfc.conf
+etc/tmpfiles.d/cz-tunnel.conf
+etc/udev/rules.d/60-cz-rtlsdr.rules
+etc/udev/rules.d/70-cardputerzero-peripherals.rules
+etc/udev/rules.d/90-cz-tunnel-usb.rules
+usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf
+usr/lib/NetworkManager/conf.d/25-cz-privacy.conf
+usr/lib/czctl/apt-proxy-detect
+usr/lib/czctl/chawan/cgi-bin/cz-help
+usr/lib/czctl/chawan/cgi-bin/cz-search
+usr/lib/czctl/zcompdump-refresh
+usr/lib/modules-load.d/cardputerzero.conf
+usr/lib/sysctl.d/50-cz-network.conf
+usr/lib/systemd/journald.conf.d/50-cz-volatile.conf
+usr/lib/systemd/system-shutdown/cz-cyw43439-reset
+usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf
+usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf
+usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf
+usr/share/czctl/assets/emblem-kali.png
+usr/share/czctl/browser/start.html
+usr/share/czctl/chawan/base.toml
+usr/share/czctl/ov/config.yaml
+usr/share/czctl/tealdeer/config.toml
+usr/share/doc/hev-socks5-tunnel/copyright
+usr/share/doc/ov/copyright
+usr/share/doc/zmx/copyright
+ROOTFS
+"$REPO_ROOT/scripts/install-notices.sh" "$FILES/usr/share/doc/czctl"
+install -D -m 644 -t "$FILES/usr/share/czctl/desktop" "$REPO_ROOT/overlays/desktop/"{sway-config,foot.ini,fuzzel.ini}
+install -D -m 644 -t "$FILES/usr/share/applications" "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop"
+
+while read -r unit wants; do
+    [[ -n "$unit" ]] || continue
+    cp -a "$REPO_ROOT/$unit" "$FILES/etc/systemd/system/"
+    [[ -n "$wants" ]] || continue
+    mkdir -p "$FILES/etc/systemd/system/${wants%/*}"
+    ln -s "/etc/systemd/system/${wants##*/}" "$FILES/etc/systemd/system/$wants"
+done <<'UNITS'
+overlays/systemd/cz-board.service multi-user.target.wants/cz-board.service
+overlays/systemd/cz-boot-status.service sysinit.target.wants/cz-boot-status.service
+overlays/systemd/cz-desktop-deps.service
+overlays/systemd/cz-desktop-vnc.service
+overlays/systemd/cz-desktop-web.service
+overlays/systemd/cz-desktop.service
+overlays/systemd/cz-hdmi-hotplug.service
+overlays/systemd/cz-splash.service sysinit.target.wants/cz-splash.service
+overlays/systemd/cz-stealth.service multi-user.target.wants/cz-stealth.service
+overlays/systemd/cz-tunnel-ca-http.service
+overlays/systemd/cz-tunnel-dnsmasq@.service
+overlays/systemd/cz-tunnel-hev@.service
+overlays/systemd/cz-tunnel-ligolo@.service
+overlays/systemd/cz-tunnel-portal-grace.service
+overlays/systemd/cz-tunnel-redsocks@.service
+overlays/systemd/cz-tunnel-singbox@.service
+overlays/systemd/cz-tunnel-ssh@.service
+overlays/systemd/cz-tunnel-tailscale@.service
+overlays/systemd/cz-tunnel-tor@.service
+overlays/systemd/cz-ui-ensure.service multi-user.target.wants/cz-ui-ensure.service
+overlays/systemd/cz-vault-shutdown.service shutdown.target.wants/cz-vault-shutdown.service
+overlays/systemd/cz-zcompdump.service
+overlays/systemd/czctl.service
+UNITS
+ln -s /etc/systemd/system/czctl.service "$FILES/etc/systemd/system/flipctl.service"
+cp -a "$REPO_ROOT/overlays/systemd/"{72-seat-cardputer-czctl,91-cz-hdmi-hotplug}.rules "$FILES/etc/udev/rules.d/"
+# Takes effect when the port next registers: at the next boot.
+install -D -m 644 -t "$FILES/etc/systemd/network" "$REPO_ROOT/overlays/systemd/10-cz-lan0.link"
+
+# The drivers. A device with another kernel skips them, and builds powerfail_suo itself.
+stage_drivers() {
+    local kernel name dir board=()
+    kernel="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["kernel"]["kver"])' "$REPO_ROOT/upstream.lock.json")"
+    dir="$FILES/usr/lib/modules/$kernel/extra"
+    mkdir -p "$dir"
+    if check_driver "$KMOD_DIR/$kernel/powerfail_suo.ko" "$kernel" "$(powerfail_version "$REPO_ROOT/src/powerfail_suo.c")"; then
+        cp -a "$KMOD_DIR/$kernel/powerfail_suo.ko" "$dir/"
+    else
+        echo "[!] The device has to build powerfail_suo.ko itself." >&2
+    fi
+    for name in "${BOARD_DRIVERS[@]}"; do
+        board+=("$KMOD_DIR/$kernel/$name.ko")
+        check_driver "${board[-1]}" "$kernel" || { echo "[!] Not sending the drivers of the board." >&2; return 0; }
+    done
+    cp -a "${board[@]}" "$dir/"
+    cp -a "$KMOD_DIR/udev/"*.rules "$FILES/etc/udev/rules.d/"
+    install -D -m 644 -t "$FILES/usr/lib/firmware" "$KMOD_DIR/cardputerzero,st7789v_lcd.bin"
+}
+stage_drivers
+
+find "$FILES/usr/bin" "$FILES/usr/local/bin" -type f -exec chmod 755 {} +
+find "$FILES" -type f -perm /111 -exec chmod 755 {} +
+find "$FILES" -type f ! -perm /111 -exec chmod 644 {} +
+cp -a "$SCRIPT_DIR/lib/live_files.py" "$TMP_BUNDLE/"
+{
+    python3 -I "$TMP_BUNDLE/live_files.py" list "$FILES"
+    printf 'd\t-\t-\t%s\n' usr/share/czctl/apps usr/share/czctl/assets/remote
+} > "$MANIFEST"
+
+# What the script on the device merges, edits or keeps for later.
 DEPLOY_GIT_REV="$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
 DEPLOY_BUILD_NUM="${CZ_BUILD_NUM:-$(date -u +%s)}"
 DEPLOY_VERSION="${CZ_VERSION:-v$(date -u +%Y.%m.%d)}"
 DEPLOY_KABI="$(python3 -c 'import json; print(json.load(open("'"$REPO_ROOT/upstream.lock.json"'"))["kernel"]["kver"])' 2>/dev/null || echo 6.18.39+rpt-rpi-v8)"
-cat > "$TMP_BUNDLE/etc/cz-release" <<CZREL
+cat > "$TMP_BUNDLE/cz-release" <<CZREL
 CZ_VERSION="${DEPLOY_VERSION}"
 CZ_BUILD_NUM="${DEPLOY_BUILD_NUM}"
 CZ_COMMIT="${DEPLOY_GIT_REV}"
@@ -156,73 +293,34 @@ CZ_IMAGE_EPOCH="1"
 CZ_KERNEL_ABI="${DEPLOY_KABI}"
 CZREL
 
-cp -a "$REPO_ROOT/overlays/rootfs" "$TMP_BUNDLE/rootfs-overlay"
-find "$TMP_BUNDLE/rootfs-overlay" \( -name '__pycache__' -o -name '*.pyc' \) -prune -exec rm -rf {} +
-"$REPO_ROOT/scripts/install-notices.sh" "$TMP_BUNDLE/rootfs-overlay/usr/share/doc/czctl"
-cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults-overlay"
-cp -a "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
-    cp -a "$REPO_ROOT/scripts/$s" "$TMP_BUNDLE/usr/bin/$s"
-    ln -sfn "../../bin/$s" "$TMP_BUNDLE/usr/local/bin/$s"
+for conffile in etc/chromium.d/50-cz-lowram etc/default/gpsd etc/default/zramswap etc/gtk-3.0/settings.ini \
+                etc/initramfs-tools/modules etc/xdg/mimeapps.list; do
+    install -D -m 644 "$REPO_ROOT/overlays/rootfs/$conffile" "$TMP_BUNDLE/conffiles/$conffile"
 done
-mkdir -p "$TMP_BUNDLE/usr/share/czctl/board"
-for s in cz-v3-keys cz-v3-board cz-v3-headphones; do
-    dtc -@ -q -I dts -O dtb -o "$TMP_BUNDLE/usr/share/czctl/board/$s.dtbo" "$REPO_ROOT/overlays/boot/$s.dts"
-done
-cp -a "$REPO_ROOT/scripts/gpspipe" "$TMP_BUNDLE/usr/local/bin/gpspipe"
-cp -a "$REPO_ROOT/scripts/bench-cma-stress.sh" "$TMP_BUNDLE/usr/local/bin/bench-cma-stress.sh"
+install -m 644 "$REPO_ROOT/overlays/desktop/earlyoom.default" "$TMP_BUNDLE/conffiles/etc/default/earlyoom"
+install -m 644 "$REPO_ROOT/overlays/etc/umtprd/umtprd.conf" "$TMP_BUNDLE/conffiles/etc/umtprd/umtprd.conf"
+cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults"
+cp -a "$REPO_ROOT/overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync" "$TMP_BUNDLE/"
+install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/czctl-helpers"
 
-cp -a "$REPO_ROOT/overlays/desktop/sway-config" "$TMP_BUNDLE/usr/share/czctl/desktop/sway-config"
-cp -a "$REPO_ROOT/overlays/desktop/foot.ini" "$TMP_BUNDLE/usr/share/czctl/desktop/foot.ini"
-cp -a "$REPO_ROOT/overlays/desktop/fuzzel.ini" "$TMP_BUNDLE/usr/share/czctl/desktop/fuzzel.ini"
-cp -a "$REPO_ROOT/overlays/desktop/earlyoom.default" "$TMP_BUNDLE/etc/default/earlyoom"
-cp -a "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop" "$TMP_BUNDLE/usr/share/applications/cz-tiling-tutorial.desktop"
+# The slow steps of the device script. Each one runs again when this script or one of its files is new.
+add_step() {
+    local name="$1" dir="$TMP_BUNDLE/step/$1"
+    shift
+    mkdir -p "$dir"
+    cp -a "$@" "$dir/"
+    printf 's\t-\t%s\t%s\n' "$({ cat "$SCRIPT_DIR/deploy-live.sh"; cd "$dir"; sha256sum -- *; } | sha256sum | cut -d' ' -f1)" "$name" >> "$MANIFEST"
+}
+add_step native "$REPO_ROOT/src/"{Makefile,libcz_fb_lcd.c,libcz_mtp_gate.c,cz-splash.c}
+add_step splash "$REPO_ROOT/scripts/gen-kali-splash.py" "$REPO_ROOT/overlays/rootfs/usr/share/czctl/assets/emblem-kali.png"
+add_step wallpaper "$REPO_ROOT/scripts/gen-kali-wallpaper.py"
+add_step camera_runtime "$CAM_CACHE_DIR/"*.deb
 
-cp -a "$REPO_ROOT/overlays/systemd/czctl.service" "$TMP_BUNDLE/etc/systemd/system/czctl.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-desktop.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-vnc.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-vnc.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-web.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-web.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-desktop-deps.service" "$TMP_BUNDLE/etc/systemd/system/cz-desktop-deps.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-hdmi-hotplug.service" "$TMP_BUNDLE/etc/systemd/system/cz-hdmi-hotplug.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-stealth.service" "$TMP_BUNDLE/etc/systemd/system/cz-stealth.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$TMP_BUNDLE/etc/systemd/system/cz-zcompdump.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-board.service" "$TMP_BUNDLE/etc/systemd/system/cz-board.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$TMP_BUNDLE/etc/systemd/system/cz-ui-ensure.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$TMP_BUNDLE/etc/systemd/system/cz-vault-shutdown.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-boot-status.service" "$TMP_BUNDLE/etc/systemd/system/cz-boot-status.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-splash.service" "$TMP_BUNDLE/etc/systemd/system/cz-splash.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ssh@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-tor@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-hev@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-hev@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-redsocks@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-redsocks@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-dnsmasq@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-dnsmasq@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ca-http.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ca-http.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-portal-grace.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-portal-grace.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-singbox@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-singbox@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-ligolo@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-ligolo@.service"
-cp -a "$REPO_ROOT/overlays/systemd/cz-tunnel-tailscale@.service" "$TMP_BUNDLE/etc/systemd/system/cz-tunnel-tailscale@.service"
-cp -a "$REPO_ROOT/overlays/systemd/72-seat-cardputer-czctl.rules" "$TMP_BUNDLE/etc/udev/rules.d/72-seat-cardputer-czctl.rules"
-cp -a "$REPO_ROOT/overlays/systemd/91-cz-hdmi-hotplug.rules" "$TMP_BUNDLE/etc/udev/rules.d/91-cz-hdmi-hotplug.rules"
-cp -a "$REPO_ROOT/overlays/systemd/10-cz-lan0.link" "$TMP_BUNDLE/10-cz-lan0.link"
-
-mkdir -p "$TMP_BUNDLE/camera-debs/runtime"
-cp -a "$CAM_CACHE_DIR/"*.deb "$TMP_BUNDLE/camera-debs/runtime/"
-cp -a "$CAMERA_APP_DEB" "$TMP_BUNDLE/camera-debs/camera-app.deb"
-cp -a "$APPLAUNCH_DEB" "$TMP_BUNDLE/camera-debs/applaunch.deb"
-
-SHIM_UNPACK="$TMP_BUNDLE/cam-rt-probe"
-mkdir -p "$SHIM_UNPACK"
-for rdeb in "$CAM_CACHE_DIR/libcamera0."*.deb; do
-    [[ -f "$rdeb" ]] && dpkg-deb -x "$rdeb" "$SHIM_UNPACK"
-done
-SONAME_VER="$(basename "$(ls "$SHIM_UNPACK/usr/lib/aarch64-linux-gnu/libcamera.so."0.*.* 2>/dev/null | sort -V | tail -n1)" 2>/dev/null | sed 's/^libcamera\.so\.//')"
+SONAME_VER="$(dpkg-deb --fsys-tarfile "$(ls "$CAM_CACHE_DIR/libcamera0."*.deb | head -n1)" | tar -t |
+    sed -nE 's#.*/libcamera\.so\.(0\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n1)"
 SONAME_VER="${SONAME_VER:-0.8.0}"
 ABI_XY="$(printf '%s' "$SONAME_VER" | cut -d. -f1-2)"
-rm -rf "$SHIM_UNPACK"
-
-SHIM_STAGE="$TMP_BUNDLE/cz-rpi-libcamera-shim"
-mkdir -p "$SHIM_STAGE/DEBIAN" "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera"
-cat > "$SHIM_STAGE/DEBIAN/control" <<SHIMEOF
+cat > "$WORK/control" <<SHIMEOF
 Package: cz-rpi-libcamera
 Version: ${SONAME_VER}-3
 Section: libs
@@ -235,12 +333,11 @@ Description: Isolated Raspberry Pi libcamera & rpicam-apps runtime virtual provi
  Satisfies M5 CameraApp and rpicam-apps-lite dpkg dependencies via /opt/rpi-libcamera
  without conflicting with Kali Rolling system Boost, Abseil, FFmpeg, or libcamera packages.
 SHIMEOF
-printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$SHIM_STAGE/usr/share/doc/cz-rpi-libcamera/README"
-dpkg-deb --root-owner-group -Zxz --build "$SHIM_STAGE" "$TMP_BUNDLE/camera-debs/cz-rpi-libcamera.deb" >/dev/null
-rm -rf "$SHIM_STAGE"
+add_step camera_app "$WORK/control" "$CAMERA_APP_DEB" "$REPO_ROOT/scripts/camera_app.wrapper"
 
-cp -a "$REPO_ROOT/scripts/camera_app.wrapper" "$TMP_BUNDLE/camera-debs/camera_app.wrapper"
-cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$TMP_BUNDLE/camera-debs/rpicam.wrapper"
+mkdir -p "$TMP_BUNDLE/step/applaunch"
+cp -a "$APPLAUNCH_DEB" "$TMP_BUNDLE/step/applaunch/applaunch.deb"
+printf 'p\t-\t%s\tapplaunch\n' "$(dpkg-deb -f "$APPLAUNCH_DEB" Version)" >> "$MANIFEST"
 
 fill_stock_configs > "$TMP_BUNDLE/_deploy_helpers.sh" <<'HELPERS'
 #!/usr/bin/env bash
@@ -257,7 +354,13 @@ mark_deploy_migration_done() {
 }
 
 deploy_conffile() {
-    local src="$1" rel="$2" mode="${3:-0644}"
+    local src="$1" rel="$2" mode="${3:-0644}" root="${CZ_DEPLOY_ROOT:-}" sha
+    # Starting Python takes a quarter of a second. It has nothing to do for a file that is ours already.
+    if [[ "${RESET_CONFIGS:-0}" != "1" && ! -L "$root/$rel" ]] && cmp -s "$src" "$root/$rel" &&
+        [[ "$(stat -c %04a "$root/$rel")" == "$mode" ]]; then
+        sha="$(sha256sum < "$src")"
+        ! grep -qxP "f\t$mode\t${sha%% *}\t\d+\t\d+\t\Q$rel\E" "$root/var/lib/cz-ota/installed.files" 2>/dev/null || return 0
+    fi
     python3 - "$src" "$rel" "$mode" "${RESET_CONFIGS:-0}" "${CZ_DEPLOY_ROOT:-/}" <<'PY'
 import hashlib
 import os
@@ -620,7 +723,12 @@ cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
 #!/usr/bin/env bash
 set -euo pipefail
 umask 022
+FULL="$FULL"
 RESET_CONFIGS="$RESET_CONFIGS"
+SKIP_APT="$SKIP_APT"
+UI_MODE="$UI_MODE"
+REMOTE
+cat >> "$TMP_BUNDLE/_deploy_remote.sh" <<'REMOTE'
 # A running responder keeps its old library when the panel is replaced.
 check_mtp_idle() {
     if [[ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ]] ||
@@ -633,23 +741,84 @@ exec 9>/run/cz-mtp-update.lock
 flock -n 9 || { echo "ERROR: MTP startup or another deployment is in progress." >&2; exit 1; }
 check_mtp_idle
 rm -rf /tmp/cz-live-sync
-cd "\$(dirname "\$0")"
+cd "$(dirname "$0")"
 source ./_deploy_helpers.sh
-if [[ "\$RESET_CONFIGS" == "1" ]]; then
+if [[ "$RESET_CONFIGS" == "1" ]]; then
     clear_cz_new_sidecars
 fi
-visudo -cqf etc/sudoers.d/czctl-helpers
+visudo -cqf czctl-helpers
+
+full=()
+(( ! FULL )) || full=(--full)
+changes="$(python3 -I ./live_files.py changed)"
+
+# Some services restart only when a file of theirs is new. After a run that stopped halfway,
+# the files are in place but nobody restarted them, so everything counts as new.
+unfinished=/var/lib/cz-ota/live/unfinished
+redo="$FULL"
+[[ ! -e "$unfinished" ]] || redo=1
+install -d -m 755 /var/lib/cz-ota/live
+: > "$unfinished"
+
+# changed REGEX: whether this run replaces a file, link or folder that starts like this.
+changed() {
+    (( redo )) || grep -qE "^($1)" <<< "$changes"
+}
+
+# needs STEP: whether the build machine sent this step.
+needs() {
+    [[ -d "step/$1" ]]
+}
+
+# step_is_done STEP RESULT...
+step_is_done() {
+    python3 -I ./live_files.py record "$@"
+}
+
+# uses_changes UNIT: whether a service runs a program or script that this run replaces.
+uses_changes() {
+    local procs pid word
+    ! changed "etc/systemd/system/$1" || return 0
+    procs="$(find "/sys/fs/cgroup/system.slice/$1" -name cgroup.procs -exec cat {} + 2>/dev/null)" || return 1
+    for pid in $procs; do
+        while read -r word; do
+            [[ "$word" != /?* ]] || ! grep -qxF "${word#/}" <<< "$changes" || return 0
+        done < <(readlink "/proc/$pid/exe"; tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null)
+    done
+    return 1
+}
+
+# set_units VERB UNIT...: systemctl enable, disable or mask. Each call takes a second, even when
+# it has nothing to do.
+set_units() {
+    local verb="$1" unit state
+    shift
+    for unit; do
+        state="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+        case "$verb $state" in
+            "enable enabled" | "disable disabled" | "disable masked" | "mask masked"* | *" not-found" | *" ") ;;
+            *) systemctl "$verb" "$unit" 2>/dev/null || true ;;
+        esac
+    done
+}
+
+installed="$(dpkg-query -W -f='${db:Status-Status} ${Package}\n')"
+is_installed() {
+    grep -qxF "installed $1" <<< "$installed"
+}
 
 # Read before the install below puts the boot links back.
 czctl_off=0
 desktop_off=0
-if [[ "\$RESET_CONFIGS" != "1" ]]; then
+if [[ "$RESET_CONFIGS" != "1" ]]; then
     boot_unit_off czctl.service flipctl.service && czctl_off=1
     boot_unit_off cz-desktop.service && desktop_off=1
 fi
 
 # 1. Remove excluded standalone demo packages & undo legacy APPLaunch/ZClaw/splash diversions
-dpkg --purge m5cardputerzero-music m5cardputerzero-piano m5cardputerzero-keyboard-guide 2>/dev/null || true
+for pkg in m5cardputerzero-music m5cardputerzero-piano m5cardputerzero-keyboard-guide; do
+    ! is_installed "$pkg" || dpkg --purge "$pkg" 2>/dev/null || true
+done
 rm -f /usr/share/APPLaunch/applications/{music,piano,keyboard-guide}.desktop
 
 mkdir -p /usr/lib/cz-kali /usr/local/bin /usr/local/sbin
@@ -661,15 +830,15 @@ for leg_pair in \
     "/usr/share/APPLaunch/preinstalled-desktop-apps.tsv:/usr/lib/cz-kali/preinstalled-desktop-apps.tsv.disabled" \
     "/usr/share/APPLaunch/share/images/logo_lcd.png:/usr/lib/cz-kali/logo_lcd.png.m5" \
     "/usr/share/APPLaunch/share/images/lockscreen.png:/usr/lib/cz-kali/lockscreen.png.m5"; do
-    orig_p="\${leg_pair%%:*}"
-    div_p="\${leg_pair##*:}"
-    if dpkg-divert --list "\$orig_p" 2>/dev/null | grep -q "\$orig_p"; then
-        rm -f "\$orig_p"
-        dpkg-divert --local --rename --remove "\$orig_p" || true
+    orig_p="${leg_pair%%:*}"
+    div_p="${leg_pair##*:}"
+    if dpkg-divert --list "$orig_p" 2>/dev/null | grep -q "$orig_p"; then
+        rm -f "$orig_p"
+        dpkg-divert --local --rename --remove "$orig_p" || true
         need_applaunch_reinstall=1
-    elif [[ -f "\$div_p" ]]; then
-        cp -a "\$div_p" "\$orig_p" || true
-        rm -f "\$div_p"
+    elif [[ -f "$div_p" ]]; then
+        cp -a "$div_p" "$orig_p" || true
+        rm -f "$div_p"
         need_applaunch_reinstall=1
     fi
 done
@@ -683,111 +852,109 @@ if [[ "$SKIP_APT" -eq 0 ]]; then
     command -v fusermount3 >/dev/null 2>&1 || missing_pkgs+=(fuse3)
     command -v usbip >/dev/null 2>&1 || missing_pkgs+=(usbip)
     for pkg in python3-requests python3-scapy kali-tweaks gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0 swaybg foot fuzzel xwayland wayvnc grim wl-clipboard seatd netsurf-gtk earlyoom libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils proxychains4 wireguard-tools nftables redsocks cryptsetup-bin e2fsprogs mount psmisc tio microsocks wget rtl-sdr rtl-433 libnfc-bin; do
-        dpkg -s "\$pkg" >/dev/null 2>&1 || missing_pkgs+=("\$pkg")
+        is_installed "$pkg" || missing_pkgs+=("$pkg")
     done
-    if dpkg -s chromium >/dev/null 2>&1 && ! dpkg -s chromium-headless-shell >/dev/null 2>&1; then
+    if is_installed chromium && ! is_installed chromium-headless-shell; then
         missing_pkgs+=(chromium-headless-shell)
     fi
-    if [[ \${#missing_pkgs[@]} -gt 0 ]]; then
-        echo "[*] Installing missing packages (\${missing_pkgs[*]}) via APT ..."
+    if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
+        echo "[*] Installing missing packages (${missing_pkgs[*]}) via APT ..."
         if DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/dev/null; then
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 -o Dpkg::Options::="--force-confdef" \
                 -o Dpkg::Options::="--force-confold" \
-                "\${missing_pkgs[@]}" || echo "[!] Warning: optional APT install failed; continuing."
+                "${missing_pkgs[@]}" || echo "[!] Warning: optional APT install failed; continuing."
             apt-get clean
         else
-            echo "[!] Warning: APT offline; skipping optional package install (\${missing_pkgs[*]})."
+            echo "[!] Warning: APT offline; skipping optional package install (${missing_pkgs[*]})."
         fi
     fi
 fi
 
 for tool in cryptsetup e2fsck mkfs.ext4 losetup; do
-    command -v "\$tool" >/dev/null || { echo "Missing vault dependency: \$tool" >&2; exit 1; }
+    command -v "$tool" >/dev/null || { echo "Missing vault dependency: $tool" >&2; exit 1; }
 done
 
-install -D -m 644 usr/share/czctl/ota-tools/powerfail_suo.c /usr/share/czctl/ota-tools/powerfail_suo.c
-
-# Rebuild & hot-reload hardened powerfail_suo.ko (+ 150 ms DT overlay) when kernel headers are present
-if [[ -f /usr/share/czctl/ota-tools/powerfail_suo.c && -d "/usr/lib/modules/\$(uname -r)/build" ]] && command -v make >/dev/null 2>&1; then
-    install -d -m 755 /var/lib/cz-ota "/usr/lib/modules/\$(uname -r)/extra"
-    _pf_sha="\$(sha256sum /usr/share/czctl/ota-tools/powerfail_suo.c | awk '{print \$1}'):\$(uname -r)"
-    _pf_prev="\$(cat /var/lib/cz-ota/powerfail_suo.sha256 2>/dev/null || true)"
-    if [[ "\$_pf_sha" != "\$_pf_prev" || "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" != 3 ]]; then
-        echo "[*] Building & hot-loading synchronous powerfail_suo.ko for \$(uname -r) ..."
-        for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
-            if command -v "aarch64-linux-gnu-\${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-\${_t}-14" ]]; then
-                ln -sf "aarch64-linux-gnu-\${_t}" "/usr/bin/aarch64-linux-gnu-\${_t}-14" 2>/dev/null || true
-            fi
-        done
-        _pf_tmp="\$(mktemp -d)"
-        cp /usr/share/czctl/ota-tools/powerfail_suo.c "\$_pf_tmp/powerfail_suo.c"
-        printf 'obj-m += powerfail_suo.o\n' > "\$_pf_tmp/Makefile"
-        if make -C "/usr/lib/modules/\$(uname -r)/build" M="\$_pf_tmp" modules >/dev/null 2>&1; then
-            install -m 644 "\$_pf_tmp/powerfail_suo.ko" "/usr/lib/modules/\$(uname -r)/extra/powerfail_suo.ko"
-            depmod -a "\$(uname -r)"
-            modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
-            modprobe powerfail_suo
-            [[ "\$(cat /sys/module/powerfail_suo/version)" == 3 ]] || exit 1
-            echo "\$_pf_sha" > /var/lib/cz-ota/powerfail_suo.sha256
-        else
-            echo "[!] Failed to build the vault power-off driver." >&2
-            rm -rf "\$_pf_tmp"
-            exit 1
-        fi
-        rm -rf "\$_pf_tmp"
-    fi
-    if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
-        install -m 644 /usr/share/czctl/ota-tools/powerfail_suo.c /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c
-        if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]] && \
-           grep -q 'debounce-ms = <500>;' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts; then
-            sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts
-            if command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
-                (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
-                 make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
-                 install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
-            fi
-        fi
-    fi
+# 3. Stop the LCD shell when it, an app in it or their data is about to change
+# Older gadget helpers do not yet take the update lock.
+check_mtp_idle
+restart_ui=0
+if changed 'usr/share/czctl/(apps|assets|payloads)/' || needs native || uses_changes czctl.service ||
+    ! systemctl is-active --quiet czctl.service; then
+    restart_ui=1
+    systemctl stop czctl.service flipctl.service 2>/dev/null || true
+    pkill -x czctl 2>/dev/null || true
+    pkill -x flipctl 2>/dev/null || true
 fi
-[[ "\$(cat /sys/module/powerfail_suo/version 2>/dev/null)" == 3 ]] || {
+
+# 4. Install the C framebuffer utilities, and every file and link of the manifest
+if needs native; then
+    make -C step/native install
+    step_is_done native /usr/lib/cz-kali/libcz_fb_lcd.so /usr/lib/cz-kali/libcz_mtp_gate.so /usr/bin/cz-splash
+fi
+[[ -L /usr/share/flipctl ]] || rm -rf /usr/share/flipctl
+if (( FULL )) || [[ -n "$changes" ]]; then
+    python3 -I ./live_files.py place "${full[@]}"
+fi
+install -d -m 755 /usr/share/czctl
+chown -R 0:0 /usr/share/czctl
+chmod -R go-w /usr/share/czctl
+
+# 5. The driver for the power switch. The kernel of the device decides whether it came with the files.
+kver="$(uname -r)"
+pf_src=/usr/share/czctl/ota-tools/powerfail_suo.c
+pf_ko="usr/lib/modules/$kver/extra/powerfail_suo.ko"
+pf_want="$(sed -nE 's/^MODULE_VERSION\("([0-9]+)"\);$/\1/p' "$pf_src")"
+pf_stamp="$(sha256sum < "$pf_src" | cut -d' ' -f1):$kver"
+pf_loaded() { cat /sys/module/powerfail_suo/version 2>/dev/null || true; }
+pf_reload=0
+if grep -qF "$pf_ko" manifest; then
+    ! changed "$pf_ko" || pf_reload=1
+elif [[ "$pf_stamp" != "$(cat /var/lib/cz-ota/powerfail_suo.sha256 2>/dev/null || true)" || "$(pf_loaded)" != "$pf_want" ]] &&
+    [[ -d "/usr/lib/modules/$kver/build" ]] && command -v make >/dev/null 2>&1; then
+    echo "[*] Building powerfail_suo.ko for $kver ..."
+    for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
+        if command -v "aarch64-linux-gnu-${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-${_t}-14" ]]; then
+            ln -sf "aarch64-linux-gnu-${_t}" "/usr/bin/aarch64-linux-gnu-${_t}-14" 2>/dev/null || true
+        fi
+    done
+    mkdir -p step/powerfail
+    cp "$pf_src" step/powerfail/
+    printf 'obj-m += powerfail_suo.o\n' > step/powerfail/Makefile
+    make -C "/usr/lib/modules/$kver/build" M="$PWD/step/powerfail" modules >/dev/null 2>&1 ||
+        { echo "[!] Failed to build the vault power-off driver." >&2; exit 1; }
+    install -D -m 644 step/powerfail/powerfail_suo.ko "/$pf_ko"
+    pf_reload=1
+fi
+if changed usr/lib/modules/ || (( pf_reload )); then
+    depmod -a "$kver"
+fi
+if (( pf_reload )) || [[ "$(pf_loaded)" != "$pf_want" ]]; then
+    modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
+    modprobe powerfail_suo || true
+fi
+[[ "$(pf_loaded)" == "$pf_want" ]] || {
     echo "Vault power-off support requires matching kernel headers and make." >&2
     exit 1
 }
+echo "$pf_stamp" > /var/lib/cz-ota/powerfail_suo.sha256
+if grep '^usr/lib/modules/' <<< "$changes" | grep -vxF "$pf_ko" >/dev/null; then
+    echo "[i] Restart the device to use the new drivers of the board."
+fi
+if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
+    install -m 644 "$pf_src" /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c
+    if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]] && \
+       grep -q 'debounce-ms = <500>;' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts; then
+        sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts
+        if command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
+            (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
+             make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
+             install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
+        fi
+    fi
+fi
 
-# 3. Stop active LCD UI services (and any stray standalone process) before updating binaries
-# Older gadget helpers do not yet take the update lock.
-check_mtp_idle
-systemctl stop czctl.service flipctl.service 2>/dev/null || true
-pkill -x czctl 2>/dev/null || true
-pkill -x flipctl 2>/dev/null || true
-
-# 4. Build & install C framebuffer utilities + libcz_fb_lcd.so + helper scripts + Cortex-A53 binaries
-make -C c-src install
-# With renames, and the links last: the kernel starts cz-vault when the power switch goes off.
-for f in usr/bin/*; do
-    [[ ! -L "\$f" ]] || continue
-    base="\$(basename "\$f")"
-    install -m 755 "\$f" "/usr/bin/.\$base.new"
-    mv -fT "/usr/bin/.\$base.new" "/usr/bin/\$base"
-done
-for f in usr/bin/*; do
-    [[ -L "\$f" ]] || continue
-    base="\$(basename "\$f")"
-    ln -sfnT "\$(readlink "\$f")" "/usr/bin/.\$base.new"
-    mv -fT "/usr/bin/.\$base.new" "/usr/bin/\$base"
-done
-ln -sfn czctl /usr/bin/flipctl
-ln -sfn cz-term /usr/bin/cz-flipper-term
-for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
-    ln -sfn cz-deck "/usr/bin/\$deck_app"
-    ln -sfn "../../bin/\$deck_app" "/usr/local/bin/\$deck_app"
-done
-install -d -m 755 -o 0 -g 0 /usr/lib/cz-unleashed /usr/share/doc/cz-unleashed
-install -m 755 usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/panel
-install -m 755 usr/lib/cz-unleashed/qemu-system-arm /usr/lib/cz-unleashed/qemu-system-arm
-install -m 644 usr/share/doc/cz-unleashed/* /usr/share/doc/cz-unleashed/
-rm -rf /etc/systemd/system/czctl.service.d/pixman.conf
+# 6. Small migrations, retired files and the boot folder
 if deploy_migration_needed bt-deviceid-off; then
     if [[ -f /etc/bluetooth/main.conf ]]; then
         if grep -qE '^#?[[:space:]]*DeviceID[[:space:]]*=' /etc/bluetooth/main.conf; then
@@ -800,15 +967,6 @@ if deploy_migration_needed bt-deviceid-off; then
     fi
     mark_deploy_migration_done bt-deviceid-off
 fi
-
-for f in usr/local/bin/*; do
-    base="\$(basename "\$f")"
-    if [[ -L "\$f" ]]; then
-        cp -d --remove-destination "\$f" "/usr/local/bin/\$base"
-    else
-        install -m 755 "\$f" "/usr/local/bin/\$base"
-    fi
-done
 
 # Remove retired standalone app binaries, superseded C tools & legacy Btrfs helpers
 rm -rf /tmp/flipctl-* /tmp/cz_* /tmp/test-initrd
@@ -843,16 +1001,16 @@ if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/con
     install -d -m 755 /etc/default
     printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > /etc/default/raspi-firmware
 fi
-rm -f "\$_kali_boot/kernel_2712.img" "\$_kali_boot/initramfs_2712"
+rm -f "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
 
 # Restore glycin SVG loader for Adwaita GTK3 icons & register netsurf-gtk default browser
 for _gsvg in /usr/share/glycin-loaders/*/conf.d/glycin-svg.conf.disabled; do
-    [[ -e "\$_gsvg" ]] || continue
-    _orig_gsvg="\${_gsvg%.disabled}"
-    if dpkg-divert --list "\$_orig_gsvg" 2>/dev/null | grep -qF "\$_orig_gsvg"; then
-        dpkg-divert --rename --remove "\$_orig_gsvg" >/dev/null 2>&1 || true
-    elif [[ ! -e "\$_orig_gsvg" ]]; then
-        mv -f "\$_gsvg" "\$_orig_gsvg" 2>/dev/null || true
+    [[ -e "$_gsvg" ]] || continue
+    _orig_gsvg="${_gsvg%.disabled}"
+    if dpkg-divert --list "$_orig_gsvg" 2>/dev/null | grep -qF "$_orig_gsvg"; then
+        dpkg-divert --rename --remove "$_orig_gsvg" >/dev/null 2>&1 || true
+    elif [[ ! -e "$_orig_gsvg" ]]; then
+        mv -f "$_gsvg" "$_orig_gsvg" 2>/dev/null || true
     fi
 done
 if [[ -x /usr/bin/netsurf-gtk ]]; then
@@ -860,14 +1018,6 @@ if [[ -x /usr/bin/netsurf-gtk ]]; then
     update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
 fi
 
-# 5. Install /usr/share/czctl (+ /usr/share/flipctl symlink), umtprd.conf, systemd & udev rules
-rm -rf /usr/share/flipctl /usr/share/czctl/assets/remote /usr/share/czctl/apps
-install -d -m 755 -o 0 -g 0 /usr/share/czctl /usr/share/czctl/assets /usr/share/czctl/apps /usr/share/czctl/payloads /usr/share/czctl/ota-tools /etc/umtprd
-cp -a usr/share/czctl/assets/remote /usr/share/czctl/assets/remote
-cp -a usr/share/czctl/apps/. /usr/share/czctl/apps/
-chown -R 0:0 /usr/share/czctl
-chmod -R go-w /usr/share/czctl
-find /usr/share/czctl/apps -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
 rm -rf /etc/systemd/system/czctl.service.d/pixman.conf /etc/sudoers.d/cz-jack
 if deploy_migration_needed retire-legacy-user-apps; then
     if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
@@ -889,163 +1039,95 @@ if deploy_migration_needed retire-legacy-user-apps; then
     [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
     mark_deploy_migration_done retire-legacy-user-apps
 fi
-install -m 644 usr/share/czctl/payloads/* /usr/share/czctl/payloads/
-install -m 644 usr/share/czctl/ota-pub.pem /usr/share/czctl/ota-pub.pem
-install -d -m 755 /usr/share/czctl/board
-install -m 644 usr/share/czctl/board/*.dtbo /usr/share/czctl/board/
-install -m 755 usr/share/czctl/ota-tools/*.py /usr/share/czctl/ota-tools/
-ln -sfn czctl /usr/share/flipctl
-deploy_conffile etc/umtprd/umtprd.conf etc/umtprd/umtprd.conf 0644
-install -m 644 etc/cz-release /etc/cz-release
-install -d -m 755 /etc/czctl /usr/share/czctl/desktop /usr/share/czctl/ov /usr/share/czctl/tealdeer /usr/share/czctl/chawan /etc/gtk-3.0 /etc/xdg /usr/share/applications /etc/default /etc/profile.d /usr/share/doc/ov
-deploy_conffile rootfs-overlay/etc/gtk-3.0/settings.ini etc/gtk-3.0/settings.ini 0644
-deploy_conffile rootfs-overlay/etc/xdg/mimeapps.list etc/xdg/mimeapps.list 0644
-[[ -f rootfs-overlay/etc/default/zramswap ]] && deploy_conffile rootfs-overlay/etc/default/zramswap etc/default/zramswap 0644
-install -m 644 rootfs-overlay/usr/share/czctl/ov/config.yaml /usr/share/czctl/ov/config.yaml
-install -m 644 rootfs-overlay/usr/share/czctl/tealdeer/config.toml /usr/share/czctl/tealdeer/config.toml
-install -d -m 755 /usr/share/czctl/browser /usr/lib/czctl/chawan/cgi-bin
-install -m 644 rootfs-overlay/usr/share/czctl/chawan/base.toml /usr/share/czctl/chawan/base.toml
-install -D -m 644 rootfs-overlay/etc/skel/.config/sway/config /etc/skel/.config/sway/config
-install -D -m 644 rootfs-overlay/etc/skel/.config/foot/foot.ini /etc/skel/.config/foot/foot.ini
-install -D -m 644 rootfs-overlay/etc/skel/.config/fuzzel/fuzzel.ini /etc/skel/.config/fuzzel/fuzzel.ini
-install -D -m 644 rootfs-overlay/etc/skel/.config/chawan/config.toml /etc/skel/.config/chawan/config.toml
-install -m 644 rootfs-overlay/usr/share/czctl/browser/start.html /usr/share/czctl/browser/start.html
-install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-search /usr/lib/czctl/chawan/cgi-bin/cz-search
-install -m 755 rootfs-overlay/usr/lib/czctl/chawan/cgi-bin/cz-help /usr/lib/czctl/chawan/cgi-bin/cz-help
-install -m 644 rootfs-overlay/etc/czctl/shell-integration.sh /etc/czctl/shell-integration.sh
-install -m 644 rootfs-overlay/etc/czctl/completion.zsh /etc/czctl/completion.zsh
-install -D -m 644 rootfs-overlay/etc/environment.d/50-cz-m5-store.conf /etc/environment.d/50-cz-m5-store.conf
-install -m 644 rootfs-overlay/etc/profile.d/cz-cli-qol.sh /etc/profile.d/cz-cli-qol.sh
-install -m 644 rootfs-overlay/etc/profile.d/cz-editor.sh /etc/profile.d/cz-editor.sh
-install -m 644 rootfs-overlay/etc/profile.d/cz-tunnel.sh /etc/profile.d/cz-tunnel.sh
-install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/90cz-tunnel /etc/apt/apt.conf.d/90cz-tunnel
-install -D -m 644 rootfs-overlay/etc/apt/apt.conf.d/91cz-zcompdump /etc/apt/apt.conf.d/91cz-zcompdump
-install -D -m 755 rootfs-overlay/usr/lib/czctl/apt-proxy-detect /usr/lib/czctl/apt-proxy-detect
-install -m 755 rootfs-overlay/usr/lib/czctl/zcompdump-refresh /usr/lib/czctl/zcompdump-refresh
-install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-tunnel.conf /etc/tmpfiles.d/cz-tunnel.conf
-install -D -m 644 rootfs-overlay/etc/tmpfiles.d/cz-nfc.conf /etc/tmpfiles.d/cz-nfc.conf
-install -D -m 644 rootfs-overlay/etc/nfc/devices.d/cardputerzero-cap.conf /etc/nfc/devices.d/cardputerzero-cap.conf
-install -D -m 755 rootfs-overlay/etc/NetworkManager/dispatcher.d/90-cz-tunnel /etc/NetworkManager/dispatcher.d/90-cz-tunnel
-install -D -m 644 rootfs-overlay/usr/share/doc/hev-socks5-tunnel/copyright /usr/share/doc/hev-socks5-tunnel/copyright
-install -D -m 644 rootfs-overlay/usr/share/doc/zmx/copyright /usr/share/doc/zmx/copyright
-for _lowram_svc in sing-box.service tailscaled.service tor.service tor@default.service; do
-    install -D -m 644 "rootfs-overlay/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf" \
-        "/etc/systemd/system/\${_lowram_svc}.d/90-cz-lowram.conf"
-done
-deploy_conffile rootfs-overlay/etc/default/gpsd etc/default/gpsd 0644
-install -D -m 644 rootfs-overlay/etc/systemd/system/gpsd.service.d/cz-gnss.conf \
-    /etc/systemd/system/gpsd.service.d/cz-gnss.conf
-install -d -m 755 /run/cz-tunnel
-install -d -m 755 -o kali -g kali /run/cz-nfc 2>/dev/null || install -d -m 755 /run/cz-nfc
-install -m 644 rootfs-overlay/usr/share/doc/ov/copyright /usr/share/doc/ov/copyright
 if deploy_migration_needed shell-integration-rc; then
     for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
-        if [[ -f "\$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "\$_rc"; then
-            printf '\n# CardputerZero CLI QoL (OSC 133 semantic prompts & cz-ov pager)\n[ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh\n' >> "\$_rc"
+        if [[ -f "$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "$_rc"; then
+            printf '\n# CardputerZero CLI QoL (OSC 133 semantic prompts & cz-ov pager)\n[ -r /etc/czctl/shell-integration.sh ] && . /etc/czctl/shell-integration.sh\n' >> "$_rc"
         fi
     done
     mark_deploy_migration_done shell-integration-rc
 fi
-install -m 644 usr/share/czctl/desktop/sway-config /usr/share/czctl/desktop/sway-config
-install -m 644 usr/share/czctl/desktop/foot.ini /usr/share/czctl/desktop/foot.ini
-install -m 644 usr/share/czctl/desktop/fuzzel.ini /usr/share/czctl/desktop/fuzzel.ini
-if [[ "\$RESET_CONFIGS" == "1" ]]; then
+
+# 7. Configs that the user may have edited, and what older releases kept in /etc
+old_settings() {
+    ls /etc/NetworkManager/conf.d/{20-wifi-powersave,25-cz-privacy}.conf /etc/sysctl.d/50-cz-network.conf \
+       /etc/systemd/journald.conf.d/{persist,volatile}.conf 2>/dev/null || true
+}
+settings_before="$(old_settings)"
+earlyoom_before="$(cat /etc/default/earlyoom 2>/dev/null || true)"
+rm -f /etc/systemd/journald.conf.d/persist.conf
+cleanup_legacy_vendor_etc_dropins
+while read -r conffile; do
+    deploy_conffile "conffiles/$conffile" "$conffile" 0644
+done < <(cd conffiles && find etc -type f | sort)
+for def_f in cz-hdmi-desktop cz-stealth; do
+    [[ -f "/etc/default/$def_f" ]] || install -m 644 "defaults/$def_f" "/etc/default/$def_f"
+done
+install -m 644 cz-release /etc/cz-release
+# Preserve the device's existing sudo policy, including a removed blanket grant.
+install -m 440 czctl-helpers /etc/sudoers.d/czctl-helpers
+if [[ "$RESET_CONFIGS" == "1" ]]; then
     /usr/bin/cz-desktop-ctl ensure-xdg --reset
 else
     /usr/bin/cz-desktop-ctl ensure-xdg
 fi
-deploy_conffile etc/default/earlyoom etc/default/earlyoom 0644
-install -m 644 -o 0 -g 0 usr/share/applications/cz-tiling-tutorial.desktop /usr/share/applications/cz-tiling-tutorial.desktop
-install -m 644 rootfs-overlay/usr/share/czctl/assets/emblem-kali.png /usr/share/czctl/assets/emblem-kali.png
-install -d -m 755 /usr/share/doc/czctl
-install -m 644 rootfs-overlay/usr/share/doc/czctl/* /usr/share/doc/czctl/
-/usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
+install -d -m 755 /run/cz-tunnel
+install -d -m 755 -o kali -g kali /run/cz-nfc 2>/dev/null || install -d -m 755 /run/cz-nfc
+if needs wallpaper && /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1; then
+    step_is_done wallpaper /usr/share/czctl/assets/kali-sway-wallpaper.png /usr/share/czctl/assets/startpage.html
+fi
 
-rm -f /etc/systemd/system/flipctl.service \
-      /etc/systemd/system/multi-user.target.wants/flipctl.service \
+# 8. Services
+reload_units=0
+! changed 'etc/systemd/|usr/lib/systemd/' || reload_units=1
+rm -f /etc/systemd/system/multi-user.target.wants/flipctl.service \
       /etc/systemd/system/graphical.target.wants/flipctl.service \
+      /etc/systemd/system/sysinit.target.wants/fb_load.service \
       /etc/udev/rules.d/72-seat-cardputer-flipctl.rules
-[[ "\$(readlink /etc/systemd/system/czctl.service)" == /dev/null ]] ||
-    install -m 644 etc/systemd/system/czctl.service /etc/systemd/system/czctl.service
-install -m 644 etc/systemd/system/cz-desktop.service /etc/systemd/system/cz-desktop.service
-install -m 644 etc/systemd/system/cz-desktop-vnc.service /etc/systemd/system/cz-desktop-vnc.service
-install -m 644 etc/systemd/system/cz-desktop-web.service /etc/systemd/system/cz-desktop-web.service
-install -m 644 etc/systemd/system/cz-desktop-deps.service /etc/systemd/system/cz-desktop-deps.service
-install -m 644 etc/systemd/system/cz-hdmi-hotplug.service /etc/systemd/system/cz-hdmi-hotplug.service
-install -m 644 etc/systemd/system/cz-stealth.service /etc/systemd/system/cz-stealth.service
-install -m 644 etc/systemd/system/cz-zcompdump.service /etc/systemd/system/cz-zcompdump.service
-install -m 644 etc/systemd/system/cz-board.service /etc/systemd/system/cz-board.service
-install -m 644 etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/cz-ui-ensure.service
-install -m 644 etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/cz-vault-shutdown.service
-install -m 644 etc/systemd/system/cz-boot-status.service /etc/systemd/system/cz-boot-status.service
-install -m 644 etc/systemd/system/cz-splash.service /etc/systemd/system/cz-splash.service
-install -m 644 etc/systemd/system/cz-tunnel-ssh@.service /etc/systemd/system/cz-tunnel-ssh@.service
-install -m 644 etc/systemd/system/cz-tunnel-tor@.service /etc/systemd/system/cz-tunnel-tor@.service
-install -m 644 etc/systemd/system/cz-tunnel-hev@.service /etc/systemd/system/cz-tunnel-hev@.service
-install -m 644 etc/systemd/system/cz-tunnel-redsocks@.service /etc/systemd/system/cz-tunnel-redsocks@.service
-install -m 644 etc/systemd/system/cz-tunnel-dnsmasq@.service /etc/systemd/system/cz-tunnel-dnsmasq@.service
-install -m 644 etc/systemd/system/cz-tunnel-ca-http.service /etc/systemd/system/cz-tunnel-ca-http.service
-install -m 644 etc/systemd/system/cz-tunnel-portal-grace.service /etc/systemd/system/cz-tunnel-portal-grace.service
-install -m 644 etc/systemd/system/cz-tunnel-singbox@.service /etc/systemd/system/cz-tunnel-singbox@.service
-install -m 644 etc/systemd/system/cz-tunnel-ligolo@.service /etc/systemd/system/cz-tunnel-ligolo@.service
-install -m 644 etc/systemd/system/cz-tunnel-tailscale@.service /etc/systemd/system/cz-tunnel-tailscale@.service
-ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
-install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants
-rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
-ln -sfn /etc/systemd/system/cz-splash.service /etc/systemd/system/sysinit.target.wants/cz-splash.service
-ln -sfn /etc/systemd/system/cz-boot-status.service /etc/systemd/system/sysinit.target.wants/cz-boot-status.service
-(( czctl_off )) || ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/sysinit.target.wants/czctl.service
-ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
-ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
-ln -sfn /etc/systemd/system/cz-board.service /etc/systemd/system/multi-user.target.wants/cz-board.service
-install -d -m 755 /etc/systemd/system/shutdown.target.wants
-ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
+# start_at_boot UNIT TARGET
+start_at_boot() {
+    local link="/etc/systemd/system/$2.wants/$1"
+    [[ ! -L "$link" ]] || return 0
+    install -d -m 755 "${link%/*}"
+    ln -s "/etc/systemd/system/$1" "$link"
+    reload_units=1
+}
+(( czctl_off )) || start_at_boot czctl.service sysinit.target
 if (( ! desktop_off )); then
-    ln -sfn /etc/systemd/system/cz-desktop.service /etc/systemd/system/graphical.target.wants/cz-desktop.service
+    start_at_boot cz-desktop.service graphical.target
     systemctl stop lightdm.service 2>/dev/null || true
-    systemctl disable lightdm.service 2>/dev/null || true
+    set_units disable lightdm.service
 fi
-systemctl disable redsocks.service 2>/dev/null || true
-systemctl enable seatd.service earlyoom.service 2>/dev/null || true
-systemctl restart seatd.service earlyoom.service 2>/dev/null || true
-install -m 644 -o 0 -g 0 etc/udev/rules.d/72-seat-cardputer-czctl.rules /etc/udev/rules.d/72-seat-cardputer-czctl.rules
-install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/90-cz-tunnel-usb.rules /etc/udev/rules.d/90-cz-tunnel-usb.rules
-# Takes effect when the port next registers: at the next boot.
-install -D -m 644 -o 0 -g 0 10-cz-lan0.link /etc/systemd/network/10-cz-lan0.link
-install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/70-cardputerzero-peripherals.rules /etc/udev/rules.d/70-cardputerzero-peripherals.rules
-install -m 644 -o 0 -g 0 rootfs-overlay/etc/udev/rules.d/60-cz-rtlsdr.rules /etc/udev/rules.d/60-cz-rtlsdr.rules
-install -D -m 644 -o 0 -g 0 rootfs-overlay/etc/modprobe.d/blacklist-rtlsdr.conf /etc/modprobe.d/blacklist-rtlsdr.conf
-install -D -m 755 -o 0 -g 0 rootfs-overlay/usr/lib/systemd/system-shutdown/cz-cyw43439-reset /usr/lib/systemd/system-shutdown/cz-cyw43439-reset
-
+set_units disable redsocks.service
+set_units enable seatd.service earlyoom.service
+if (( redo )) || [[ "$earlyoom_before" != "$(cat /etc/default/earlyoom)" ]]; then
+    systemctl restart seatd.service earlyoom.service 2>/dev/null || true
+else
+    systemctl start seatd.service earlyoom.service 2>/dev/null || true
+fi
 modprobe uinput 2>/dev/null || true
-install -d -m 755 /usr/lib/modules-load.d /etc/initramfs-tools/conf.d /etc/initramfs-tools/hooks
-install -m 644 -o 0 -g 0 rootfs-overlay/usr/lib/modules-load.d/cardputerzero.conf /usr/lib/modules-load.d/cardputerzero.conf
-install -m 644 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/conf.d/cz-slim.conf /etc/initramfs-tools/conf.d/cz-slim.conf
-deploy_conffile rootfs-overlay/etc/initramfs-tools/modules etc/initramfs-tools/modules 0644
-install -m 755 -o 0 -g 0 rootfs-overlay/etc/initramfs-tools/hooks/zz-cz-slim /etc/initramfs-tools/hooks/zz-cz-slim
-if [[ -f "\$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "\$_kali_boot/kernel8.img" 2>/dev/null; then
-    echo "[*] Uncompressing \$_kali_boot/kernel8.img to skip 2.5s VideoCore VPU gunzip ..."
-    if gzip -dc "\$_kali_boot/kernel8.img" > "\$_kali_boot/kernel8.img.raw" && [[ -s "\$_kali_boot/kernel8.img.raw" ]]; then
-        mv -f "\$_kali_boot/kernel8.img.raw" "\$_kali_boot/kernel8.img"
+
+if [[ -f "$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "$_kali_boot/kernel8.img" 2>/dev/null; then
+    echo "[*] Uncompressing $_kali_boot/kernel8.img to skip 2.5s VideoCore VPU gunzip ..."
+    if gzip -dc "$_kali_boot/kernel8.img" > "$_kali_boot/kernel8.img.raw" && [[ -s "$_kali_boot/kernel8.img.raw" ]]; then
+        mv -f "$_kali_boot/kernel8.img.raw" "$_kali_boot/kernel8.img"
     else
-        rm -f "\$_kali_boot/kernel8.img.raw"
+        rm -f "$_kali_boot/kernel8.img.raw"
     fi
 fi
-if [[ -f rootfs-overlay/etc/kernel/postinst.d/zz-cz-firmware-sync ]]; then
-    install -d -m 755 /etc/kernel/postinst.d
-    sed "s|/boot/firmware/|\${_kali_boot}/|g" rootfs-overlay/etc/kernel/postinst.d/zz-cz-firmware-sync > /etc/kernel/postinst.d/zz-cz-firmware-sync
-    chmod 755 /etc/kernel/postinst.d/zz-cz-firmware-sync
-fi
-if [[ -f "\$_kali_boot/initramfs8" ]] && command -v update-initramfs >/dev/null 2>&1; then
-    _ird_sz="\$(stat -c '%s' "\$_kali_boot/initramfs8" 2>/dev/null || echo 0)"
+install -d -m 755 /etc/kernel/postinst.d
+sed "s|/boot/firmware/|${_kali_boot}/|g" zz-cz-firmware-sync > /etc/kernel/postinst.d/zz-cz-firmware-sync
+chmod 755 /etc/kernel/postinst.d/zz-cz-firmware-sync
+if [[ -f "$_kali_boot/initramfs8" ]] && command -v update-initramfs >/dev/null 2>&1; then
+    _ird_sz="$(stat -c '%s' "$_kali_boot/initramfs8" 2>/dev/null || echo 0)"
     if (( _ird_sz > 12582912 )); then
-        echo "[*] Rebuilding slim initramfs8 for \$(uname -r) into \$_kali_boot/initramfs8 ..."
-        update-initramfs -u -k "\$(uname -r)" >/dev/null
-        [[ -f "/boot/initrd.img-\$(uname -r)" ]] && cp -f "/boot/initrd.img-\$(uname -r)" "\$_kali_boot/initramfs8"
+        echo "[*] Rebuilding slim initramfs8 for $(uname -r) into $_kali_boot/initramfs8 ..."
+        update-initramfs -u -k "$(uname -r)" >/dev/null
+        [[ -f "/boot/initrd.img-$(uname -r)" ]] && cp -f "/boot/initrd.img-$(uname -r)" "$_kali_boot/initramfs8"
     fi
 fi
 
-# 6. Seed kali user directories, BadUSB .duck & IR .ir files, launcher layout & splash
+# 9. Seed kali user directories, BadUSB .duck & IR .ir files, launcher layout & splash
 if id kali >/dev/null 2>&1; then
     install -d -m 755 -o kali -g kali \
         /home/kali/Apps \
@@ -1057,64 +1139,65 @@ if id kali >/dev/null 2>&1; then
         /home/kali/Pictures
     [[ -d /home/kali/captures ]] || install -d -m 755 -o kali -g kali /home/kali/captures
     for p in /usr/share/czctl/payloads/*.duck; do
-        [[ -f "\$p" ]] || continue
-        dest="/home/kali/payloads/\$(basename "\$p")"
-        [[ -e "\$dest" ]] || install -m 644 -o kali -g kali "\$p" "\$dest"
+        [[ -f "$p" ]] || continue
+        dest="/home/kali/payloads/$(basename "$p")"
+        [[ -e "$dest" ]] || install -m 644 -o kali -g kali "$p" "$dest"
     done
     for p in /usr/share/czctl/payloads/*.ir; do
-        [[ -f "\$p" ]] || continue
-        dest="/home/kali/ir/\$(basename "\$p")"
-        [[ -e "\$dest" ]] || install -m 644 -o kali -g kali "\$p" "\$dest"
+        [[ -f "$p" ]] || continue
+        dest="/home/kali/ir/$(basename "$p")"
+        [[ -e "$dest" ]] || install -m 644 -o kali -g kali "$p" "$dest"
     done
 fi
 
-# Preserve the device's existing sudo policy, including a removed blanket grant.
-install -m 440 etc/sudoers.d/czctl-helpers /etc/sudoers.d/czctl-helpers
-
 # Upgrade / restore stock M5 APPLaunch (0.6.111+) if needed, keeping it strictly on-demand
-if [[ -f camera-debs/applaunch.deb ]]; then
-    want_lver="\$(dpkg-deb -f camera-debs/applaunch.deb Version 2>/dev/null || true)"
-    cur_lver="\$(dpkg-query -W -f='\${Version}' applaunch 2>/dev/null || true)"
-    if dpkg --compare-versions "\$cur_lver" lt "\$want_lver" || { [[ "\$cur_lver" == "\$want_lver" ]] &&
-        { (( need_applaunch_reinstall )) || [[ ! -f /usr/share/APPLaunch/applications/zclaw.desktop ]]; }; }; then
-        echo "[*] Installing stock M5 APPLaunch (\${want_lver}) ..."
-        DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite camera-debs/applaunch.deb >/dev/null || \
+if needs applaunch; then
+    want_lver="$(dpkg-deb -f step/applaunch/applaunch.deb Version)"
+    cur_lver="$(dpkg-query -W -f='${Version}' applaunch 2>/dev/null || true)"
+    if dpkg --compare-versions "$cur_lver" lt "$want_lver" || { [[ "$cur_lver" == "$want_lver" ]] &&
+        { (( FULL || need_applaunch_reinstall )) || [[ ! -f /usr/share/APPLaunch/applications/zclaw.desktop ]]; }; }; then
+        echo "[*] Installing stock M5 APPLaunch (${want_lver}) ..."
+        DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite step/applaunch/applaunch.deb >/dev/null || \
             DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-install-recommends >/dev/null || true
     fi
-    systemctl disable cardputer-adb-hotplug.service adbd.service 2>/dev/null || true
-    rm -f /etc/systemd/system/multi-user.target.wants/cardputer-adb-hotplug.service \
-          /etc/systemd/system/multi-user.target.wants/adbd.service
 fi
+set_units disable cardputer-adb-hotplug.service adbd.service
+rm -f /etc/systemd/system/multi-user.target.wants/cardputer-adb-hotplug.service \
+      /etc/systemd/system/multi-user.target.wants/adbd.service
 
 if [[ -d /usr/share/APPLaunch ]]; then
-    /usr/bin/cz-ui-mode sanitize 2>/dev/null || true
-    sync_kali_user_configs configure-kali-launcher.py
-    install -d /etc/systemd/user /etc/systemd/user/APPLaunch.service.d
-    install -m 644 rootfs-overlay/etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf \
-        /etc/systemd/user/APPLaunch.service.d/wait-for-udev.conf
-    install -D -m 644 rootfs-overlay/usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf \
-        /usr/lib/systemd/system/applaunch-updater.service.d/90-cz-one-launcher.conf
-    install -D -m 644 rootfs-overlay/usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf \
-        /usr/lib/systemd/user/APPLaunch.service.d/90-cz-one-launcher.conf
-    python3 gen-kali-splash.py \
-        --emblem /usr/share/czctl/assets/emblem-kali.png \
-        --bmp /usr/share/czctl/assets/splash.bmp \
-        --rgb565 /usr/share/czctl/assets/splash.rgb565
-    chmod 644 /usr/share/czctl/assets/splash.bmp /usr/share/czctl/assets/splash.rgb565
-    install -m 644 /usr/share/czctl/assets/splash.bmp "\$_kali_boot/splash.bmp" 2>/dev/null || true
-    if [[ "\$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
-        install -m 644 /usr/share/czctl/assets/splash.bmp /boot/firmware/splash.bmp 2>/dev/null || true
+    # Rendering the return card takes about 8 seconds. The updater uses the same record.
+    launcher_py=/usr/share/czctl/ota-tools/configure-kali-launcher.py
+    launcher_record=/var/lib/cz-ota/launcher.sha256
+    launcher_sum="$(sha256sum < "$launcher_py" | cut -d' ' -f1)"
+    if (( redo )) || [[ "$RESET_CONFIGS" == "1" || ! -f /usr/share/APPLaunch/applications/kali-czctl.desktop ||
+                        "$launcher_sum" != "$(cat "$launcher_record" 2>/dev/null || true)" ||
+                        /var/lib/dpkg/info/applaunch.list -nt "$launcher_record" ]]; then
+        /usr/bin/cz-ui-mode sanitize 2>/dev/null || true
+        sync_kali_user_configs "$launcher_py"
+        echo "$launcher_sum" > "$launcher_record"
     fi
-elif [[ "\$RESET_CONFIGS" == "1" ]]; then
+elif [[ "$RESET_CONFIGS" == "1" ]]; then
     sync_kali_user_configs ""
 fi
 
-# 7. Install isolated /opt/rpi-libcamera 0.8 runtime, cz-rpi-libcamera shim, CameraApp 1.0.4+ & wrapper
-if [[ -d camera-debs/runtime ]]; then
+splash=/usr/share/czctl/assets/splash
+if needs splash; then
+    python3 step/splash/gen-kali-splash.py --emblem step/splash/emblem-kali.png --bmp "$splash.bmp" --rgb565 "$splash.rgb565"
+    chmod 644 "$splash.bmp" "$splash.rgb565"
+    step_is_done splash "$splash.bmp" "$splash.rgb565"
+fi
+cmp -s "$splash.bmp" "$_kali_boot/splash.bmp" || install -m 644 "$splash.bmp" "$_kali_boot/splash.bmp" 2>/dev/null || true
+if [[ "$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
+    cmp -s "$splash.bmp" /boot/firmware/splash.bmp || install -m 644 "$splash.bmp" /boot/firmware/splash.bmp 2>/dev/null || true
+fi
+
+# 10. Isolated /opt/rpi-libcamera runtime, cz-rpi-libcamera shim, CameraApp & wrapper
+if needs camera_runtime; then
     rm -rf /opt/rpi-libcamera
-    mkdir -p /opt/rpi-libcamera /usr/lib/cz-kali
-    for d in camera-debs/runtime/*.deb; do
-        [[ -f "\$d" ]] && dpkg-deb -x "\$d" /opt/rpi-libcamera
+    mkdir -p /opt/rpi-libcamera
+    for d in step/camera_runtime/*.deb; do
+        dpkg-deb -x "$d" /opt/rpi-libcamera
     done
     if [[ -d /opt/rpi-libcamera/usr/share/doc ]]; then
         find /opt/rpi-libcamera/usr/share/doc -type f ! -name copyright -delete
@@ -1122,41 +1205,31 @@ if [[ -d camera-debs/runtime ]]; then
         find /opt/rpi-libcamera/usr/share/doc -depth -type d -empty -delete
     fi
     rm -rf /opt/rpi-libcamera/usr/share/lintian /opt/rpi-libcamera/usr/share/locale
-    if [[ -f camera-debs/cz-rpi-libcamera.deb ]]; then
-        DEBIAN_FRONTEND=noninteractive dpkg -i camera-debs/cz-rpi-libcamera.deb >/dev/null
-    fi
+    step_is_done camera_runtime /opt/rpi-libcamera
+fi
+if needs camera_app; then
+    DEBIAN_FRONTEND=noninteractive dpkg -i step/camera_app/cz-rpi-libcamera.deb >/dev/null
     if ! dpkg-divert --list /usr/bin/camera_app 2>/dev/null | grep -q '/usr/bin/camera_app'; then
         if [[ -f /usr/bin/camera_app && -f /usr/lib/cz-kali/camera_app.real ]]; then
             rm -f /usr/bin/camera_app
         fi
         dpkg-divert --local --rename --divert /usr/lib/cz-kali/camera_app.real --add /usr/bin/camera_app
     fi
-    if [[ -f camera-debs/camera-app.deb ]] &&
-        dpkg --compare-versions "\$(dpkg-query -W -f='\${Version}' camera 2>/dev/null)" le "\$(dpkg-deb -f camera-debs/camera-app.deb Version)"; then
-        DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite camera-debs/camera-app.deb >/dev/null
+    camera_deb="$(ls step/camera_app/[Cc]amera*.deb)"
+    if dpkg --compare-versions "$(dpkg-query -W -f='${Version}' camera 2>/dev/null)" le "$(dpkg-deb -f "$camera_deb" Version)"; then
+        DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite "$camera_deb" >/dev/null
     fi
-    install -m 755 camera-debs/camera_app.wrapper /usr/bin/camera_app
-    if [[ -x /opt/rpi-libcamera/usr/bin/rpicam-hello && -f camera-debs/rpicam.wrapper ]]; then
-        install -m 755 camera-debs/rpicam.wrapper /usr/bin/rpicam-hello
-        for rctool in still vid jpeg raw detect; do
-            ln -sfn rpicam-hello "/usr/bin/rpicam-\$rctool"
-        done
-        for rctool in hello still vid jpeg raw detect; do
-            ln -sfn "rpicam-\$rctool" "/usr/bin/libcamera-\$rctool"
-        done
-        ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-preview /usr/lib/aarch64-linux-gnu/rpicam-apps-preview
-        ln -sfn /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-postproc /usr/lib/aarch64-linux-gnu/rpicam-apps-postproc
-        ln -sfn /opt/rpi-libcamera/usr/share/rpi-camera-assets /usr/share/rpi-camera-assets
-    fi
+    install -m 755 step/camera_app/camera_app.wrapper /usr/bin/camera_app
+    step_is_done camera_app /usr/bin/camera_app /usr/lib/cz-kali/camera_app.real /var/lib/dpkg/info/cz-rpi-libcamera.list
 fi
 
 # Purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) once on upgraded live devices
 if deploy_migration_needed purge-mousepad-bloat; then
     keep_manual=()
     for kp in gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0; do
-        dpkg-query -W -f='\${Status}' "\$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("\$kp")
+        dpkg-query -W -f='${Status}' "$kp" 2>/dev/null | grep -qx 'install ok installed' && keep_manual+=("$kp")
     done
-    (( \${#keep_manual[@]} > 0 )) && apt-mark manual "\${keep_manual[@]}" >/dev/null 2>&1 || true
+    (( ${#keep_manual[@]} > 0 )) && apt-mark manual "${keep_manual[@]}" >/dev/null 2>&1 || true
 
     purge_list=()
     for bp in kali-menu kali-themes-common kali-wallpapers-2024 kali-wallpapers-2026 \
@@ -1164,21 +1237,21 @@ if deploy_migration_needed purge-mousepad-bloat; then
               python3-tk python3.14-tk libtk8.6 mousepad libgtksourceview-4-0 \
               libgtksourceview-4-common libxfce4ui-2-0 libxfce4ui-common xfconf \
               linux-image-rpi-2712 linux-headers-rpi-2712 linux-base-rpi-2712; do
-        dpkg-query -W -f='\${Status}' "\$bp" 2>/dev/null | grep -qx 'install ok installed' && purge_list+=("\$bp")
+        dpkg-query -W -f='${Status}' "$bp" 2>/dev/null | grep -qx 'install ok installed' && purge_list+=("$bp")
     done
     while read -r k2712; do
-        [[ -n "\$k2712" ]] && purge_list+=("\$k2712")
-    done < <(dpkg-query -W -f='\${Package}\t\${Status}\n' 'linux-*+rpt-rpi-2712' 2>/dev/null | awk -F'\t' '\$2 == "install ok installed" {print \$1}')
+        [[ -n "$k2712" ]] && purge_list+=("$k2712")
+    done < <(dpkg-query -W -f='${Package}\t${Status}\n' 'linux-*+rpt-rpi-2712' 2>/dev/null | awk -F'\t' '$2 == "install ok installed" {print $1}')
     _purge_ok=1
-    if (( \${#purge_list[@]} > 0 )); then
-        echo "[*] Purging retired desktop/Pi5 bloat (\${purge_list[*]}) ..."
-        DEBIAN_FRONTEND=noninteractive apt-get purge -y --autoremove --allow-change-held-packages "\${purge_list[@]}" || _purge_ok=0
+    if (( ${#purge_list[@]} > 0 )); then
+        echo "[*] Purging retired desktop/Pi5 bloat (${purge_list[*]}) ..."
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y --autoremove --allow-change-held-packages "${purge_list[@]}" || _purge_ok=0
         apt-get clean || true
     fi
     (( _purge_ok )) && mark_deploy_migration_done purge-mousepad-bloat
 fi
 
-# 8. Idle power, RAM/CPU hygiene & on-demand HDMI hotplug sync
+# 11. Idle power, RAM/CPU hygiene & on-demand HDMI hotplug sync
 sudo -u kali XDG_RUNTIME_DIR=/run/user/1000 \
     systemctl --user stop filter-chain.service mpris-proxy.service 2>/dev/null || true
 ln -sfn /dev/null /etc/systemd/user/filter-chain.service
@@ -1186,17 +1259,14 @@ ln -sfn /dev/null /etc/systemd/user/mpris-proxy.service
 
 # Stop & disable idle background pollers (iio-sensor-proxy IMU poller & unused ModemManager)
 systemctl stop iio-sensor-proxy.service ModemManager.service 2>/dev/null || true
-systemctl disable ModemManager.service iio-sensor-proxy.service 2>/dev/null || true
+set_units disable ModemManager.service iio-sensor-proxy.service
 ln -sfn /dev/null /etc/systemd/system/iio-sensor-proxy.service
 rm -f /etc/systemd/system/multi-user.target.wants/ModemManager.service \
       /etc/systemd/system/dbus-org.freedesktop.ModemManager1.service
-
-# Stage declarative journald, NetworkManager, sysctl & Chromium low-RAM drop-ins
-install -d -m 755 /usr/lib/systemd/journald.conf.d /usr/lib/NetworkManager/conf.d /usr/lib/sysctl.d /etc/chromium.d
 if deploy_migration_needed apt-sources-https && [[ -x /usr/lib/apt/methods/https && -s /etc/ssl/certs/ca-certificates.crt ]]; then
     for apt_src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-        [[ -f "\$apt_src" ]] || continue
-        sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "\$apt_src"
+        [[ -f "$apt_src" ]] || continue
+        sed -i -E 's#http://(http\.kali\.org|kali\.download)/kali#https://\1/kali#g' "$apt_src"
     done
     mark_deploy_migration_done apt-sources-https
 fi
@@ -1205,101 +1275,131 @@ if [[ -x /usr/bin/dumpcap ]]; then
     setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap 2>/dev/null || true
 fi
 if [[ -x /usr/bin/nmap ]]; then
-    _nmap_bin="\$(readlink -f /usr/bin/nmap)"
-    [[ -x "\$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "\$_nmap_bin" 2>/dev/null || true
+    _nmap_bin="$(readlink -f /usr/bin/nmap)"
+    [[ -x "$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "$_nmap_bin" 2>/dev/null || true
 fi
-rm -f /etc/systemd/journald.conf.d/persist.conf
-cleanup_legacy_vendor_etc_dropins
-deploy_conffile rootfs-overlay/etc/chromium.d/50-cz-lowram etc/chromium.d/50-cz-lowram 0644
-install -m 644 rootfs-overlay/usr/lib/sysctl.d/50-cz-network.conf /usr/lib/sysctl.d/50-cz-network.conf
-install -m 644 rootfs-overlay/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf /usr/lib/systemd/journald.conf.d/50-cz-volatile.conf
-install -D -m 644 rootfs-overlay/usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf \
-    /usr/lib/systemd/system/systemd-timesyncd.service.d/50-cz-passive.conf
-install -m 644 rootfs-overlay/usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf /usr/lib/NetworkManager/conf.d/20-wifi-powersave.conf
-install -m 644 rootfs-overlay/usr/lib/NetworkManager/conf.d/25-cz-privacy.conf /usr/lib/NetworkManager/conf.d/25-cz-privacy.conf
-sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
 [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1 && setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
-systemctl restart systemd-journald.service 2>/dev/null || true
-# Apply the new default only to an inherited profile. Keep explicit choices intact.
-nmcli general reload conf 2>/dev/null || true
-wifi_uuid=\$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
-if [[ -n "\$wifi_uuid" ]]; then
-    case \$(nmcli -g 802-11-wireless.powersave connection show uuid "\$wifi_uuid" 2>/dev/null || true) in
-        default|0) iw dev wlan0 set power_save off 2>/dev/null || true ;;
-    esac
+
+new_settings=0
+if changed 'usr/lib/(NetworkManager|sysctl\.d|systemd/journald\.conf\.d)/' || [[ "$settings_before" != "$(old_settings)" ]]; then
+    new_settings=1
+    sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
+    systemctl restart systemd-journald.service 2>/dev/null || true
+    # Apply the new default only to an inherited profile. Keep explicit choices intact.
+    nmcli general reload conf 2>/dev/null || true
+    wifi_uuid=$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
+    if [[ -n "$wifi_uuid" ]]; then
+        case $(nmcli -g 802-11-wireless.powersave connection show uuid "$wifi_uuid" 2>/dev/null || true) in
+            default|0) iw dev wlan0 set power_save off 2>/dev/null || true ;;
+        esac
+    fi
 fi
 
 # Boot config.txt DVFS & ACT LED tuning (preserves user's cz-cap-uart ON/OFF choice!)
 install -d -m 755 /etc/default
 for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
-    sync_boot_config_file "\$_bcfg"
+    sync_boot_config_file "$_bcfg"
 done
 /usr/bin/cz-cap-uart sync || true
 /usr/bin/cz-board apply || true
-patch_deploy_cmdline "\$_kali_boot/cmdline.txt"
+patch_deploy_cmdline "$_kali_boot/cmdline.txt"
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true
 
-install -d -m 755 /etc/default /etc/systemd/system/lightdm.service.d /etc/systemd/system/fb_load.service.d
-for def_f in cz-hdmi-desktop cz-stealth; do
-    if [[ ! -f "/etc/default/\$def_f" ]]; then
-        install -m 644 "defaults-overlay/\$def_f" "/etc/default/\$def_f"
-    fi
-done
-install -m 644 rootfs-overlay/etc/systemd/system/fb_load.service.d/kali-splash.conf \
-    /etc/systemd/system/fb_load.service.d/kali-splash.conf
-
-udevadm control --reload-rules 2>/dev/null || true
-udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true
+if changed 'etc/udev/|usr/lib/modules/'; then
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc --subsystem-match=usb 2>/dev/null || true
+fi
 for udev_dir in /sys/bus/usb/devices/*; do
-    [[ -f "\$udev_dir/idVendor" && -f "\$udev_dir/idProduct" ]] || continue
-    vid="\$(cat "\$udev_dir/idVendor" 2>/dev/null || true)"
-    pid="\$(cat "\$udev_dir/idProduct" 2>/dev/null || true)"
-    if [[ "\$vid:\$pid" == "05e3:0610" ]]; then
-        echo 0 > "\$udev_dir/power/autosuspend_delay_ms" 2>/dev/null || true
-        echo auto > "\$udev_dir/power/control" 2>/dev/null || true
-    elif [[ "\$vid:\$pid" == "0fe6:9900" ]]; then
-        echo 500 > "\$udev_dir/power/autosuspend_delay_ms" 2>/dev/null || true
-        echo auto > "\$udev_dir/power/control" 2>/dev/null || true
+    [[ -f "$udev_dir/idVendor" && -f "$udev_dir/idProduct" ]] || continue
+    vid="$(cat "$udev_dir/idVendor" 2>/dev/null || true)"
+    pid="$(cat "$udev_dir/idProduct" 2>/dev/null || true)"
+    if [[ "$vid:$pid" == "05e3:0610" ]]; then
+        echo 0 > "$udev_dir/power/autosuspend_delay_ms" 2>/dev/null || true
+        echo auto > "$udev_dir/power/control" 2>/dev/null || true
+    elif [[ "$vid:$pid" == "0fe6:9900" ]]; then
+        echo 500 > "$udev_dir/power/autosuspend_delay_ms" 2>/dev/null || true
+        echo auto > "$udev_dir/power/control" 2>/dev/null || true
     fi
 done
 exec 9>&-
-systemctl daemon-reload
+if (( reload_units )); then
+    systemctl daemon-reload
+fi
 systemctl start cz-boot-status.service || true
-/usr/bin/cz-stealth apply >/dev/null 2>&1 || true
-systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
+set_units mask serial-getty@ttyS0.service
 systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
-systemctl disable gpsd.service 2>/dev/null || true
-systemctl enable gpsd.socket 2>/dev/null || true
-systemctl stop gpsd.service 2>/dev/null || true
+set_units disable gpsd.service
+set_units enable gpsd.socket
+if (( restart_ui )) || changed etc/systemd/system/gpsd; then
+    systemctl stop gpsd.service 2>/dev/null || true
+fi
 if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
     systemctl start gpsd.socket 2>/dev/null || true
 fi
-systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service || true
+for unit in cz-desktop-vnc.service cz-desktop-web.service; do
+    if changed usr/share/czctl/assets/remote/ || uses_changes "$unit"; then
+        systemctl try-restart "$unit" || true
+    fi
+done
 systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
-/usr/bin/cz-stealth apply >/dev/null 2>&1 || true
+if (( new_settings || reload_units )) || changed 'usr/bin/cz-(stealth|share|sys|tunnel)'; then
+    /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
+fi
 systemctl stop fb_load.service 2>/dev/null || true
 /usr/bin/cz-hdmi-hotplug sync 2>/dev/null || true
 
 if (( czctl_off )); then
     echo "[i] czctl.service is turned off on this device and stays off. To turn it on: sudo cz-ui-mode czctl"
-else
+elif (( restart_ui )) || [[ "$UI_MODE" != czctl ]]; then
     /usr/bin/cz-ui-mode "$UI_MODE"
 fi
 /usr/bin/cz-ui-mode status
 free -m | awk 'NR==1 || NR==2 {print}'
 REMOTE
-cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$TMP_BUNDLE/_deploy_remote.sh"
-cat "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" >> "$TMP_BUNDLE/_deploy_remote.sh"
+cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" - \
+    >> "$TMP_BUNDLE/_deploy_remote.sh" <<< 'rm -f "$unfinished"'
 chmod 755 "$TMP_BUNDLE/_deploy_remote.sh"
 chmod -R go-w "$TMP_BUNDLE"
-chmod 0440 "$TMP_BUNDLE/etc/sudoers.d/czctl-helpers"
 
-echo "[*] Streaming Kali Cyberdeck bundle & deploying over SSH to $TARGET ..."
-# Upload first, as the login user, into a folder only that user can open. Then run
-# the deploy on a terminal of its own: when sudo on the device asks for the
-# password (Settings -> Security -> sudo), it asks there.
-REMOTE_DIR="$(tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - . | ssh "$TARGET" \
-    'set -e; d=$(mktemp -d /var/tmp/cz-live-sync.XXXXXX); tar --no-same-owner -xzf - -C "$d"; echo "$d"')"
-[[ "$REMOTE_DIR" == /var/tmp/cz-live-sync.* ]] || { echo "[!] Upload failed" >&2; exit 1; }
-ssh -t "$TARGET" "sudo $REMOTE_DIR/_deploy_remote.sh; rc=\$?; sudo rm -rf $REMOTE_DIR; exit \$rc"
+# One login for all calls below, unless the user's own ssh settings share it already.
+if ! ssh -G "$TARGET" | grep '^controlpath ' | grep -qvx 'controlpath none'; then
+    SSH+=(-o ControlMaster=auto -o ControlPath="$WORK/ssh" -o ControlPersist=yes)
+fi
+if (( FULL )); then full=" --full"; else full=""; fi
+
+# Everything goes into a folder that only the login user can open.
+echo "[*] Asking $TARGET what it needs ..."
+needed="$(tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - live_files.py manifest | "${SSH[@]}" "$TARGET" \
+    "set -e; d=\$(mktemp -d /var/tmp/cz-live-sync.XXXXXX); echo \$d; tar --no-same-owner -xzf - -C \$d; python3 -I \$d/live_files.py probe$full || { rm -rf \$d; exit 1; }")"
+[[ "${needed%%$'\n'*}" =~ ^/var/tmp/cz-live-sync\.[A-Za-z0-9]+$ ]] || { echo "[!] The device did not answer as expected" >&2; exit 1; }
+REMOTE_DIR="${BASH_REMATCH[0]}"
+
+if grep -qx step:camera_app <<< "$needed"; then
+    mkdir -p "$WORK/shim/DEBIAN" "$WORK/shim/usr/share/doc/cz-rpi-libcamera"
+    mv "$TMP_BUNDLE/step/camera_app/control" "$WORK/shim/DEBIAN/control"
+    printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$WORK/shim/usr/share/doc/cz-rpi-libcamera/README"
+    dpkg-deb --root-owner-group -Zxz --build "$WORK/shim" "$TMP_BUNDLE/step/camera_app/cz-rpi-libcamera.deb" >/dev/null
+fi
+{
+    find "$TMP_BUNDLE" -mindepth 1 -maxdepth 1 -printf '%P\n' | grep -vxE 'files|step|manifest|live_files\.py'
+    sed -nE 's#^step:#step/#p; /^files\//p' <<< "$needed"
+} > "$WORK/send"
+files="$(sed -n 's#^files/##p' "$WORK/send")"
+steps="$(sed -n 's#^step/##p' "$WORK/send" | paste -sd' ')"
+if [[ -z "$files" ]]; then
+    echo "[*] All files on the device are up to date"
+elif (( $(wc -l <<< "$files") <= 10 )); then
+    printf '[*] Sending %s\n' $files
+else
+    echo "[*] Sending $(wc -l <<< "$files") files"
+fi
+[[ -z "$steps" ]] || echo "[*] Steps to run: $steps"
+tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -T "$WORK/send" -czf - |
+    "${SSH[@]}" "$TARGET" "tar --no-same-owner -xzf - -C $REMOTE_DIR"
+
+# On a terminal of its own: when sudo on the device asks for the password
+# (Settings -> Security -> sudo), it asks there.
+dir="$REMOTE_DIR"
+REMOTE_DIR=""
+"${SSH[@]}" -t "$TARGET" "sudo $dir/_deploy_remote.sh; rc=\$?; sudo rm -rf $dir; exit \$rc"
 echo "[+] Live deployment complete!"

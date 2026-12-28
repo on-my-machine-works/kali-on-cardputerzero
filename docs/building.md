@@ -42,6 +42,8 @@ Live deployment stops if [MTP](usb-and-wireless.md#share-files-over-mtp) is acti
 ./scripts/deploy-live.sh --reset-configs kali@<cardputer-ip>
 ```
 
+The deployer sends only the files that are missing or different on the device, and restarts only what uses them. Add `--full` to send, install and restart everything.
+
 The deployer rebuilds the shell if the staged build has no source fingerprint or if an input was added, changed, renamed or removed. Add `--rebuild` to force a fresh build.
 
 ## Check the Build
