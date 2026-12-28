@@ -225,7 +225,7 @@ kernel_img_version() {
         | strings 2>/dev/null | grep -m1 'Linux version' | awk '{print $3}' || true
 }
 
-# ─── Stage 00: Check Host Dependencies & Prebuild Cortex-A53 Shell ───────────
+# ─── Check Host Dependencies & Prebuild Cortex-A53 Shell ─────────────────────
 stage_check() {
     (( CHECK_DONE )) && return 0
 
@@ -285,7 +285,7 @@ Install on Debian/Ubuntu/Kali with:
     ok "Host environment & Cortex-A53 czctl binaries verified"
 }
 
-# ─── Stage 01a: Resolve & Verify Upstream Inputs ─────────────────────────────
+# ─── Resolve & Verify Upstream Inputs ────────────────────────────────────────
 stage_fetch() {
     if [[ "${FORCE_FETCH:-0}" != "1" \
        && -f "$WORK_DIR/resolved-env.sh" \
@@ -304,7 +304,7 @@ stage_fetch() {
     ok "Upstream kernel ($KVER), firmware, drivers, camera runtime, and M5 packages ready"
 }
 
-# ─── Stage 01b: Bootstrap Kali Linux ARM64 Rootfs ────────────────────────────
+# ─── Bootstrap Kali Linux ARM64 Rootfs ───────────────────────────────────────
 stage_rootfs() {
     if [[ -f "$ROOTFS_STAGE_DIR/.bootstrapped" ]]; then
         ok "Kali ARM64 rootfs already bootstrapped at $ROOTFS_STAGE_DIR"
@@ -349,7 +349,7 @@ EOF
     ok "Kali Rolling arm64 base rootfs created"
 }
 
-# ─── Stage 02 & 03: Create, Partition, Format & Populate Image File ──────────
+# ─── Create, Partition, Format & Populate Image File ─────────────────────────
 stage_image() {
     if [[ -f "$OUT_IMG" && -f "$OUT_IMG.populated" ]]; then
         ok "Disk image $OUT_IMG already created and populated"
@@ -439,7 +439,7 @@ stage_mount() {
     ok "Image loop-mounted on $LOOP_DEV (ext4)"
 }
 
-# ─── Stage 04: Install CM0 Bootloader, 6.18.39 Kernel & Wireless Firmware ────
+# ─── Install CM0 Bootloader, 6.18.39 Kernel & Wireless Firmware ──────────────
 stage_kernel() {
     log "Installing Raspberry Pi CM0 bootloader, kernel $KVER & Broadcom/Cypress firmware"
 
@@ -543,7 +543,7 @@ CHROOT
     ok "CM0 kernel, bootloader, Wi-Fi/BT firmware, and RPi udev rules installed"
 }
 
-# ─── Stage 05: Compile CardputerZero Kernel Modules & Overlays ───────────────
+# ─── Compile CardputerZero Kernel Modules & Overlays ─────────────────────────
 build_dtoverlays_commit() {
     local commit="$1" src="$MNT_ROOT/usr/src/m5stack-linux-dtoverlays"
     rm -rf "$src" "$MNT_ROOT/usr/src/pigpio"
@@ -688,7 +688,7 @@ stage_drivers() {
     ok "All CardputerZero kernel drivers, DTBOs, udev rules & pigpio installed"
 }
 
-# ─── Stage 06: Install Kali Packages, Desktop, Audio & USB Wi-Fi DKMS ────────
+# ─── Install Kali Packages, Desktop, Audio & USB Wi-Fi DKMS ──────────────────
 PACKAGES_STAMP="/var/lib/cz-kali/packages.v2"
 
 stage_packages() {
@@ -1019,7 +1019,7 @@ CHROOT
     ok "Kali packages, Sway desktop, PipeWire, and 88XXau USB Wi-Fi driver installed"
 }
 
-# ─── Stage 07: Install APPLaunch, Official Hardware Apps & Camera ────────────
+# ─── Install APPLaunch, Official Hardware Apps & Camera ──────────────────────
 stage_apps() {
     load_resolved_env
     log "Installing CardputerZero APPLaunch (with AppStore), hardware apps & RPi libcamera"
@@ -1265,7 +1265,7 @@ CHROOT
     ok "APPLaunch, AppStore, M5 hardware apps & IMX219 camera wrapper installed"
 }
 
-# ─── Stage 08: Build 320x170 Shell, Wayland Apps, LCD Utilities & Launcher ───
+# ─── Build 320x170 Shell, Wayland Apps, LCD Utilities & Launcher ─────────────
 stage_launcher() {
     log "Installing Kali Cyberdeck Shell (czctl), 5 Wayland apps, C utilities & APPLaunch"
 
@@ -1476,7 +1476,7 @@ patch_cmdline_tokens() {
     return 0
 }
 
-# ─── Stage 09: Boot Partition Configuration (config.txt, cmdline.txt, splash) ─
+# ─── Boot Partition Configuration (config.txt, cmdline.txt, splash) ───────────
 stage_boot() {
     log "Writing /boot/firmware/config.txt, cmdline.txt & Kali Linux LCD boot splash"
 
@@ -1512,7 +1512,7 @@ EOF
     ok "Boot partition configured (ROOT PARTUUID=$root_puuid, ext4)"
 }
 
-# ─── Stage 10: Hardware, Audio, Display, Low-RAM & System Configs ────────────
+# ─── Hardware, Audio, Display, Low-RAM & System Configs ──────────────────────
 stage_configs() {
     log "Applying PipeWire/WirePlumber, Xorg/HDMI, console, low-RAM & peripheral configs"
 
@@ -1626,7 +1626,7 @@ CHROOT
     ok "All hardware, audio, display, low-RAM & peripheral configs staged"
 }
 
-# ─── Stage 11: Network, Hostname & First-Boot Provisioning Tweaks ────────────
+# ─── Network, Hostname & First-Boot Provisioning Tweaks ──────────────────────
 stage_tweaks() {
     log "Configuring NetworkManager, hostname ($CZ_HOSTNAME), first-boot resize & SSH keygen"
 
@@ -1698,7 +1698,7 @@ EOF
     ok "First-boot services, NetworkManager & hostname configured"
 }
 
-# ─── Stage 12: Comprehensive Automated Hardware & System Verification ────────
+# ─── Comprehensive Automated Hardware & System Verification ──────────────────
 VERIFY_ERRS=0
 VERIFY_PASS=0
 vpass() { VERIFY_PASS=$((VERIFY_PASS + 1)); }
@@ -2044,7 +2044,7 @@ CHROOT
     fi
 }
 
-# ─── Stage 13: Finalize Image & Compress (.img.xz + .sha256) ─────────────────
+# ─── Finalize Image & Compress (.img.xz + .sha256) ───────────────────────────
 stage_finalize() {
     log "Finalizing rootfs for clean first-boot distribution"
     # Refresh ld.so.cache & pre-warm Kali user's SquashFS bundle cache before unmounting chroot

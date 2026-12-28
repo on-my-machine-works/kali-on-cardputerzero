@@ -73,7 +73,6 @@ fn wardrive_progressive_screens_and_csv() {
     app.ui.show().unwrap();
     let w = app.ui.window();
 
-    // Preflight
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
     save(&app, "0_preflight");
 

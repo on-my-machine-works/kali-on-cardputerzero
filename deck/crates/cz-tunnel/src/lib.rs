@@ -51,7 +51,6 @@ mod temp;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-/// Runs `cz-tunnel` with the arguments after the program name.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     commands::run(&device::Device::new(std::env::vars_os()), &args)
