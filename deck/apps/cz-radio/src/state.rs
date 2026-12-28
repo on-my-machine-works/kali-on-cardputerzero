@@ -3,11 +3,15 @@
 use std::collections::VecDeque;
 
 use cz_hub::Target;
-use cz_kit::audio::{Outcome as AudioOutcomeKind, PLUG_IN_WIRED};
+use cz_kit::audio::{
+    speaker_allowed_for_posture, AudioOutput, StreamOutcome, HEADPHONES_UNPLUGGED_STOP,
+    PLUG_IN_WIRED, SPEAKER_BLOCKED_POSTURE,
+};
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::nav::ListNav;
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::system::Posture;
 use cz_kit::{Chip, Kv, Row, Softkey, Tone};
 
 use crate::audio::{AudioConfig, AudioDemod, TermTemplate};
@@ -91,6 +95,8 @@ pub enum Effect {
     StartIsmCustom { dev_idx: usize, freq_hz: u64 },
     StartSweep { dev_idx: usize, band: SweepBand },
     StartAudio { dev_idx: usize, cfg: AudioConfig },
+    SetAudioVolume(u16),
+    EnsureSpeakerOff,
     StartTcp { dev_idx: usize, bind: TcpBind },
     StopJob,
     OpenTerm(TermTemplate),
@@ -107,7 +113,7 @@ pub enum Msg {
         hw: HardwareStatus,
         endpoints: NetEndpoints,
         tcp_proc_clients: u32,
-        passive: bool,
+        posture: Posture,
         headphones: Option<bool>,
         storage_mode: cz_cap::StorageMode,
         now_unix: u64,
@@ -117,7 +123,7 @@ pub enum Msg {
     TcpLine(String),
     StderrLine(String),
     JobExited(Option<i32>),
-    AudioEnded(AudioOutcomeKind, Option<String>),
+    AudioEnded(StreamOutcome, Option<String>),
     Saved(Result<(String, cz_cap::StorageMode), String>),
 }
 
@@ -147,6 +153,7 @@ pub struct Model {
     pub qr: Option<QrOverlay>,
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
+    pub posture: Posture,
     pub passive: bool,
     pub headphones: Option<bool>,
     pub storage_mode: cz_cap::StorageMode,
@@ -201,6 +208,11 @@ impl Model {
         hw_nav.set_len(8);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(5);
+        let posture = if passive {
+            Posture::Passive
+        } else {
+            cz_kit::audio::current_posture()
+        };
         let default_band = SWEEP_BANDS[0];
         Self {
             view: View::Ism,
@@ -208,7 +220,8 @@ impl Model {
             qr: None,
             hw,
             endpoints,
-            passive,
+            posture,
+            passive: posture.passive(),
             headphones: cz_kit::audio::probe_headphones_plugged(),
             storage_mode: cz_cap::loot::current_mode(),
             now_unix,
@@ -309,11 +322,35 @@ impl Model {
             Preset::Ism => format!("[{}]", self.ism_freq_short()),
             Preset::Sweep => format!("[{}]", self.current_band().range),
             Preset::Audio => format!(
-                "[{} {}]",
+                "[{} {} {}]",
+                self.audio_cfg.output.short_tag(),
                 self.audio_cfg.demod.short_tag(),
                 format_freq_mhz(self.audio_cfg.freq_hz as f64)
             ),
             Preset::Tcp => format!("[{}]", self.tcp_bind.iface_label(&self.endpoints)),
+        }
+    }
+
+    pub fn speaker_blocked(&self) -> bool {
+        !speaker_allowed_for_posture(self.posture)
+    }
+
+    fn can_play_audio(&self) -> Result<(), &'static str> {
+        match self.audio_cfg.output {
+            AudioOutput::Headphones => {
+                if self.headphones == Some(true) {
+                    Ok(())
+                } else {
+                    Err(PLUG_IN_WIRED)
+                }
+            }
+            AudioOutput::Speaker => {
+                if self.speaker_blocked() {
+                    Err(SPEAKER_BLOCKED_POSTURE)
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 
@@ -322,21 +359,31 @@ impl Model {
     }
 
     fn stop_active(&mut self, out: &mut Vec<Effect>) {
-        if self.running.take().is_some() {
+        if let Some(prev) = self.running.take() {
             out.push(Effect::StopJob);
+            if prev == Preset::Audio {
+                out.push(Effect::EnsureSpeakerOff);
+            }
         }
         self.tcp_state.reset();
     }
 
     fn switch_preset(&mut self, out: &mut Vec<Effect>) {
+        let was_audio = self.view == View::Audio;
         self.stop_active(out);
         self.last_error = None;
         self.view = match self.view.preset().next() {
             Preset::Ism => View::Ism,
             Preset::Sweep => View::Sweep,
-            Preset::Audio => View::Audio,
+            Preset::Audio => {
+                self.audio_nav.select(0);
+                View::Audio
+            }
             Preset::Tcp => View::Tcp,
         };
+        if was_audio || self.view == View::Audio {
+            out.push(Effect::EnsureSpeakerOff);
+        }
         out.push(Effect::RefreshEnv);
     }
 
@@ -441,10 +488,16 @@ impl Model {
             };
             return;
         }
-        if preset == Preset::Audio && self.headphones != Some(true) {
-            self.toast = PLUG_IN_WIRED.into();
-            out.push(Effect::RefreshEnv);
-            return;
+        if preset == Preset::Audio {
+            if let Err(why) = self.can_play_audio() {
+                if self.audio_cfg.output == AudioOutput::Speaker && self.speaker_blocked() {
+                    self.audio_cfg.output = AudioOutput::Headphones;
+                }
+                self.toast = why.into();
+                out.push(Effect::EnsureSpeakerOff);
+                out.push(Effect::RefreshEnv);
+                return;
+            }
         }
         self.stop_active(out);
         self.last_error = None;
@@ -480,10 +533,12 @@ impl Model {
             Preset::Audio => {
                 self.running = Some(Preset::Audio);
                 self.toast = format!(
-                    "{} {}",
-                    self.audio_cfg.demod.short_tag(),
-                    format_freq_mhz(self.audio_cfg.freq_hz as f64)
+                    "{} {} ({}%)",
+                    self.audio_cfg.output.short_tag(),
+                    format_freq_mhz(self.audio_cfg.freq_hz as f64),
+                    self.audio_cfg.volume_pct()
                 );
+                out.push(Effect::SetAudioVolume(self.audio_cfg.volume_pct()));
                 out.push(Effect::StartAudio {
                     dev_idx: self.dev_idx(),
                     cfg: self.audio_cfg,
@@ -529,11 +584,7 @@ impl Model {
                 });
             }
             Preset::Audio => {
-                self.stop_active(out);
-                out.push(Effect::OpenTerm(TermTemplate::RtlFm {
-                    dev_idx: self.dev_idx(),
-                    cfg: self.audio_cfg,
-                }));
+                self.toggle_audio_output(out);
             }
             Preset::Tcp => {
                 let target = self.tcp_bind.to_hub_target(&self.endpoints);
@@ -543,13 +594,94 @@ impl Model {
         }
     }
 
+    fn open_audio_term(&mut self, out: &mut Vec<Effect>) {
+        self.stop_active(out);
+        out.push(Effect::EnsureSpeakerOff);
+        out.push(Effect::OpenTerm(TermTemplate::RtlFm {
+            dev_idx: self.dev_idx(),
+            cfg: self.audio_cfg,
+        }));
+    }
+
+    fn toggle_audio_output(&mut self, out: &mut Vec<Effect>) {
+        match self.audio_cfg.output {
+            AudioOutput::Headphones => {
+                if self.speaker_blocked() {
+                    self.audio_cfg.output = AudioOutput::Headphones;
+                    out.push(Effect::EnsureSpeakerOff);
+                    self.toast = SPEAKER_BLOCKED_POSTURE.into();
+                    return;
+                }
+                let was_running = self.running == Some(Preset::Audio);
+                self.stop_active(out);
+                self.audio_cfg.output = AudioOutput::Speaker;
+                let vol = self.audio_cfg.volume_pct();
+                out.push(Effect::SetAudioVolume(vol));
+                self.last_error = None;
+                if was_running && self.sdr_ready() && self.hw.tools.rtl_fm {
+                    self.running = Some(Preset::Audio);
+                    self.toast = format!("Speaker ({vol}% vol)");
+                    out.push(Effect::StartAudio {
+                        dev_idx: self.dev_idx(),
+                        cfg: self.audio_cfg,
+                    });
+                } else {
+                    out.push(Effect::EnsureSpeakerOff);
+                    self.toast = format!("Out: Speaker ({vol}%)");
+                }
+            }
+            AudioOutput::Speaker => {
+                let was_running = self.running == Some(Preset::Audio);
+                self.stop_active(out);
+                self.audio_cfg.output = AudioOutput::Headphones;
+                let vol = self.audio_cfg.volume_pct();
+                out.push(Effect::SetAudioVolume(vol));
+                out.push(Effect::EnsureSpeakerOff);
+                self.last_error = None;
+                if was_running && self.sdr_ready() && self.hw.tools.rtl_fm {
+                    if self.headphones == Some(true) {
+                        self.running = Some(Preset::Audio);
+                        self.toast = format!("Headphones ({vol}% vol)");
+                        out.push(Effect::StartAudio {
+                            dev_idx: self.dev_idx(),
+                            cfg: self.audio_cfg,
+                        });
+                    } else {
+                        self.toast = PLUG_IN_WIRED.into();
+                    }
+                } else {
+                    self.toast = format!("Out: Headphones ({vol}%)");
+                }
+            }
+        }
+    }
+
+    fn step_audio_volume(&mut self, up: bool, out: &mut Vec<Effect>) {
+        let pct = self.audio_cfg.step_volume(up);
+        out.push(Effect::SetAudioVolume(pct));
+        self.toast = format!("{} Vol {pct}%", self.audio_cfg.output.short_tag());
+    }
+
+    fn adjust_audio_row(&mut self, forward: bool, out: &mut Vec<Effect>) {
+        match self.audio_nav.sel {
+            1 => self.step_audio_volume(forward, out),
+            2 => self.step_audio_squelch(forward, out),
+            3 => self.toggle_audio_output(out),
+            4 => self.cycle_audio_demod(out),
+            _ => self.step_audio_freq(forward, out),
+        }
+    }
+
     fn cycle_audio_demod(&mut self, out: &mut Vec<Effect>) {
         let was_running = self.running == Some(Preset::Audio);
         self.stop_active(out);
-        self.audio_cfg = AudioConfig::for_demod(self.audio_cfg.demod.next());
+        self.audio_cfg = self.audio_cfg.with_demod(self.audio_cfg.demod.next());
         self.last_error = None;
         self.toast = self.audio_cfg.demod.label().into();
-        if was_running && self.sdr_ready() && self.hw.tools.rtl_fm && self.headphones == Some(true)
+        if was_running
+            && self.sdr_ready()
+            && self.hw.tools.rtl_fm
+            && self.can_play_audio().is_ok()
         {
             self.running = Some(Preset::Audio);
             out.push(Effect::StartAudio {
@@ -565,7 +697,10 @@ impl Model {
         self.audio_cfg.step_freq(forward);
         self.last_error = None;
         self.toast = format!("Tuned {}", format_freq_mhz(self.audio_cfg.freq_hz as f64));
-        if was_running && self.sdr_ready() && self.hw.tools.rtl_fm && self.headphones == Some(true)
+        if was_running
+            && self.sdr_ready()
+            && self.hw.tools.rtl_fm
+            && self.can_play_audio().is_ok()
         {
             self.running = Some(Preset::Audio);
             out.push(Effect::StartAudio {
@@ -584,7 +719,10 @@ impl Model {
         } else {
             format!("Squelch {}", self.audio_cfg.squelch)
         };
-        if was_running && self.sdr_ready() && self.hw.tools.rtl_fm && self.headphones == Some(true)
+        if was_running
+            && self.sdr_ready()
+            && self.hw.tools.rtl_fm
+            && self.can_play_audio().is_ok()
         {
             self.running = Some(Preset::Audio);
             out.push(Effect::StartAudio {
@@ -631,23 +769,35 @@ impl Model {
         let dev_idx = self.dev_idx();
         match slot {
             0 => {
-                self.audio_cfg = AudioConfig::tune_for_freq(hz);
+                self.audio_cfg = self.audio_cfg.retune_hz(hz);
+                self.audio_nav.select(0);
                 self.view = View::Audio;
-                if self.headphones == Some(true) && self.sdr_ready() && self.hw.tools.rtl_fm {
-                    self.running = Some(Preset::Audio);
-                    self.toast = format!(
-                        "{} {}",
-                        self.audio_cfg.demod.short_tag(),
-                        format_freq_mhz(hz as f64)
-                    );
-                    out.push(Effect::StartAudio {
-                        dev_idx,
-                        cfg: self.audio_cfg,
-                    });
-                } else if self.headphones != Some(true) {
-                    self.toast = PLUG_IN_WIRED.into();
-                } else {
-                    self.toast = format!("Audio {}", format_freq_mhz(hz as f64));
+                match self.can_play_audio() {
+                    Ok(()) if self.sdr_ready() && self.hw.tools.rtl_fm => {
+                        self.running = Some(Preset::Audio);
+                        self.toast = format!(
+                            "{} {} ({}%)",
+                            self.audio_cfg.output.short_tag(),
+                            format_freq_mhz(hz as f64),
+                            self.audio_cfg.volume_pct()
+                        );
+                        out.push(Effect::SetAudioVolume(self.audio_cfg.volume_pct()));
+                        out.push(Effect::StartAudio {
+                            dev_idx,
+                            cfg: self.audio_cfg,
+                        });
+                    }
+                    Err(why) => {
+                        if self.audio_cfg.output == AudioOutput::Speaker && self.speaker_blocked() {
+                            self.audio_cfg.output = AudioOutput::Headphones;
+                        }
+                        out.push(Effect::EnsureSpeakerOff);
+                        self.toast = why.into();
+                    }
+                    Ok(()) => {
+                        out.push(Effect::EnsureSpeakerOff);
+                        self.toast = format!("Audio {}", format_freq_mhz(hz as f64));
+                    }
                 }
             }
             1 => {
@@ -779,7 +929,7 @@ impl Model {
             View::SweepDetail => &mut self.sweep_detail_nav,
             View::SweepHandoff => &mut self.handoff_nav,
             View::Audio if !self.sdr_ready() => &mut self.hw_nav,
-            View::Audio => return None,
+            View::Audio => &mut self.audio_nav,
             View::Tcp => &mut self.tcp_nav,
             View::Sweep => return None,
         })
@@ -844,11 +994,15 @@ impl Model {
                 }
                 View::Ism | View::Sweep | View::Audio | View::Tcp => {
                     self.stop_active(out);
+                    out.push(Effect::EnsureSpeakerOff);
                     out.push(Effect::Quit);
                 }
             },
             DeckKey::Search if matches!(self.view, View::Sweep | View::SweepDetail) => {
                 self.open_sweep_handoff();
+            }
+            DeckKey::Search if self.view == View::Audio && self.sdr_ready() => {
+                self.open_audio_term(out);
             }
             DeckKey::Soft(1) => match self.view {
                 View::IsmDetail => self.open_ism_qr(),
@@ -894,24 +1048,24 @@ impl Model {
             },
             DeckKey::Up if self.view == View::Sweep => self.move_sweep_cursor(true),
             DeckKey::Down if self.view == View::Sweep => self.move_sweep_cursor(false),
-            DeckKey::Up if self.view == View::Audio && self.sdr_ready() => {
-                self.step_audio_squelch(true, out);
+            DeckKey::PageUp if self.view == View::Audio && self.sdr_ready() => {
+                self.step_audio_volume(true, out);
             }
-            DeckKey::Down if self.view == View::Audio && self.sdr_ready() => {
-                self.step_audio_squelch(false, out);
+            DeckKey::PageDown if self.view == View::Audio && self.sdr_ready() => {
+                self.step_audio_volume(false, out);
             }
             k if self.nav().is_some_and(|nav| nav.key(k)) => {}
             DeckKey::Left => match self.view {
                 View::Ism | View::IsmDetail => self.cycle_freq(false, out),
                 View::Sweep | View::SweepDetail => self.cycle_band(false, out),
-                View::Audio => self.step_audio_freq(false, out),
+                View::Audio => self.adjust_audio_row(false, out),
                 View::Tcp => self.toggle_tcp_bind(out),
                 View::SweepHandoff => {}
             },
             DeckKey::Right => match self.view {
                 View::Ism | View::IsmDetail => self.cycle_freq(true, out),
                 View::Sweep | View::SweepDetail => self.cycle_band(true, out),
-                View::Audio => self.step_audio_freq(true, out),
+                View::Audio => self.adjust_audio_row(true, out),
                 View::Tcp => self.toggle_tcp_bind(out),
                 View::SweepHandoff => {}
             },
@@ -926,15 +1080,18 @@ impl Model {
                 hw,
                 endpoints,
                 tcp_proc_clients,
-                passive,
+                posture,
                 headphones,
                 storage_mode,
                 now_unix,
             } => {
+                let passive = posture.passive();
                 let became_passive = passive && !self.passive;
+                let unplug_edge = self.headphones == Some(true) && headphones != Some(true);
                 self.hw = hw;
                 self.endpoints = endpoints;
                 self.tcp_proc_clients = tcp_proc_clients;
+                self.posture = posture;
                 self.passive = passive;
                 self.headphones = headphones;
                 self.storage_mode = storage_mode;
@@ -949,9 +1106,20 @@ impl Model {
                     self.tcp_bind = TcpBind::UsbGadget;
                     self.toast = "Passive: LAN IQ off".into();
                 }
-                if self.running == Some(Preset::Audio) && headphones != Some(true) {
+                if self.running == Some(Preset::Audio)
+                    && (unplug_edge
+                        || (self.audio_cfg.output == AudioOutput::Headphones
+                            && headphones != Some(true)))
+                {
                     self.stop_active(out);
-                    self.toast = PLUG_IN_WIRED.into();
+                    self.audio_cfg.output = AudioOutput::Headphones;
+                    out.push(Effect::EnsureSpeakerOff);
+                    self.toast = HEADPHONES_UNPLUGGED_STOP.into();
+                } else if self.audio_cfg.output == AudioOutput::Speaker && self.speaker_blocked() {
+                    self.stop_active(out);
+                    self.audio_cfg.output = AudioOutput::Headphones;
+                    out.push(Effect::EnsureSpeakerOff);
+                    self.toast = SPEAKER_BLOCKED_POSTURE.into();
                 }
             }
             Msg::IsmBatch(lines) => {
@@ -1015,19 +1183,29 @@ impl Model {
                 if self.running == Some(Preset::Audio) {
                     self.running = None;
                 }
+                out.push(Effect::EnsureSpeakerOff);
                 if let Some(err) = err_msg {
                     self.last_error = Some(err.clone());
                     self.toast = err;
                 } else {
                     match outcome {
-                        AudioOutcomeKind::Refused | AudioOutcomeKind::Unplugged => {
+                        StreamOutcome::RefusedNoHeadphones => {
                             self.headphones = Some(false);
                             self.toast = PLUG_IN_WIRED.into();
                         }
-                        AudioOutcomeKind::Failed => {
+                        StreamOutcome::Unplugged => {
+                            self.headphones = Some(false);
+                            self.audio_cfg.output = AudioOutput::Headphones;
+                            self.toast = HEADPHONES_UNPLUGGED_STOP.into();
+                        }
+                        StreamOutcome::RefusedPosture | StreamOutcome::PostureBlocked => {
+                            self.audio_cfg.output = AudioOutput::Headphones;
+                            self.toast = SPEAKER_BLOCKED_POSTURE.into();
+                        }
+                        StreamOutcome::RefusedHardware | StreamOutcome::Failed => {
                             self.toast = "Audio stream failed".into();
                         }
-                        AudioOutcomeKind::Done | AudioOutcomeKind::Stopped => {}
+                        StreamOutcome::Done | StreamOutcome::Stopped => {}
                     }
                 }
             }
@@ -1141,11 +1319,15 @@ impl Model {
             ],
             View::Audio => {
                 let running = self.running == Some(Preset::Audio);
+                let out_sk = match self.audio_cfg.output {
+                    AudioOutput::Headphones => Softkey::new("Out:HP").enabled(sdr_ok),
+                    AudioOutput::Speaker => Softkey::new("Out:SPK").active(true).enabled(sdr_ok),
+                };
                 vec![
                     Softkey::close(false),
                     Softkey::new("Mode"),
                     Softkey::new("Demod"),
-                    Softkey::new("Term").enabled(sdr_ok && self.hw.tools.rtl_fm),
+                    out_sk,
                     if !sdr_ok {
                         Softkey::new("Check")
                     } else if running {
@@ -1312,9 +1494,9 @@ impl Model {
         let items = [
             Kv::new("What", "Receive with an RTL-SDR dongle"),
             Kv::new("Modes", "ISM packets, sweep, audio, IQ server"),
-            Kv::new("Audio", "FM/Airband/NBFM in wired headphones only"),
+            Kv::new("Audio", "Default HP (80%); [7] SPK (50%, Stealth off)"),
             Kv::new("Sweep", "Up/Down cursor; Enter -> Jump to Audio/CLI"),
-            Kv::new("Passive", "Locks only the IQ server on LAN"),
+            Kv::new("Posture", "Stealth/Passive block SPK; Passive locks LAN IQ"),
         ];
         Screen {
             title: "Help".into(),
@@ -1514,18 +1696,20 @@ impl Model {
             View::Audio => {
                 let items = self.audio_cfg.detail_items(
                     self.headphones,
+                    self.speaker_blocked(),
                     self.running == Some(Preset::Audio),
                     self.hw.tools.rtl_fm,
                     self.last_error.as_deref(),
                 );
                 let mut nav = self.audio_nav;
                 nav.set_len(items.len());
+                let heading = match self.audio_cfg.output {
+                    AudioOutput::Headphones => "rtl_fm -> pw-cat | Out: Headphones",
+                    AudioOutput::Speaker => "rtl_fm -> pw-cat | Out: SPEAKER",
+                };
                 (
                     "Audio RX".into(),
-                    Body::Detail(
-                        Detail::windowed("rtl_fm -> pw-cat | Headphones only", &nav, &items)
-                            .key_w(58),
-                    ),
+                    Body::Detail(Detail::windowed(heading, &nav, &items).key_w(58)),
                 )
             }
             View::Tcp if !sdr_ok => {
@@ -1666,7 +1850,7 @@ mod tests {
                 hw: mock_hw(true),
                 endpoints: eps,
                 tcp_proc_clients: 0,
-                passive: true,
+                posture: Posture::Passive,
                 headphones: Some(false),
                 storage_mode: cz_cap::StorageMode::Local,
                 now_unix: 1_796_311_801,
@@ -1780,7 +1964,7 @@ mod tests {
                 hw: mock_hw(true),
                 endpoints: eps,
                 tcp_proc_clients: 0,
-                passive: true, // Passive permits local wired-headphone RX, unplug stops it.
+                posture: Posture::Passive,
                 headphones: Some(false),
                 storage_mode: cz_cap::StorageMode::Local,
                 now_unix: 1_796_311_805,
@@ -1788,7 +1972,102 @@ mod tests {
             &mut out,
         );
         assert!(out.contains(&Effect::StopJob));
+        assert!(out.contains(&Effect::EnsureSpeakerOff));
         assert_eq!(m.running, None);
-        assert_eq!(m.toast, PLUG_IN_WIRED);
+        assert_eq!(m.toast, HEADPHONES_UNPLUGGED_STOP);
+    }
+
+    #[test]
+    fn speaker_toggle_defaults_to_headphones_50pct_vol_and_blocks_in_stealth_or_passive() {
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![],
+        };
+        let mut m = Model::new(mock_hw(true), eps.clone(), false, 1_796_311_800);
+        m.posture = Posture::Off;
+        m.passive = false;
+        m.headphones = Some(false);
+        m.view = View::Audio;
+
+        assert_eq!(m.audio_cfg.output, AudioOutput::Headphones);
+        assert_eq!(m.audio_cfg.volume_pct(), 80);
+
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(3), &mut out);
+        assert_eq!(m.audio_cfg.output, AudioOutput::Speaker);
+        assert_eq!(m.audio_cfg.volume_pct(), 50);
+        assert_eq!(m.running, None);
+        assert!(out.contains(&Effect::EnsureSpeakerOff));
+        assert!(!out.iter().any(|e| matches!(e, Effect::StartAudio { .. })));
+
+        out.clear();
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Audio));
+        assert!(out.contains(&Effect::SetAudioVolume(50)));
+        assert!(out.iter().any(|e| matches!(e, Effect::StartAudio { cfg, .. } if cfg.output == AudioOutput::Speaker)));
+
+        out.clear();
+        m.key(DeckKey::Down, &mut out); // Volume
+        m.key(DeckKey::Right, &mut out);
+        assert_eq!(m.audio_cfg.volume_pct(), 60);
+        assert_eq!(out, vec![Effect::SetAudioVolume(60)]);
+        assert_eq!(m.running, Some(Preset::Audio));
+
+        out.clear();
+        m.apply(
+            Msg::EnvRefreshed {
+                hw: mock_hw(true),
+                endpoints: eps.clone(),
+                tcp_proc_clients: 0,
+                posture: Posture::Stealth,
+                headphones: Some(false),
+                storage_mode: cz_cap::StorageMode::Local,
+                now_unix: 1_796_311_810,
+            },
+            &mut out,
+        );
+        assert_eq!(m.running, None);
+        assert_eq!(m.audio_cfg.output, AudioOutput::Headphones);
+        assert!(out.contains(&Effect::StopJob));
+        assert!(out.contains(&Effect::EnsureSpeakerOff));
+        assert_eq!(m.toast, SPEAKER_BLOCKED_POSTURE);
+
+        for blocked in [Posture::Stealth, Posture::Passive] {
+            m.posture = blocked;
+            m.passive = blocked.passive();
+            out.clear();
+            m.key(DeckKey::Soft(3), &mut out);
+            assert_eq!(m.audio_cfg.output, AudioOutput::Headphones);
+            assert!(out.contains(&Effect::EnsureSpeakerOff));
+            assert_eq!(m.toast, SPEAKER_BLOCKED_POSTURE);
+        }
+
+        m.posture = Posture::Off;
+        m.passive = false;
+        m.headphones = Some(true);
+        out.clear();
+        m.key(DeckKey::Soft(3), &mut out); // Speaker
+        m.key(DeckKey::Soft(4), &mut out); // Listen
+        assert_eq!(m.running, Some(Preset::Audio));
+        assert_eq!(m.audio_cfg.output, AudioOutput::Speaker);
+
+        out.clear();
+        m.apply(
+            Msg::EnvRefreshed {
+                hw: mock_hw(true),
+                endpoints: eps,
+                tcp_proc_clients: 0,
+                posture: Posture::Off,
+                headphones: Some(false),
+                storage_mode: cz_cap::StorageMode::Local,
+                now_unix: 1_796_311_815,
+            },
+            &mut out,
+        );
+        assert_eq!(m.running, None);
+        assert_eq!(m.audio_cfg.output, AudioOutput::Headphones);
+        assert!(out.contains(&Effect::StopJob));
+        assert!(out.contains(&Effect::EnsureSpeakerOff));
+        assert_eq!(m.toast, HEADPHONES_UNPLUGGED_STOP);
     }
 }

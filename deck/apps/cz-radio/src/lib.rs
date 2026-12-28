@@ -1,10 +1,12 @@
 //! cz-radio: RTL-SDR receiver with an ISM sniffer, a sweep histogram, headphone audio and an IQ server.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use cz_hub::Hub;
+use cz_kit::audio::DEFAULT_HEADPHONES_VOL_PCT;
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Ending, Event, Job, Throttle};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -64,6 +66,7 @@ struct Inner {
     hub: Hub,
     active_job: Option<Job>,
     audio_worker: Option<audio::AudioWorker>,
+    audio_vol: Arc<AtomicU16>,
     /// The last receiver job, which can still be on its way out.
     ending: Option<Ending>,
     toast_timer: slint::Timer,
@@ -102,6 +105,7 @@ impl Inner {
         JOB_GEN.fetch_add(1, Ordering::AcqRel);
         if let Some(mut aw) = self.audio_worker.take() {
             aw.stop_and_wait();
+            let _ = cz_kit::audio::force_es8389_speaker_off();
         }
         if let Some(job) = self.active_job.take() {
             self.ending = Some(job.end());
@@ -234,7 +238,7 @@ impl Inner {
                             hw: hw::discover_hardware(),
                             endpoints: tcp::discover_endpoints(),
                             tcp_proc_clients: tcp::count_established_clients(),
-                            passive: cz_kit::system::passive_enabled(),
+                            posture: cz_kit::audio::current_posture(),
                             headphones: cz_kit::audio::probe_headphones_plugged(),
                             storage_mode: cz_cap::loot::current_mode(),
                             now_unix: cz_hub::time::now_unix(),
@@ -256,16 +260,27 @@ impl Inner {
                 }
                 Effect::StartAudio { dev_idx, cfg } => {
                     self.stop_job();
+                    self.audio_vol
+                        .store(cfg.volume_pct(), Ordering::Relaxed);
                     let gen = JOB_GEN.load(Ordering::Acquire);
                     let after = self.ending.take();
                     self.audio_worker = Some(audio::AudioWorker::start(
                         dev_idx,
                         cfg,
+                        self.audio_vol.clone(),
                         after,
                         move |outcome, err| {
                             post_if_gen(gen, Msg::AudioEnded(outcome, err));
                         },
                     ));
+                }
+                Effect::SetAudioVolume(pct) => {
+                    self.audio_vol.store(pct, Ordering::Relaxed);
+                }
+                Effect::EnsureSpeakerOff => {
+                    if !cz_runner::fixture_mode() {
+                        let _ = cz_kit::audio::force_es8389_speaker_off();
+                    }
                 }
                 Effect::StartTcp { dev_idx, bind } => {
                     let spec = tcp::tcp_spec(dev_idx, bind, &self.model.endpoints);
@@ -336,10 +351,14 @@ impl App {
         let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
         ui.global::<DeckChrome>().set_app_title(TITLE.into());
 
+        if !cz_runner::fixture_mode() {
+            let _ = cz_kit::audio::force_es8389_speaker_off();
+        }
+        let posture = cz_kit::audio::current_posture();
         let model = Model::new(
             hw::discover_hardware(),
             tcp::discover_endpoints(),
-            cz_kit::system::passive_enabled(),
+            posture.passive(),
             cz_hub::time::now_unix(),
         );
 
@@ -350,6 +369,7 @@ impl App {
                 hub: Hub::open(),
                 active_job: None,
                 audio_worker: None,
+                audio_vol: Arc::new(AtomicU16::new(DEFAULT_HEADPHONES_VOL_PCT)),
                 ending: None,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
@@ -393,7 +413,7 @@ impl App {
                     hw: hw::discover_hardware(),
                     endpoints: tcp::discover_endpoints(),
                     tcp_proc_clients: tcp::count_established_clients(),
-                    passive: cz_kit::system::passive_enabled(),
+                    posture: cz_kit::audio::current_posture(),
                     headphones: cz_kit::audio::probe_headphones_plugged(),
                     storage_mode: cz_cap::loot::current_mode(),
                     now_unix: cz_hub::time::now_unix(),
@@ -420,6 +440,7 @@ impl Drop for App {
 pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::init_backend_env();
     cz_kit::shutdown::install();
+    cz_kit::shutdown::on_exit(audio::emergency_stop);
     cz_kit::shutdown::on_exit(cz_runner::shutdown);
     let app = App::new()?;
     let t = slint::Timer::default();
@@ -429,6 +450,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         App::tick,
     );
     app.ui.run()?;
+    audio::emergency_stop();
     cz_runner::shutdown();
     cz_kit::shutdown::cleanup();
     Ok(())

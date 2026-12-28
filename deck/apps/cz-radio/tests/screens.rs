@@ -185,6 +185,28 @@ fn renders_all_three_presets_and_missing_hardware_state() {
             || app.inspect(|m| m.running.is_none()).unwrap(),
             Duration::from_secs(2)
         ));
+        assert!(app
+            .inspect(|m| m.toast == "Headphones unplugged; audio stopped")
+            .unwrap());
+
+        shot::press(w, DeckKey::Soft(3)); // [7] Out
+        assert!(app
+            .inspect(|m| m.audio_cfg.volume_pct() == 50 && m.running.is_none())
+            .unwrap());
+        shot::press(w, DeckKey::Soft(4)); // [8] Listen
+        assert_eq!(app.inspect(|m| m.running).unwrap(), Some(Preset::Audio));
+        save("audio_speaker_live");
+
+        std::env::set_var("CZ_STEALTH", "stealth");
+        assert!(shot::pump_until(
+            || app.inspect(|m| m.running.is_none()).unwrap(),
+            Duration::from_secs(2)
+        ));
+        assert!(app
+            .inspect(|m| m.toast == "Speaker disabled in Stealth/Passive")
+            .unwrap());
+        std::env::set_var("CZ_STEALTH", "off");
+        cz_radio::App::tick();
 
         shot::press(w, DeckKey::Soft(1)); // [5] Mode
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Tcp);

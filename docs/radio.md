@@ -6,7 +6,7 @@ These apps receive radio signals with a USB dongle or with a Cap on the 14-pin h
 
 | App | Hardware | What it does |
 | :--- | :--- | :--- |
-| [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, sweeps a band, plays FM, airband, and NBFM audio in wired headphones, and streams radio samples to a computer |
+| [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, sweeps a band, plays FM, airband, and NBFM audio in headphones or speaker, and streams radio samples to a computer |
 | [`NFC`](#nfc) | Cap CC1101 + NFC | Reads full NTAG, MIFARE Classic, and Type 4 tags, saves and converts dumps, emulates UIDs, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
 | [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live spectrum, FSK packets, and ASK/OOK pulse profiles with offline `rtl_433` decoding at 315, 433, 868, and 915 MHz |
 | [`GNSS & Time`](#gnss--time) | Cap LoRa-1262 | Shows your position and satellites, and sets the clock |
@@ -61,10 +61,10 @@ Press `5` (`Mode`) to change between four modes. Left and Right change the frequ
 | :--- | :--- | :--- |
 | `ISM Sniff` | `Sniff` | A list of the wireless sensors, remote controls, and tire sensors that `rtl_433` decodes, at 433.92, 315, 868, or 915 MHz. Press `Enter` for the details, where `5` (`QR`) shows the event as a QR code |
 | `Sweep Bar` | `Sweep` | A 48-bar graph of one band for 30 seconds: 433, 315, 868, or 915 MHz, FM radio, or the aircraft band. Press `Enter` for the numbers, where `5` (`Jump`) opens the peak or cursor frequency in `Audio RX`, `ISM Sniff`, or `Terminal` |
-| `Audio RX` | `Listen` | Live WBFM broadcast (88.0 to 108.0 MHz), Airband AM (118.0 to 137.0 MHz), VHF NBFM (144.0 to 148.0 MHz), or UHF NBFM (446.0 MHz) in wired headphones. Up and Down set squelch, and `6` (`Demod`) changes the band and demodulator |
+| `Audio RX` | `Listen` | Live WBFM broadcast (88.0 to 108.0 MHz), Airband AM (118.0 to 137.0 MHz), VHF NBFM (144.0 to 148.0 MHz), or UHF NBFM (446.0 MHz). Up and Down select frequency, volume (10% to 100%), squelch, or output, Left and Right adjust the selected row, `6` (`Demod`) changes the band, and `7` (`Out:HP` or `Out:SPK`) switches output |
 | `IQ Server` | `Stream` | An `rtl_tcp` server that sends the radio samples to a program on your computer. Press `7` (`QR`) to show an `rtltcp://host:port` QR code |
 
-`Audio RX` plays only in wired headphones in the 3.5 mm jack. The app turns the built-in speaker off before audio starts. Without headphones, the screen shows `Plug in wired headphones` and plays nothing. If you remove the headphones while listening, audio stops at once.
+`Audio RX` defaults to `Headphones` (`80%` volume) on every launch and keeps the built-in speaker switch off while idle. Without headphones in `Headphones` mode, the screen shows `Plug in wired headphones` and plays nothing. Press `7` (`Out:HP`) to opt into the built-in `Speaker` for the current session (`50%` initial volume). The speaker switch turns on only while audio plays, and returns to `off` as soon as playback stops, the view changes, or the app closes. Unplugging headphones during playback stops audio at once and resets output to `Headphones` so audio never continues on the speaker. Both `Stealth` and `Passive` modes disable `Speaker` output (`Speaker disabled in Stealth/Passive`), while wired-headphone listening remains available.
 
 `7` (`Save`) keeps the sensor events (`.jsonl`) or the sweep (`.csv`) in `~/captures/cz-radio` (or `/run/user/1000/cz-loot/cz-radio` while the vault is locked). Before `5` (`Jump`) opens `Audio RX`, `ISM Sniff`, or `Terminal`, the app stops and reaps `rtl_power` so the destination tool can claim the USB dongle right away. `ToHub` adds the result to the recent values, which you can paste with `Fn + V` in the terminal.
 
