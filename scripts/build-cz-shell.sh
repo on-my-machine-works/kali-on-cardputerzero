@@ -113,11 +113,12 @@ echo "[2/4] Compiling czctl, kali-usb-deck, cz-term, Deck Suite & Flipper Zero U
 DECK_SRC="$REPO_ROOT/deck"
 (
     cd "$DECK_SRC"
-    CARGO_PROFILE_RELEASE_DEBUG=0 \
-    CFLAGS="${CFLAGS:-} -march=armv8-a+crc" \
-    CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc" \
-    RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc" \
-        cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck -p cz-cap -p cz-sys -p cz-timesync -p cz-mesh-pipe
+    export CARGO_PROFILE_RELEASE_DEBUG=0
+    export CFLAGS="${CFLAGS:-} -march=armv8-a+crc" CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc"
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a53 -C target-feature=-lse,-aes,-sha2,-sha3,-sm4,+crc"
+    cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-deck -p cz-cap -p cz-timesync -p cz-mesh-pipe
+    # Many small tools in one program: full LTO makes it a sixth smaller.
+    CARGO_PROFILE_RELEASE_LTO=fat cargo build --release --locked "${CARGO_TARGET_ARGS[@]}" -p cz-sys
 )
 
 UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
