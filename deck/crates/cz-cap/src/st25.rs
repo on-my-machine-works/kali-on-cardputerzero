@@ -1002,13 +1002,18 @@ pub trait NfcBackend {
         nrt_us: u64,
     ) -> Result<Vec<u8>, Pn532Status>;
 
-    fn target_start_a(&mut self, _pt: &[u8; 15]) -> bool {
+    /// `id7` for the memory of a 7-byte UID.
+    fn target_start_a(&mut self, _id7: bool, _pt: &[u8; 15]) -> bool {
         false
     }
     fn target_poll(&mut self) -> TargetEvent {
         TargetEvent::FieldLost
     }
     fn target_tx_crc_a(&mut self, _payload: &[u8]) -> bool {
+        false
+    }
+    /// Sends the low half of `nibble`: the ACK or the NACK of a Type 2 tag.
+    fn target_tx_bits4(&mut self, _nibble: u8) -> bool {
         false
     }
     fn target_unmask_rx(&mut self) {}
@@ -1866,6 +1871,36 @@ impl St25 {
         self.irq.as_ref().map(GpioLine::fd)
     }
 
+    fn target_tx(&mut self, payload: &[u8], bits: usize, command: u8) -> bool {
+        if passive_enabled() || !self.listening || payload.is_empty() || payload.len() > 510 {
+            if passive_enabled() {
+                self.listen_stop();
+            }
+            return false;
+        }
+        let pre = self.pending | self.read_irqs();
+        self.pending = pre;
+        if (pre & (I_RXE | I_EOF)) != 0 {
+            return false;
+        }
+        self.wr(REG_ISO14443A, 0x00);
+        self.cmd(CMD_CLEAR_FIFO);
+        let mut load = Vec::with_capacity(payload.len() + 1);
+        load.push(OP_FIFO_LOAD);
+        load.extend_from_slice(payload);
+        self.xfer(&mut load);
+        // Whole bytes from bit 3 on, and below them the bits of the last part of a byte.
+        self.wr_n(REG_NUM_TX1, &(bits as u16).to_be_bytes());
+        self.cmd(command);
+        let tx_us = (payload.len() as u64).saturating_mul(95) + 12_000;
+        let hit = self.wait_irq(I_TXE | I_EOF, Duration::from_micros(tx_us));
+        if (hit & I_EOF) != 0 {
+            self.pending |= I_EOF;
+            return false;
+        }
+        (hit & I_TXE) != 0
+    }
+
     fn target_goto(&mut self, sleep: bool) {
         self.wr(REG_ISO14443A, 0x00);
         self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
@@ -2258,7 +2293,7 @@ impl NfcBackend for St25 {
             .ok_or(Pn532Status::Timeout)
     }
 
-    fn target_start_a(&mut self, pt: &[u8; 15]) -> bool {
+    fn target_start_a(&mut self, id7: bool, pt: &[u8; 15]) -> bool {
         if passive_enabled() {
             self.listen_stop();
             return false;
@@ -2276,7 +2311,11 @@ impl NfcBackend for St25 {
         let aux_mod = self.rd_b(REGB_AUX_MOD);
         self.wr_b(REGB_AUX_MOD, aux_mod | AUX_MOD_LM);
         self.wr(REG_MASK_RX_TIMER, 0x02);
-        self.modify(REG_AUX, 0, AUX_NFC_ID_MASK | AUX_NO_CRC_RX);
+        self.modify(
+            REG_AUX,
+            if id7 { AUX_NFC_ID_7 } else { 0 },
+            AUX_NFC_ID_MASK | AUX_NO_CRC_RX,
+        );
         self.wr_n(REG_RX_CONF1, &[0x08, 0x2D, 0x00, 0x00]);
         self.xfer(&mut [CMD_SPACE_B, REGB_CORR_CONF1, 0x51, 0x00]);
         let mut load = [0u8; 16];
@@ -2339,33 +2378,11 @@ impl NfcBackend for St25 {
     }
 
     fn target_tx_crc_a(&mut self, payload: &[u8]) -> bool {
-        if passive_enabled() || !self.listening || payload.is_empty() || payload.len() > 510 {
-            if passive_enabled() {
-                self.listen_stop();
-            }
-            return false;
-        }
-        let pre = self.pending | self.read_irqs();
-        self.pending = pre;
-        if (pre & (I_RXE | I_EOF)) != 0 {
-            return false;
-        }
-        self.wr(REG_ISO14443A, 0x00);
-        self.cmd(CMD_CLEAR_FIFO);
-        let mut load = Vec::with_capacity(payload.len() + 1);
-        load.push(OP_FIFO_LOAD);
-        load.extend_from_slice(payload);
-        self.xfer(&mut load);
-        let num = (payload.len() as u16) << 3;
-        self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
-        self.cmd(CMD_TRANSMIT_WITH_CRC);
-        let tx_us = (payload.len() as u64).saturating_mul(95) + 12_000;
-        let hit = self.wait_irq(I_TXE | I_EOF, Duration::from_micros(tx_us));
-        if (hit & I_EOF) != 0 {
-            self.pending |= I_EOF;
-            return false;
-        }
-        (hit & I_TXE) != 0
+        self.target_tx(payload, payload.len() * 8, CMD_TRANSMIT_WITH_CRC)
+    }
+
+    fn target_tx_bits4(&mut self, nibble: u8) -> bool {
+        self.target_tx(&[nibble & 0x0F], 4, CMD_TRANSMIT_WITHOUT_CRC)
     }
 
     fn target_unmask_rx(&mut self) {

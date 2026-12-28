@@ -1458,7 +1458,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
         };
 
         let pt = init.build_pt_memory();
-        if !self.backend.target_start_a(&pt) {
+        if !self.backend.target_start_a(false, &pt) {
             self.backend.target_stop();
             return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
         }
@@ -3635,7 +3635,7 @@ impl NfcBackend for MockNfcBackend {
         Ok(resp)
     }
 
-    fn target_start_a(&mut self, pt: &[u8; 15]) -> bool {
+    fn target_start_a(&mut self, _id7: bool, pt: &[u8; 15]) -> bool {
         if passive_enabled() {
             self.target_stop();
             return false;
@@ -3683,6 +3683,10 @@ impl NfcBackend for MockNfcBackend {
         } else {
             false
         }
+    }
+
+    fn target_tx_bits4(&mut self, nibble: u8) -> bool {
+        self.target_tx_crc_a(&[nibble & 0x0F])
     }
 
     fn target_sense(&mut self) {
