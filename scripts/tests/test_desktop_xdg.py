@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -191,6 +192,12 @@ class DesktopXdgEnsureTests(unittest.TestCase):
                 1,
             )
             .replace("bar bar-0 {", "bar {", 1)
+            .replace(
+                "# The guide loads Python and GTK, so a dismissed one must not start at all.\n"
+                "exec sh -c '[ -e \"$HOME/.config/czctl/tutorial-dismissed\" ] || exec /usr/bin/cz-tiling-tutorial --autostart'\n",
+                "exec /usr/bin/cz-tiling-tutorial --autostart\n",
+                1,
+            )
             .encode("utf-8")
         )
         self.assertEqual(
@@ -378,6 +385,31 @@ class RuntimeCallersTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(seeded.read_text(encoding="utf-8"), custom)
+
+    def test_a_dismissed_guide_starts_no_python_with_the_desktop(self):
+        config = (REPO_ROOT / "overlays/desktop/sway-config").read_text(encoding="utf-8")
+        starts = re.findall(r"^\s*(.*\S)\s+/usr/bin/cz-tiling-tutorial(.*)$", config, re.M)
+        self.assertEqual([args for start, args in starts if start.startswith("bindsym ")], [""] * 5)
+        command, = re.findall(r"^exec (.*/usr/bin/cz-tiling-tutorial .*)$", config, re.M)
+        guide = self.tmp / "guide"
+        guide.write_text('#!/bin/sh\necho "guide $*"\n')
+        guide.chmod(0o755)
+        home = self.tmp / "home of kali"
+        tutorial = (REPO_ROOT / "scripts/cz-tiling-tutorial").read_text(encoding="utf-8")
+        marker = home / re.search(r'^DISMISS_FILE = os.path.expanduser\("~/(.+)"\)$', tutorial, re.M)[1]
+        marker.parent.mkdir(parents=True)
+
+        def start():
+            # sway gives the text after "exec" to sh.
+            cmd = ["sh", "-c", command.replace("/usr/bin/cz-tiling-tutorial", str(guide))]
+            done = subprocess.run(cmd, env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, capture_output=True, text=True)
+            return done.returncode, done.stdout + done.stderr
+
+        self.assertEqual(start(), (0, "guide --autostart\n"))
+        marker.write_text("1\n")
+        self.assertEqual(start(), (0, ""))
+        marker.unlink()
+        self.assertEqual(start(), (0, "guide --autostart\n"))
 
     def test_desktop_base_configs_and_session_runtime_dropin(self):
         sway_base = (REPO_ROOT / "overlays/desktop/sway-config").read_text(encoding="utf-8")

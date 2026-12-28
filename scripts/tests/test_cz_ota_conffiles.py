@@ -508,6 +508,12 @@ class RollbackRescueV013Tests(unittest.TestCase):
                 1,
             )
             .replace("bar bar-0 {", "bar {", 1)
+            .replace(
+                "# The guide loads Python and GTK, so a dismissed one must not start at all.\n"
+                "exec sh -c '[ -e \"$HOME/.config/czctl/tutorial-dismissed\" ] || exec /usr/bin/cz-tiling-tutorial --autostart'\n",
+                "exec /usr/bin/cz-tiling-tutorial --autostart\n",
+                1,
+            )
             .encode("utf-8")
         )
         stock_chawan = (

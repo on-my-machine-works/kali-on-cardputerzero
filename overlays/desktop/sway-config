@@ -174,4 +174,5 @@ bar bar-0 {
 
 # Publish stable socket paths for `czctl` 1.9" Quick Panel & auto-launch first-run guide
 exec_always /usr/bin/cz-desktop-ctl on-ready
-exec /usr/bin/cz-tiling-tutorial --autostart
+# The guide loads Python and GTK, so a dismissed one must not start at all.
+exec sh -c '[ -e "$HOME/.config/czctl/tutorial-dismissed" ] || exec /usr/bin/cz-tiling-tutorial --autostart'
