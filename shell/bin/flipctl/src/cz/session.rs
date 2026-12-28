@@ -420,6 +420,7 @@ pub struct ArtifactEntry {
     pub rel_path: String,
     pub size: u64,
     pub sha256: String,
+    pub summary: String,
 }
 
 struct Sha256 {
@@ -944,12 +945,1139 @@ pub fn collect_artifacts(session_dir: &Path) -> Result<Vec<ArtifactEntry>, Sessi
                     .collect::<Vec<_>>()
                     .join("/");
                 let sha256 = sha256_file(&path).map_err(map_vault_io)?;
-                out.push(ArtifactEntry { rel_path: rel, size: meta.len(), sha256 });
+                let summary = summarize_artifact_file(&rel, &path);
+                out.push(ArtifactEntry { rel_path: rel, size: meta.len(), sha256, summary });
             }
         }
     }
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     Ok(out)
+}
+
+const MAX_SUMMARY_READ_BYTES: usize = 65_536;
+const MFD_MINI_BYTES: usize = 20 * 16;
+const DLT_LORATAP: u32 = 270;
+
+fn summarize_artifact_file(rel_path: &str, path: &Path) -> String {
+    let Some((prefix, truncated)) = read_artifact_prefix(path) else {
+        return "-".into();
+    };
+    summarize_artifact_bytes(rel_path, &prefix, truncated).unwrap_or_else(|| "-".into())
+}
+
+fn read_artifact_prefix(path: &Path) -> Option<(Vec<u8>, bool)> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let cap = MAX_SUMMARY_READ_BYTES + 1;
+    let mut buf = Vec::new();
+    file.take(cap as u64).read_to_end(&mut buf).ok()?;
+    let truncated = buf.len() > MAX_SUMMARY_READ_BYTES;
+    if truncated {
+        buf.truncate(MAX_SUMMARY_READ_BYTES);
+    }
+    Some((buf, truncated))
+}
+
+pub fn summarize_artifact_bytes(rel_path: &str, prefix: &[u8], truncated: bool) -> Option<String> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let lower_path = rel_path.to_ascii_lowercase();
+    let file_name = lower_path.rsplit('/').next().unwrap_or(lower_path.as_str());
+    let ext = file_name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let app_dir = lower_path
+        .strip_prefix("artifacts/")
+        .and_then(|rest| rest.split_once('/').map(|(dir, _)| dir))
+        .unwrap_or("");
+
+    match ext {
+        "nfc" => summarize_nfc_text(prefix),
+        "mfd" => summarize_mfd_bytes(prefix, truncated),
+        "ndef" => summarize_ndef_file(prefix, truncated),
+        "ook" => summarize_ook_text(prefix, truncated),
+        "sub" => summarize_sub_text(prefix, truncated),
+        "pcap" => summarize_loratap_pcap(prefix, truncated),
+        "wiglecsv" => summarize_wigle_csv(prefix, truncated),
+        "gpx" => summarize_gpx_xml(prefix, truncated),
+        "jsonl" => match app_dir {
+            "cz-loramon" => summarize_loramon_jsonl(prefix, truncated),
+            "cz-mesh" => summarize_mesh_jsonl(prefix, truncated),
+            "cz-radio" => summarize_radio_jsonl(prefix, truncated),
+            _ if file_name.starts_with("loramon_") => summarize_loramon_jsonl(prefix, truncated),
+            _ if file_name.starts_with("mesh_") => summarize_mesh_jsonl(prefix, truncated),
+            _ if file_name.starts_with("ism_") => summarize_radio_jsonl(prefix, truncated),
+            _ => summarize_loramon_jsonl(prefix, truncated)
+                .or_else(|| summarize_mesh_jsonl(prefix, truncated))
+                .or_else(|| summarize_radio_jsonl(prefix, truncated)),
+        },
+        "json" => match app_dir {
+            "cz-subghz" => summarize_subghz_json(prefix),
+            "cz-loramon" => summarize_loramon_json(prefix),
+            "cz-radio" => summarize_radio_json(prefix),
+            _ if file_name.starts_with("subghz_") => summarize_subghz_json(prefix),
+            _ if file_name.starts_with("loramon_") => summarize_loramon_json(prefix),
+            _ => summarize_subghz_json(prefix)
+                .or_else(|| summarize_loramon_json(prefix))
+                .or_else(|| summarize_radio_json(prefix)),
+        },
+        "csv" => {
+            if app_dir == "cz-radio" || file_name.starts_with("sweep_") {
+                summarize_radio_sweep_csv(prefix, truncated)
+            } else {
+                None
+            }
+        }
+        "txt" => {
+            if app_dir == "cz-bt" || file_name.starts_with("bt_devices_") {
+                summarize_bt_txt(prefix, truncated)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn lossy_utf8_prefix(prefix: &[u8]) -> Option<&str> {
+    match std::str::from_utf8(prefix) {
+        Ok(s) => Some(s),
+        Err(e) if e.valid_up_to() > 0 => std::str::from_utf8(&prefix[..e.valid_up_to()]).ok(),
+        Err(_) => None,
+    }
+}
+
+fn format_colon_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(3));
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push(':');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02X}");
+    }
+    out
+}
+
+fn parse_spaced_hex(raw: &str) -> Vec<u8> {
+    raw.split_whitespace().filter_map(|t| u8::from_str_radix(t, 16).ok()).collect()
+}
+
+fn summarize_ndef_records(raw: &[u8]) -> Option<(usize, &'static str)> {
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    let mut primary: Option<&'static str> = None;
+
+    while pos < raw.len() {
+        let hdr = raw[pos];
+        if hdr == 0x00 || hdr == 0xFE {
+            break;
+        }
+        pos += 1;
+        let me = hdr & 0x40 != 0;
+        let sr = hdr & 0x10 != 0;
+        let il = hdr & 0x08 != 0;
+        let tnf = hdr & 0x07;
+
+        let type_len = usize::from(*raw.get(pos)?);
+        pos += 1;
+        let payload_len = if sr {
+            let l = usize::from(*raw.get(pos)?);
+            pos += 1;
+            l
+        } else {
+            let b = raw.get(pos..pos + 4)?;
+            pos += 4;
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize
+        };
+        let id_len = if il {
+            let l = usize::from(*raw.get(pos)?);
+            pos += 1;
+            l
+        } else {
+            0
+        };
+        let needed = type_len.checked_add(id_len)?.checked_add(payload_len)?;
+        if pos.checked_add(needed)? > raw.len() {
+            break;
+        }
+        let type_bytes = &raw[pos..pos + type_len];
+        pos += needed;
+
+        if tnf != 0x00 {
+            let kind = match tnf {
+                0x01 if type_bytes == b"U" => "URI",
+                0x01 if type_bytes == b"T" => "Text",
+                0x01 if type_bytes == b"Sp" => "SmartPoster",
+                0x02 if type_bytes.eq_ignore_ascii_case(b"application/vnd.wfa.wsc") => "Wi-Fi WSC",
+                0x02 => "MIME",
+                0x03 => "URI",
+                0x04 => "External",
+                _ => "Record",
+            };
+            if primary.is_none() {
+                primary = Some(kind);
+            }
+            count += 1;
+        }
+        if me || count >= 64 {
+            break;
+        }
+    }
+    Some((count, primary?))
+}
+
+fn extract_tlv_03(stream: &[u8]) -> Option<&[u8]> {
+    let mut i = 0usize;
+    while i < stream.len() {
+        match stream[i] {
+            0x00 => i += 1,
+            0xFE => break,
+            tag => {
+                i += 1;
+                let first_len = *stream.get(i)?;
+                i += 1;
+                let len = if first_len == 0xFF {
+                    let hi = usize::from(*stream.get(i)?);
+                    let lo = usize::from(*stream.get(i + 1)?);
+                    i += 2;
+                    (hi << 8) | lo
+                } else {
+                    usize::from(first_len)
+                };
+                let end = i.saturating_add(len).min(stream.len());
+                if tag == 0x03 {
+                    return (end > i).then_some(&stream[i..end]);
+                }
+                i = end;
+            }
+        }
+    }
+    None
+}
+
+fn type2_posture(pages: &[(usize, [u8; 4])], pages_total: usize) -> Option<String> {
+    let get_page =
+        |idx: usize| -> Option<[u8; 4]> { pages.iter().find(|(n, _)| *n == idx).map(|(_, p)| *p) };
+    let total = pages_total.max(pages.iter().map(|(n, _)| *n + 1).max().unwrap_or(0));
+    if total < 16 {
+        return None;
+    }
+    let static_locked = get_page(2).is_some_and(|p| p[2] != 0 || p[3] != 0);
+    let has_ntag_cfg = matches!(total, 20 | 41 | 45 | 135 | 231);
+    let dyn_locked = has_ntag_cfg
+        && total >= 20
+        && get_page(total - 5).is_some_and(|p| p[0] != 0 || p[1] != 0 || p[2] != 0);
+
+    if has_ntag_cfg {
+        if let (Some(cfg0), Some(cfg1)) = (get_page(total - 4), get_page(total - 3)) {
+            let auth0 = usize::from(cfg0[3]);
+            let prot = cfg1[0] & 0x80 != 0;
+            if (cfg0 != [0, 0, 0, 0] || cfg1 != [0, 0, 0, 0]) && auth0 < total {
+                return Some(if prot {
+                    format!("R+W-Pwd p{auth0}")
+                } else {
+                    format!("Write-Pwd p{auth0}")
+                });
+            }
+        }
+    }
+    if static_locked || dyn_locked {
+        Some("Locked/RO".into())
+    } else if pages.len() >= total {
+        Some("Open".into())
+    } else {
+        None
+    }
+}
+
+fn mfc_sector_range(sector: usize) -> (usize, usize) {
+    if sector < 32 {
+        (sector * 4, 4)
+    } else {
+        (128 + (sector - 32) * 16, 16)
+    }
+}
+
+fn extract_mfc_mad_ndef(blocks: &[(usize, [u8; 16], bool)]) -> Option<(usize, &'static str)> {
+    let max_blk = blocks.iter().map(|(idx, _, _)| *idx + 1).max()?;
+    let sectors = if max_blk >= 256 {
+        40
+    } else if max_blk >= 64 {
+        16
+    } else {
+        max_blk / 4
+    };
+    let mut payload = Vec::new();
+    for sec in 1..sectors {
+        if sec == 16 {
+            continue;
+        }
+        let (first, count) = mfc_sector_range(sec);
+        for blk_idx in first..first + count.saturating_sub(1) {
+            if let Some((_, data, true)) = blocks.iter().find(|(i, _, _)| *i == blk_idx) {
+                payload.extend_from_slice(data);
+            }
+        }
+    }
+    let ndef_raw = extract_tlv_03(&payload)?;
+    summarize_ndef_records(ndef_raw)
+}
+
+fn summarize_nfc_text(prefix: &[u8]) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut has_header = false;
+    let mut dev_type = String::new();
+    let mut sub_type = String::new();
+    let mut mfc_sub = String::new();
+    let mut uid: Vec<u8> = Vec::new();
+    let mut pages_total = 0usize;
+    let mut pages_read_hdr: Option<usize> = None;
+    let mut pages: Vec<(usize, [u8; 4])> = Vec::new();
+    let mut blocks: Vec<(usize, [u8; 16], bool)> = Vec::new();
+    let mut ndef_hex: Vec<u8> = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let key = k.trim();
+        let val = v.trim();
+        if key.eq_ignore_ascii_case("Filetype") && val.to_ascii_lowercase().contains("nfc device") {
+            has_header = true;
+        } else if key.eq_ignore_ascii_case("Device type") {
+            dev_type = val.to_string();
+        } else if key.eq_ignore_ascii_case("NTAG/Ultralight type") {
+            sub_type = val.to_string();
+        } else if key.eq_ignore_ascii_case("Mifare Classic type") {
+            mfc_sub = val.to_string();
+        } else if key.eq_ignore_ascii_case("UID")
+            || key.eq_ignore_ascii_case("IDm")
+            || key.eq_ignore_ascii_case("Manufacture id")
+            || key.eq_ignore_ascii_case("PUPI")
+        {
+            if uid.is_empty() {
+                uid = parse_spaced_hex(val);
+            }
+        } else if key.eq_ignore_ascii_case("Pages total") {
+            pages_total = val.parse::<usize>().unwrap_or(0);
+        } else if key.eq_ignore_ascii_case("Pages read") {
+            pages_read_hdr = val.parse::<usize>().ok();
+        } else if key.eq_ignore_ascii_case("NDEF") {
+            ndef_hex = parse_spaced_hex(val);
+        } else if let Some(num) = key.strip_prefix("Page ").or_else(|| key.strip_prefix("page ")) {
+            if let Ok(idx) = num.trim().parse::<usize>() {
+                let mut page = [0u8; 4];
+                let mut count = 0usize;
+                for tok in val.split_whitespace().take(4) {
+                    page[count] =
+                        if tok == "??" { 0 } else { u8::from_str_radix(tok, 16).unwrap_or(0) };
+                    count += 1;
+                }
+                if count == 4 {
+                    pages.push((idx, page));
+                }
+            }
+        } else if let Some(num) = key.strip_prefix("Block ").or_else(|| key.strip_prefix("block "))
+        {
+            if let Ok(idx) = num.trim().parse::<usize>() {
+                let mut blk = [0u8; 16];
+                let mut known = false;
+                let mut count = 0usize;
+                for tok in val.split_whitespace().take(16) {
+                    if tok != "??" {
+                        if let Ok(b) = u8::from_str_radix(tok, 16) {
+                            blk[count] = b;
+                            known = true;
+                        }
+                    }
+                    count += 1;
+                }
+                if count == 16 {
+                    blocks.push((idx, blk, known));
+                }
+            }
+        }
+    }
+
+    if !has_header {
+        return None;
+    }
+
+    let label = if !sub_type.is_empty() {
+        sub_type
+    } else if !mfc_sub.is_empty() {
+        format!("MIFARE Classic {mfc_sub}")
+    } else if !dev_type.is_empty() {
+        dev_type
+    } else {
+        "NFC Tag".into()
+    };
+
+    let mut parts = vec![label];
+    if !uid.is_empty() {
+        parts[0].push_str(&format!(" UID {}", format_colon_hex(&uid)));
+    }
+
+    if !blocks.is_empty() {
+        let max_blk = blocks.iter().map(|(i, _, _)| *i + 1).max().unwrap_or(blocks.len());
+        let sectors_total = if max_blk >= 256 {
+            40
+        } else if max_blk >= 64 {
+            16
+        } else {
+            (max_blk / 4).max(1)
+        };
+        let mut sectors_read = 0usize;
+        for sec in 0..sectors_total {
+            let (first, cnt) = mfc_sector_range(sec);
+            if blocks.iter().any(|(idx, _, known)| *known && *idx >= first && *idx < first + cnt) {
+                sectors_read += 1;
+            }
+        }
+        parts.push(format!("{sectors_read}/{sectors_total} sectors"));
+        if let Some((cnt, kind)) = extract_mfc_mad_ndef(&blocks) {
+            parts.push(format!("{cnt} NDEF ({kind})"));
+        }
+    } else if !pages.is_empty() {
+        pages.sort_by_key(|(idx, _)| *idx);
+        let read_cnt = pages_read_hdr.unwrap_or(pages.len());
+        let total = pages_total.max(read_cnt);
+        parts.push(format!("{read_cnt}/{total}p"));
+        if let Some(posture) = type2_posture(&pages, total) {
+            parts.push(posture);
+        }
+        let mut user = Vec::new();
+        for (idx, p) in &pages {
+            if *idx >= 4 {
+                user.extend_from_slice(p);
+            }
+        }
+        if let Some(ndef_bytes) = extract_tlv_03(&user) {
+            if let Some((cnt, kind)) = summarize_ndef_records(ndef_bytes) {
+                parts.push(format!("{cnt} NDEF ({kind})"));
+            }
+        }
+    } else if !ndef_hex.is_empty() {
+        if let Some((cnt, kind)) = summarize_ndef_records(&ndef_hex) {
+            parts.push(format!("{cnt} NDEF ({kind})"));
+        }
+    }
+
+    Some(parts.join(", "))
+}
+
+fn summarize_mfd_bytes(prefix: &[u8], truncated: bool) -> Option<String> {
+    if truncated {
+        return None;
+    }
+    let len = prefix.len();
+    let classic = match len {
+        MFD_MINI_BYTES => Some(("MIFARE Classic Mini", 5usize)),
+        1024 => Some(("MIFARE Classic 1K", 16usize)),
+        4096 => Some(("MIFARE Classic 4K", 40usize)),
+        _ => None,
+    };
+    if let Some((name, sectors)) = classic {
+        let uid = format_colon_hex(&prefix[..4]);
+        let mut blocks = Vec::with_capacity(len / 16);
+        for (idx, chunk) in prefix.chunks_exact(16).enumerate() {
+            let mut b = [0u8; 16];
+            b.copy_from_slice(chunk);
+            blocks.push((idx, b, true));
+        }
+        let mut parts = vec![format!("{name} UID {uid}"), format!("{sectors}/{sectors} sectors")];
+        if let Some((cnt, kind)) = extract_mfc_mad_ndef(&blocks) {
+            parts.push(format!("{cnt} NDEF ({kind})"));
+        }
+        return Some(parts.join(", "));
+    }
+
+    if len < 64 || !len.is_multiple_of(4) || len > 1024 {
+        return None;
+    }
+    let tag_kind = match len {
+        64 => "Ultralight",
+        80 => "Ultralight EV1 (20p)",
+        164 => "Ultralight EV1 (41p)",
+        180 => "NTAG213",
+        504 | 540 => "NTAG215",
+        924 => "NTAG216",
+        _ => "Type 2 dump",
+    };
+    let uid = [prefix[0], prefix[1], prefix[2], prefix[4], prefix[5], prefix[6], prefix[7]];
+    let total_pages = len / 4;
+    let mut pages = Vec::with_capacity(total_pages);
+    for (idx, chunk) in prefix.chunks_exact(4).enumerate() {
+        pages.push((idx, [chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    let mut parts =
+        vec![format!("{tag_kind} UID {}", format_colon_hex(&uid)), format!("{total_pages}p")];
+    if let Some(posture) = type2_posture(&pages, total_pages) {
+        parts.push(posture);
+    }
+    if len > 16 {
+        if let Some(ndef_bytes) = extract_tlv_03(&prefix[16..]) {
+            if let Some((cnt, kind)) = summarize_ndef_records(ndef_bytes) {
+                parts.push(format!("{cnt} NDEF ({kind})"));
+            }
+        }
+    }
+    Some(parts.join(", "))
+}
+
+fn summarize_ndef_file(prefix: &[u8], truncated: bool) -> Option<String> {
+    let slice = extract_tlv_03(prefix).unwrap_or(prefix);
+    let (cnt, kind) = summarize_ndef_records(slice)?;
+    let plus = if truncated { "+" } else { "" };
+    let noun = if cnt == 1 && !truncated { "record" } else { "records" };
+    Some(format!("{cnt}{plus} NDEF {noun} ({kind})"))
+}
+
+fn estimate_short_te_us(mut widths: Vec<u32>) -> Option<u32> {
+    widths.retain(|w| (50..=6_000).contains(w));
+    if widths.is_empty() {
+        return None;
+    }
+    widths.sort_unstable();
+    let min_support = (widths.len() / 7).max(3);
+    for &seed in &widths {
+        let lo = (seed * 74) / 100;
+        let hi = (seed * 130) / 100;
+        let mut sum = 0u64;
+        let mut cnt = 0usize;
+        for &w in &widths {
+            if w < lo {
+                continue;
+            }
+            if w > hi {
+                break;
+            }
+            sum += u64::from(w);
+            cnt += 1;
+        }
+        if cnt >= min_support {
+            return Some(((sum + (cnt as u64 / 2)) / cnt as u64) as u32);
+        }
+    }
+    Some(widths[widths.len() / 4])
+}
+
+fn format_mhz(freq_hz: u64) -> String {
+    format!("{:.2} MHz", freq_hz as f64 / 1_000_000.0)
+}
+
+fn summarize_ook_text(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut is_ook = false;
+    let mut freq_hz: Option<u64> = None;
+    let mut header_pulses: Option<usize> = None;
+    let mut counted_pulses = 0usize;
+    let mut widths = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(';') {
+            let meta = rest.trim();
+            if meta.starts_with("pulse data") || meta.starts_with("ook ") {
+                is_ook = true;
+            }
+            if let Some(v) = meta.strip_prefix("ook ") {
+                header_pulses = v.split_whitespace().next().and_then(|n| n.parse::<usize>().ok());
+            } else if let Some(v) =
+                meta.strip_prefix("freq1 ").or_else(|| meta.strip_prefix("centerfreq "))
+            {
+                if freq_hz.is_none() {
+                    freq_hz = v
+                        .split_whitespace()
+                        .next()
+                        .and_then(|n| n.parse::<u64>().ok())
+                        .filter(|&hz| hz > 0);
+                }
+            }
+            continue;
+        }
+        let mut nums = line.split_whitespace().filter_map(|t| t.parse::<u32>().ok());
+        if let (Some(mark), Some(gap)) = (nums.next(), nums.next()) {
+            counted_pulses += 1;
+            widths.push(mark);
+            widths.push(gap);
+        }
+    }
+
+    if !is_ook && counted_pulses == 0 {
+        return None;
+    }
+    let pulses = header_pulses.unwrap_or(counted_pulses);
+    let plus = if truncated && header_pulses.is_none() { "+" } else { "" };
+    let mut parts = Vec::new();
+    if let Some(hz) = freq_hz {
+        parts.push(format!("{} OOK", format_mhz(hz)));
+    } else {
+        parts.push("OOK burst".into());
+    }
+    parts.push(format!("{pulses}{plus} pulses"));
+    if let Some(te) = estimate_short_te_us(widths) {
+        parts.push(format!("Te {te} us"));
+    }
+    Some(parts.join(", "))
+}
+
+fn summarize_sub_text(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut has_header = false;
+    let mut freq_hz: Option<u64> = None;
+    let mut protocol = String::new();
+    let mut pulse_values = 0usize;
+    let mut widths = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let key = k.trim();
+        let val = v.trim();
+        if key.eq_ignore_ascii_case("Filetype") && val.to_ascii_lowercase().contains("subghz") {
+            has_header = true;
+        } else if key.eq_ignore_ascii_case("Frequency") {
+            freq_hz = val.parse::<u64>().ok().filter(|&hz| hz > 0);
+        } else if key.eq_ignore_ascii_case("Protocol") {
+            protocol = val.to_string();
+        } else if key.eq_ignore_ascii_case("RAW_Data") {
+            for tok in val.split_whitespace() {
+                if let Ok(signed) = tok.parse::<i64>() {
+                    pulse_values += 1;
+                    let w = signed.unsigned_abs().min(u64::from(u32::MAX)) as u32;
+                    widths.push(w);
+                }
+            }
+        }
+    }
+
+    if !has_header {
+        return None;
+    }
+    let pairs = pulse_values / 2;
+    let plus = if truncated { "+" } else { "" };
+    let proto = if protocol.is_empty() { "RAW" } else { protocol.as_str() };
+    let mut parts = Vec::new();
+    if let Some(hz) = freq_hz {
+        parts.push(format!("{} {proto}", format_mhz(hz)));
+    } else {
+        parts.push(format!("Sub-GHz {proto}"));
+    }
+    if pairs > 0 {
+        parts.push(format!("{pairs}{plus} pulses"));
+    }
+    if let Some(te) = estimate_short_te_us(widths) {
+        parts.push(format!("Te {te} us"));
+    }
+    Some(parts.join(", "))
+}
+
+fn summarize_subghz_json(prefix: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(prefix).ok()?;
+    let obj = val.as_object()?;
+
+    if let Some(pkts) = obj.get("packets").and_then(|v| v.as_array()) {
+        let freq = obj
+            .get("peak_freq_hz")
+            .and_then(|v| v.as_u64())
+            .filter(|&hz| hz > 0)
+            .map(format_mhz)
+            .or_else(|| obj.get("band").and_then(|v| v.as_str()).map(str::to_string))
+            .unwrap_or_else(|| "Sub-GHz".into());
+        let preset = obj.get("preset").and_then(|v| v.as_str()).unwrap_or("FSK");
+        return Some(format!("{freq} ({preset}), {} packets", pkts.len()));
+    }
+
+    if let Some(bursts) = obj.get("bursts").and_then(|v| v.as_array()) {
+        return Some(format!("{} OOK bursts", bursts.len()));
+    }
+
+    if obj.contains_key("profile") || obj.contains_key("pulses") {
+        let freq = obj
+            .get("freq_hz")
+            .and_then(|v| v.as_u64())
+            .map(format_mhz)
+            .unwrap_or_else(|| "Sub-GHz".into());
+        if let Some(model) = obj.get("rtl433").and_then(|r| r.get("model")).and_then(|m| m.as_str())
+        {
+            return Some(format!("{freq} OOK, {model}"));
+        }
+        let prof = obj.get("profile").and_then(|p| p.as_object());
+        let pulses = prof.and_then(|p| p.get("pulse_count")).and_then(|v| v.as_u64()).unwrap_or(0);
+        let te = prof.and_then(|p| p.get("te_us")).and_then(|v| v.as_u64()).unwrap_or(0);
+        return Some(format!("{freq} OOK, {pulses} pulses, Te {te} us"));
+    }
+
+    if obj.contains_key("hex") && obj.contains_key("preset") {
+        let band = obj.get("band").and_then(|v| v.as_str()).unwrap_or("Sub-GHz");
+        let preset = obj.get("preset").and_then(|v| v.as_str()).unwrap_or("FSK");
+        let rssi = obj.get("rssi_dbm").and_then(|v| v.as_i64()).unwrap_or(0);
+        return Some(format!("{band} ({preset}), 1 packet ({rssi} dBm)"));
+    }
+
+    None
+}
+
+#[derive(Default)]
+struct LoraMix {
+    frames: usize,
+    lorawan: usize,
+    meshtastic: usize,
+    meshcore: usize,
+    raw: usize,
+    senders: std::collections::BTreeSet<String>,
+}
+
+impl LoraMix {
+    fn format(&self, truncated: bool) -> Option<String> {
+        if self.frames == 0 {
+            return None;
+        }
+        let plus = if truncated { "+" } else { "" };
+        let noun = if self.frames == 1 && !truncated { "frame" } else { "frames" };
+        let mut mix = Vec::new();
+        if self.lorawan > 0 {
+            mix.push(format!("{} LoRaWAN", self.lorawan));
+        }
+        if self.meshtastic > 0 {
+            mix.push(format!("{} Meshtastic", self.meshtastic));
+        }
+        if self.meshcore > 0 {
+            mix.push(format!("{} MeshCore", self.meshcore));
+        }
+        if self.raw > 0 {
+            mix.push(format!("{} Raw", self.raw));
+        }
+        let senders = self.senders.len();
+        let sender_part = if senders == 0 {
+            String::new()
+        } else if senders == 1 {
+            ", 1 sender".into()
+        } else {
+            format!(", {senders} senders")
+        };
+        if mix.is_empty() {
+            Some(format!("{}{plus} {noun}{sender_part}", self.frames))
+        } else {
+            Some(format!("{}{plus} {noun} ({}{sender_part})", self.frames, mix.join(", ")))
+        }
+    }
+}
+
+fn summarize_loratap_pcap(prefix: &[u8], truncated: bool) -> Option<String> {
+    if prefix.len() < 24 {
+        return None;
+    }
+    let magic_le = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+    let is_le = match magic_le {
+        0xa1b2_c3d4 | 0xa1b2_3c4d => true,
+        0xd4c3_b2a1 | 0x4d3c_b2a1 => false,
+        _ => return None,
+    };
+    let rd_u32 = |b: &[u8]| -> u32 {
+        if is_le {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    if rd_u32(&prefix[20..24]) != DLT_LORATAP {
+        return None;
+    }
+
+    let mut mix = LoraMix::default();
+    let mut pos = 24usize;
+    let mut partial_tail = truncated;
+    while pos + 16 <= prefix.len() {
+        let incl_len = rd_u32(&prefix[pos + 8..pos + 12]) as usize;
+        pos += 16;
+        if pos.checked_add(incl_len).is_none_or(|end| end > prefix.len()) {
+            partial_tail = true;
+            break;
+        }
+        let pkt = &prefix[pos..pos + incl_len];
+        pos += incl_len;
+        if pkt.len() < 15 {
+            continue;
+        }
+        let lt_len = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
+        if lt_len < 15 || lt_len > pkt.len() {
+            continue;
+        }
+        let sync_word = pkt[14];
+        let phy = &pkt[lt_len..];
+        mix.frames += 1;
+        match sync_word {
+            0x34 => {
+                mix.lorawan += 1;
+                if let Some(&mhdr) = phy.first() {
+                    let mtype = (mhdr >> 5) & 0x07;
+                    if (2..=5).contains(&mtype) && phy.len() >= 5 {
+                        let addr = u32::from_le_bytes([phy[1], phy[2], phy[3], phy[4]]);
+                        mix.senders.insert(format!("{addr:08X}"));
+                    } else if mtype == 0 && phy.len() >= 17 {
+                        let mut eui = [0u8; 8];
+                        eui.copy_from_slice(&phy[9..17]);
+                        eui.reverse();
+                        mix.senders.insert(format_colon_hex(&eui));
+                    }
+                }
+            }
+            0x2B => {
+                mix.meshtastic += 1;
+                if phy.len() >= 8 {
+                    let from = u32::from_le_bytes([phy[4], phy[5], phy[6], phy[7]]);
+                    mix.senders.insert(format!("!{from:08x}"));
+                }
+            }
+            0x12 => {
+                mix.meshcore += 1;
+                if phy.len() >= 2 {
+                    mix.senders.insert(format!("mc:{:02x}", phy[1]));
+                }
+            }
+            _ => mix.raw += 1,
+        }
+    }
+    mix.format(partial_tail)
+}
+
+fn ingest_loramon_frame_obj(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    mix: &mut LoraMix,
+) -> bool {
+    let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let sync = obj.get("sync_word").and_then(|v| {
+        v.as_u64().or_else(|| {
+            v.as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        })
+    });
+    if kind.is_empty() && sync.is_none() && !obj.contains_key("payload_hex") {
+        return false;
+    }
+    mix.frames += 1;
+    match (sync, kind) {
+        (Some(0x34), _)
+        | (_, "JOIN-REQ" | "JOIN-ACC" | "U-UP" | "U-DN" | "C-UP" | "C-DN" | "LoRaWAN") => {
+            mix.lorawan += 1;
+        }
+        (Some(0x2B), _) | (_, "MESH" | "Meshtastic") => mix.meshtastic += 1,
+        (Some(0x12), _) | (_, "MCORE" | "MeshCore") => mix.meshcore += 1,
+        _ => mix.raw += 1,
+    }
+    let mut found_sender = false;
+    if let Some(sender) = obj.get("sender").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        mix.senders.insert(sender.to_string());
+        found_sender = true;
+    } else if let Some(fields) = obj.get("fields").and_then(|v| v.as_object()) {
+        for key in ["DevAddr", "DevEUI", "From", "Src", "Source"] {
+            if let Some(val) = fields.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                mix.senders.insert(val.to_string());
+                found_sender = true;
+                break;
+            }
+        }
+    }
+    if !found_sender {
+        if let Some(summary) = obj.get("summary").and_then(|v| v.as_str()) {
+            for tok in summary.split_whitespace() {
+                if let Some(v) = tok
+                    .strip_prefix("DevAddr=")
+                    .or_else(|| tok.strip_prefix("DevEUI="))
+                    .or_else(|| tok.strip_prefix("From="))
+                {
+                    let clean = v.trim_matches(|c: char| c == ',' || c == ';');
+                    if !clean.is_empty() {
+                        mix.senders.insert(clean.to_string());
+                        found_sender = true;
+                    }
+                }
+            }
+        }
+    }
+    if !found_sender && (sync == Some(0x12) || kind == "MCORE") {
+        if let Some(hex) = obj.get("payload_hex").and_then(|v| v.as_str()) {
+            if hex.len() >= 4 {
+                mix.senders.insert(format!("mc:{}", &hex[2..4].to_ascii_lowercase()));
+            }
+        }
+    }
+    true
+}
+
+fn complete_lines(text: &str, truncated: bool) -> impl Iterator<Item = &str> {
+    let slice = if truncated {
+        match text.rfind('\n') {
+            Some(idx) => &text[..idx],
+            None => text,
+        }
+    } else {
+        text
+    };
+    slice.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+fn summarize_loramon_jsonl(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut mix = LoraMix::default();
+    for line in complete_lines(text, truncated) {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if let Some(obj) = val.as_object() {
+            ingest_loramon_frame_obj(obj, &mut mix);
+        }
+    }
+    mix.format(truncated)
+}
+
+fn summarize_loramon_json(prefix: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(prefix).ok()?;
+    let mut mix = LoraMix::default();
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            if let Some(obj) = item.as_object() {
+                ingest_loramon_frame_obj(obj, &mut mix);
+            }
+        }
+    } else if let Some(obj) = val.as_object() {
+        if let Some(arr) = obj.get("frames").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(f) = item.as_object() {
+                    ingest_loramon_frame_obj(f, &mut mix);
+                }
+            }
+        } else {
+            ingest_loramon_frame_obj(obj, &mut mix);
+        }
+    }
+    mix.format(false)
+}
+
+fn summarize_mesh_jsonl(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut region = String::new();
+    let mut meta_nodes: Option<u64> = None;
+    let mut meta_chat: Option<u64> = None;
+    let mut counted_nodes = 0u64;
+    let mut counted_chat = 0u64;
+    let mut recognized = false;
+
+    for line in complete_lines(text, truncated) {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Some(obj) = val.as_object() else { continue };
+        match obj.get("type").and_then(|v| v.as_str()) {
+            Some("meta") => {
+                recognized = true;
+                if let Some(r) = obj.get("region").and_then(|v| v.as_str()) {
+                    region = r.to_string();
+                }
+                meta_nodes = obj.get("nodes_count").and_then(|v| v.as_u64());
+                meta_chat = obj.get("chat_count").and_then(|v| v.as_u64());
+            }
+            Some("node") => {
+                recognized = true;
+                counted_nodes += 1;
+            }
+            Some("chat") => {
+                recognized = true;
+                counted_chat += 1;
+            }
+            _ => {}
+        }
+    }
+    if !recognized {
+        return None;
+    }
+    let nodes = meta_nodes.unwrap_or(counted_nodes);
+    let chat = meta_chat.unwrap_or(counted_chat);
+    let plus = if truncated && meta_nodes.is_none() { "+" } else { "" };
+    let mut parts = Vec::new();
+    if !region.is_empty() {
+        parts.push(format!("Region {region}"));
+    }
+    parts.push(format!("{nodes}{plus} nodes"));
+    parts.push(format!("{chat}{plus} chat messages"));
+    Some(parts.join(", "))
+}
+
+fn summarize_radio_jsonl(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut events = 0usize;
+    let mut devices = std::collections::BTreeSet::new();
+    let mut first_model = String::new();
+
+    for line in complete_lines(text, truncated) {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Some(obj) = val.as_object() else { continue };
+        let Some(model) = obj.get("model").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        events += 1;
+        if first_model.is_empty() {
+            first_model = model.to_string();
+        }
+        let id = obj
+            .get("id")
+            .map(|v| match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        devices.insert(format!("{model}#{id}"));
+    }
+    if events == 0 {
+        return None;
+    }
+    let plus = if truncated { "+" } else { "" };
+    let ev_noun = if events == 1 && !truncated { "ISM event" } else { "ISM events" };
+    let dev_cnt = devices.len();
+    Some(format!("{events}{plus} {ev_noun}, {dev_cnt}{plus} devices ({first_model})"))
+}
+
+fn summarize_radio_json(prefix: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(prefix).ok()?;
+    let obj = val.as_object()?;
+    let model = obj.get("model").and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
+    Some(format!("1 ISM event ({model})"))
+}
+
+fn summarize_radio_sweep_csv(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut bins = 0usize;
+    let mut min_hz = u64::MAX;
+    let mut max_hz = 0u64;
+    let mut peak_db = f64::NEG_INFINITY;
+
+    for line in complete_lines(text, truncated) {
+        if line.starts_with("bar,") || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+        if cols.len() == 3 || cols.len() == 4 {
+            let db_col = if cols.len() == 4 { cols[3] } else { cols[2] };
+            if let (Ok(_bar), Ok(hz), Ok(db)) =
+                (cols[0].parse::<u32>(), cols[1].parse::<f64>(), db_col.parse::<f64>())
+            {
+                if hz.is_finite() && hz > 0.0 {
+                    bins += 1;
+                    min_hz = min_hz.min(hz.round() as u64);
+                    max_hz = max_hz.max(hz.round() as u64);
+                    if db.is_finite() && db > peak_db {
+                        peak_db = db;
+                    }
+                }
+            }
+        } else if cols.len() >= 7 {
+            if let (Ok(hz_lo), Ok(hz_hi)) = (cols[2].parse::<f64>(), cols[3].parse::<f64>()) {
+                if hz_lo.is_finite() && hz_hi.is_finite() && hz_lo > 0.0 && hz_hi >= hz_lo {
+                    min_hz = min_hz.min(hz_lo.round() as u64);
+                    max_hz = max_hz.max(hz_hi.round() as u64);
+                    for raw_db in &cols[6..] {
+                        if let Ok(db) = raw_db.parse::<f64>() {
+                            if db.is_finite() {
+                                bins += 1;
+                                if db > peak_db {
+                                    peak_db = db;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if bins == 0 {
+        return None;
+    }
+    let plus = if truncated { "+" } else { "" };
+    if min_hz <= max_hz && peak_db.is_finite() {
+        Some(format!(
+            "{bins}{plus} sweep bins ({:.2} to {:.2} MHz, peak {peak_db:.1} dB)",
+            min_hz as f64 / 1_000_000.0,
+            max_hz as f64 / 1_000_000.0
+        ))
+    } else {
+        Some(format!("{bins}{plus} sweep bins"))
+    }
+}
+
+fn summarize_wigle_csv(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut lines = complete_lines(text, truncated);
+    let first = lines.next()?;
+    if !first.starts_with("WigleWifi-") {
+        return None;
+    }
+    let mut wifi = 0usize;
+    let mut ble = 0usize;
+    for line in lines {
+        if line.starts_with("MAC,SSID,") {
+            continue;
+        }
+        let kind = line.rsplit(',').next().unwrap_or("").trim();
+        if kind.eq_ignore_ascii_case("WIFI") {
+            wifi += 1;
+        } else if kind.eq_ignore_ascii_case("BLE") || kind.eq_ignore_ascii_case("BT") {
+            ble += 1;
+        }
+    }
+    let plus = if truncated { "+" } else { "" };
+    Some(format!("{wifi}{plus} Wi-Fi APs, {ble}{plus} BLE devices"))
+}
+
+fn count_xml_tag(haystack: &str, tag: &str) -> usize {
+    let mut count = 0usize;
+    let mut rest = haystack;
+    while let Some(pos) = rest.find(tag) {
+        let after = &rest[pos + tag.len()..];
+        if after.starts_with([' ', '>', '/', '\t', '\r', '\n']) {
+            count += 1;
+        }
+        rest = after;
+    }
+    count
+}
+
+fn summarize_gpx_xml(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    if !text.contains("<gpx") {
+        return None;
+    }
+    let wpts = count_xml_tag(text, "<wpt");
+    let trkpts = count_xml_tag(text, "<trkpt");
+    let plus = if truncated { "+" } else { "" };
+    if wpts > 0 && trkpts > 0 {
+        Some(format!("{wpts}{plus} waypoints, {trkpts}{plus} trackpoints"))
+    } else if wpts > 0 {
+        Some(format!("{wpts}{plus} waypoints"))
+    } else {
+        Some(format!("{trkpts}{plus} GPS trackpoints"))
+    }
+}
+
+fn summarize_bt_txt(prefix: &[u8], truncated: bool) -> Option<String> {
+    let text = lossy_utf8_prefix(prefix)?;
+    let mut total = 0usize;
+    let mut paired = 0usize;
+    for line in complete_lines(text, truncated) {
+        if line.starts_with("MAC\t") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() >= 5 && cols[0].contains(':') {
+            total += 1;
+            if cols[3].trim() == "true" {
+                paired += 1;
+            }
+        }
+    }
+    let plus = if truncated { "+" } else { "" };
+    Some(format!("{total}{plus} Bluetooth devices ({paired}{plus} paired)"))
 }
 
 fn longest_backtick_run(s: &str) -> usize {
@@ -1072,12 +2200,21 @@ pub fn format_report_markdown(
     if artifacts.is_empty() {
         let _ = writeln!(&mut md, "_No artifacts captured in this session._");
     } else {
-        let _ = writeln!(&mut md, "| Artifact | Size (Bytes) | SHA-256 |"); // not-a-panel-dimension
-        let _ = writeln!(&mut md, "| --- | ---: | --- |");
+        let _ = writeln!(&mut md, "| Artifact | Size (Bytes) | Summary | SHA-256 |"); // not-a-panel-dimension
+        let _ = writeln!(&mut md, "| --- | ---: | --- | --- |");
         for art in artifacts {
             let label = escape_md_link_label(&art.rel_path);
             let url = encode_md_rel_url(&art.rel_path);
-            let _ = writeln!(&mut md, "| [{label}]({url}) | {} | `{}` |", art.size, art.sha256);
+            let summary = if art.summary.trim().is_empty() {
+                "-".to_string()
+            } else {
+                escape_md_link_label(&art.summary)
+            };
+            let _ = writeln!(
+                &mut md,
+                "| [{label}]({url}) | {} | {summary} | `{}` |",
+                art.size, art.sha256
+            );
         }
     }
     md
@@ -1750,6 +2887,180 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftover.is_empty());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn report_summarizes_rf_nfc_artifacts_and_bounds_malformed_or_oversized_inputs() {
+        let dir = temp_dir("rf-summaries");
+        let caps = dir.join("captures");
+        let hub_path = dir.join("cz-targets.json");
+        start_session_in(&caps, &hub_path, Some("rf-op"), false).unwrap();
+        let art = caps.join("sessions/rf-op/artifacts");
+
+        let nfc_dir = art.join("cz-nfc");
+        fs::create_dir_all(&nfc_dir).unwrap();
+        let mut ntag = String::from(
+            "Filetype: Flipper NFC device\n\
+             Version: 4\n\
+             Device type: NTAG/Ultralight\n\
+             UID: 04 A1 B2 C3 D4 E5 F6\n\
+             NTAG/Ultralight type: NTAG213\n\
+             Pages total: 45\n\
+             Pages read: 45\n\
+             Page 0: 04 A1 B2 55\n\
+             Page 1: C3 D4 E5 F6\n\
+             Page 2: 00 00 00 00\n\
+             Page 3: E1 10 12 00\n\
+             Page 4: 03 0D D1 01\n\
+             Page 5: 09 55 04 6B\n\
+             Page 6: 61 6C 69 2E\n\
+             Page 7: 6F 72 67 FE\n",
+        );
+        for p in 8..41 {
+            ntag.push_str(&format!("Page {p}: 00 00 00 00\n"));
+        }
+        ntag.push_str("Page 41: 00 00 00 20\nPage 42: 80 00 00 00\nPage 43: 00 00 00 00\nPage 44: 00 00 00 00\n");
+        fs::write(nfc_dir.join("badge.nfc"), ntag).unwrap();
+
+        let mut mini_mfd = vec![0u8; MFD_MINI_BYTES];
+        mini_mfd[..4].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        fs::write(nfc_dir.join("mini.mfd"), &mini_mfd).unwrap();
+
+        let wsc_type = b"application/vnd.wfa.wsc";
+        let mut ndef_wsc = vec![0xD2, wsc_type.len() as u8, 4];
+        ndef_wsc.extend_from_slice(wsc_type);
+        ndef_wsc.extend_from_slice(&[0x10, 0x45, 0x00, 0x00]);
+        fs::write(nfc_dir.join("wifi.ndef"), &ndef_wsc).unwrap();
+
+        let sub_dir = art.join("cz-subghz");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let mut ook = String::from(
+            ";pulse data\n;version 1\n;ook 8 pulses\n;freq1 433920000\n;samplerate 250000\n",
+        );
+        for _ in 0..8 {
+            ook.push_str("350 1050\n");
+        }
+        fs::write(sub_dir.join("fob.ook"), ook).unwrap();
+        fs::write(
+            sub_dir.join("fob.sub"),
+            "Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 315000000\nProtocol: RAW\nRAW_Data: 400 -1200 400 -1200 1200 -400 400 -1200\n",
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join("decoded.json"),
+            r#"{"freq_hz":433920000,"profile":{"pulse_count":36,"te_us":488},"rtl433":{"model":"Nexus-TH"}}"#,
+        )
+        .unwrap();
+
+        let lora_dir = art.join("cz-loramon");
+        fs::create_dir_all(&lora_dir).unwrap();
+        let mut pcap = Vec::new();
+        pcap.extend_from_slice(&0xa1b2_c3d4u32.to_le_bytes());
+        pcap.extend_from_slice(&2u16.to_le_bytes());
+        pcap.extend_from_slice(&4u16.to_le_bytes());
+        pcap.extend_from_slice(&0i32.to_le_bytes());
+        pcap.extend_from_slice(&0u32.to_le_bytes());
+        pcap.extend_from_slice(&512u32.to_le_bytes());
+        pcap.extend_from_slice(&270u32.to_le_bytes());
+        // LoRaWAN Unconfirmed Data Up from 0x26011234
+        let phy1 = [0x40u8, 0x34, 0x12, 0x01, 0x26, 0x00, 0x01, 0x00, 0x01, 0xAA];
+        let pkt1_len = (15 + phy1.len()) as u32;
+        pcap.extend_from_slice(&1_796_311_800u32.to_le_bytes());
+        pcap.extend_from_slice(&0u32.to_le_bytes());
+        pcap.extend_from_slice(&pkt1_len.to_le_bytes());
+        pcap.extend_from_slice(&pkt1_len.to_le_bytes());
+        pcap.extend_from_slice(&[
+            0, 0, 0, 15, 0x35, 0xE0, 0xD7, 0x60, 1, 7, 80, 0xFF, 80, 24, 0x34,
+        ]);
+        pcap.extend_from_slice(&phy1);
+        // Meshtastic from 0x9a44c210
+        let phy2 = [0xFFu8, 0xFF, 0xFF, 0xFF, 0x10, 0xC2, 0x44, 0x9A, 0x01, 0x02];
+        let pkt2_len = (15 + phy2.len()) as u32;
+        pcap.extend_from_slice(&1_796_311_801u32.to_le_bytes());
+        pcap.extend_from_slice(&0u32.to_le_bytes());
+        pcap.extend_from_slice(&pkt2_len.to_le_bytes());
+        pcap.extend_from_slice(&pkt2_len.to_le_bytes());
+        pcap.extend_from_slice(&[
+            0, 0, 0, 15, 0x36, 0x0E, 0x3D, 0x58, 2, 11, 85, 0xFF, 85, 32, 0x2B,
+        ]);
+        pcap.extend_from_slice(&phy2);
+        fs::write(lora_dir.join("capture.pcap"), &pcap).unwrap();
+
+        let mesh_dir = art.join("cz-mesh");
+        fs::create_dir_all(&mesh_dir).unwrap();
+        fs::write(
+            mesh_dir.join("mesh_1.jsonl"),
+            "{\"type\":\"meta\",\"region\":\"US\",\"nodes_count\":3,\"chat_count\":2}\n\
+             {\"type\":\"node\",\"id\":\"!9a44c210\"}\n",
+        )
+        .unwrap();
+
+        let radio_dir = art.join("cz-radio");
+        fs::create_dir_all(&radio_dir).unwrap();
+        fs::write(
+            radio_dir.join("ism_433.jsonl"),
+            "{\"model\":\"Acurite-Tower\",\"id\":4021}\n{\"model\":\"Acurite-Tower\",\"id\":4021}\n",
+        )
+        .unwrap();
+        fs::write(
+            radio_dir.join("sweep_fm.csv"),
+            "2026-12-28, 14:00:00, 88000000, 108000000, 500000, 10, -62.0, -35.5\n",
+        )
+        .unwrap();
+
+        let wd_dir = art.join("cz-wardrive");
+        fs::create_dir_all(&wd_dir).unwrap();
+        fs::write(
+            wd_dir.join("wardrive_1.wiglecsv"),
+            "WigleWifi-1.4,appRelease=1.0\nMAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\nAA:BB:CC:DD:EE:01,Corp,[WPA2],2026-12-21 10:00:00,6,-55,,,,,WIFI\nAA:BB:CC:DD:EE:02,Tag,[BLE],2026-12-21 10:00:01,0,-72,,,,,BLE\n",
+        )
+        .unwrap();
+        fs::write(
+            wd_dir.join("wardrive_1.gpx"),
+            "<?xml version=\"1.0\"?><gpx version=\"1.1\"><trk><trkseg><trkpt lat=\"37.1\" lon=\"-122.1\"></trkpt><trkpt lat=\"37.2\" lon=\"-122.2\"></trkpt></trkseg></trk></gpx>",
+        )
+        .unwrap();
+
+        let bt_dir = art.join("cz-bt");
+        fs::create_dir_all(&bt_dir).unwrap();
+        fs::write(
+            bt_dir.join("bt_devices_1.txt"),
+            "MAC\tNAME\tRSSI\tPAIRED\tCONNECTED\tUUIDS\nAA:BB:CC:DD:EE:11\tKbd\t-50dBm\ttrue\tfalse\t3\nAA:BB:CC:DD:EE:22\tTag\t-78dBm\tfalse\tfalse\t1\n",
+        )
+        .unwrap();
+
+        // Damaged, and larger than the 64 KiB that are read
+        fs::write(nfc_dir.join("corrupt.nfc"), [0xFF, 0x00, 0xFE, 0x12, 0x34]).unwrap();
+        let mut huge_radio = String::new();
+        for i in 0..2_200 {
+            huge_radio.push_str(&format!(
+                "{{\"model\":\"Sensor-X\",\"id\":{},\"pad\":\"012345678901234567890123456789\"}}\n",
+                i % 5
+            ));
+        }
+        assert!(huge_radio.len() > MAX_SUMMARY_READ_BYTES * 2);
+        fs::write(radio_dir.join("ism_huge.jsonl"), &huge_radio).unwrap();
+
+        let rep = generate_report_in(&caps, "rf-op", false).unwrap();
+        let md = fs::read_to_string(&rep.report_path).unwrap();
+
+        assert!(md.contains("NTAG213 UID 04:A1:B2:C3:D4:E5:F6, 45/45p, R+W-Pwd p32, 1 NDEF (URI)"));
+        assert!(md.contains("MIFARE Classic Mini UID DE:AD:BE:EF, 5/5 sectors"));
+        assert!(md.contains("1 NDEF record (Wi-Fi WSC)"));
+        assert!(md.contains("433.92 MHz OOK, 8 pulses, Te 350 us"));
+        assert!(md.contains("315.00 MHz RAW, 4 pulses, Te 400 us"));
+        assert!(md.contains("433.92 MHz OOK, Nexus-TH"));
+        assert!(md.contains("2 frames (1 LoRaWAN, 1 Meshtastic, 2 senders)"));
+        assert!(md.contains("Region US, 3 nodes, 2 chat messages"));
+        assert!(md.contains("2 ISM events, 1 devices (Acurite-Tower)"));
+        assert!(md.contains("2 sweep bins (88.00 to 108.00 MHz, peak -35.5 dB)"));
+        assert!(md.contains("1 Wi-Fi APs, 1 BLE devices"));
+        assert!(md.contains("2 GPS trackpoints"));
+        assert!(md.contains("2 Bluetooth devices (1 paired)"));
+        assert!(md.contains("corrupt.nfc) | 5 | - |"));
+        assert!(md.contains("+ ISM events, 5+ devices (Sensor-X)"));
 
         fs::remove_dir_all(&dir).unwrap();
     }
