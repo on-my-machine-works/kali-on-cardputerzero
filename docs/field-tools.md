@@ -45,17 +45,17 @@ In each app, keys `4` to `8` press the buttons at the bottom of the screen, and 
 | `MTR` | Each hop on the path to the host, with the packet loss and the delay (`mtr`, five rounds) |
 | `TLS` | The HTTP redirects, the TLS version, and the certificate on port 443 (`curl` and `openssl`) |
 
-1. Select a recent value, or press `6` (`Type`) and enter a name or an address.
+1. Select a recent value, or press `6` (`Type`) and enter a name or an address. The list shows only the values that contain your text. `Enter` takes the selected value. If your text is a complete address or a name with a dot, it takes your text, unless you moved to a row with Up or Down.
 2. Press `8` (`Query`). The `DNS` view starts immediately. The other views start when you open them.
-3. `Enter` on a DNS record or a hop shows all of its details.
+3. `Enter` on a DNS record, a hop, or a line of the `TLS` view shows the whole value. The details of a hop change while the trace runs.
 4. `6` (`Pivot`) lists the names and addresses in the selected line. `8` (`Query`) examines the selected one, and `6` (`ToHub`) adds it to the recent values.
 5. `7` (`Export`) writes the results to `~/captures/lookglass/<target>_<time>.json`.
 
 - `4` (`Back`) goes back one page. On the first page, it is `Close`. `Esc` does the same.
 - `5` (`Rslvr`) changes the DNS server: the system setting, the server of the local network, `1.1.1.1`, or `9.9.9.9`.
-- In the results, `8` (`Query`) opens the list again, for the next host.
+- In the results, `8` (`Query`) opens the list again, for the next host. If you select the same host again, only the current view starts again.
 
-The queries go to the network and to the host. `Passive` locks `Query`.
+The queries go to the network and to the host. `Passive` locks `Query` and `Rslvr`.
 
 ## Net Map
 
@@ -72,7 +72,7 @@ The first page lists the neighbors that the device already knows. It sends nothi
 | `Fast Top-100` | Tries the 100 most common ports (`nmap -F`) |
 | `Service Version` | Also finds the version of each service (`nmap -sV`) |
 
-The results show what changed since the last scan, such as `[+PORT]`, `[-PORT]`, or `[-GONE]`. `7` (`Hist`) lists the older scans. There, `7` (`Mark`) selects one to compare with, and `8` (`Diff`) shows the difference. The history is in `~/captures/netmap/netmap.db`.
+The results show what changed since the last scan, such as `[+PORT]`, `[-PORT]`, or `[-GONE]`. `7` (`Hist`) lists the older scans. There, `Enter` opens a scan, `7` (`Mark`) selects one to compare with, and `8` (`Diff`) shows the difference. A scan that is not finished continues while you look at the older ones. The history is in `~/captures/netmap/netmap.db`.
 
 ## Jack Profiler
 
@@ -92,7 +92,8 @@ When you close the app, it restores the settings of the port.
 | `L2 Neighbors` | The devices that the app saw, with their MAC address, IP address, and VLAN |
 | `802.1X & Link` | If the port requires a login, the link speed, and the packet counters |
 
-- **`Listen`** (`8`) starts a capture. A capture stops after 30 seconds or 2,000 packets. To listen again, press `8` again.
+- **`Listen`** (`8`) starts a capture. A capture stops after 65 seconds or 4,000 packets. If you connect the cable late, it continues until the app has listened for a full minute. To listen again, press `8` or `Enter`.
+- The app says that a port does not use 802.1X only after it listened for 60 seconds on a connected cable.
 - **`Lease`** (`6`) requests an address with DHCP, to show the subnet and gateway that a normal device gets. It sends packets.
 - **`Clone`** (`8` in `L2 Neighbors`) gives the port the MAC address of the selected device, and requests an address. It sends packets. **`Restore`** puts your own MAC address back.
 - **`Save`** (`7`) writes a report (`.json`) and the packets (`.pcapng`) to `~/captures/jack`.
@@ -112,12 +113,12 @@ When you close the app, it restores the settings of the port.
 - `TLS SNI & HTTP`: the names of the websites and servers
 - `ARP & Bcast`: ARP and broadcast traffic
 
-`8` (`Run` or `Pause`) starts and stops the view. `5` (`Iface`) changes the interface, and `6` (`Filter`) limits the packets.
+`8` (`Run` or `Pause`) starts and stops the view. `5` (`Iface`) changes the interface, clears the views, and ends a recording. `6` (`Filter`) limits the packets.
 
 To save traffic:
 
-- In `Raw Packets`, `7` (`Record`) writes every packet to `~/captures/pktlens` (`.pcap`) until you press `StopRec`.
-- In the other views, `7` (`Freeze`) keeps the last packets, up to 30 MiB. The files go to `~/captures/pcap` (`.pcapng`).
+- In `Raw Packets`, `7` (`Record`) writes every packet to `~/captures/pktlens` (`.pcap`). `7` is `StopRec` in every view until the recording ends. If you close the app, the recording ends too.
+- In the other views, `7` (`Freeze`) keeps the last packets, up to 30 MiB. This includes the packets from before a `Pause`. The files go to `~/captures/pcap` (`.pcapng`).
 
 To see the traffic live in Wireshark on your computer, use the [Web KVM](web-kvm.md#capture-traffic-with-wireshark).
 
@@ -133,9 +134,12 @@ To see the traffic live in Wireshark on your computer, use the [Web KVM](web-kvm
 The app has four steps. Left and Right, or `6` (`Step`), change the step.
 
 1. **`Bus Picker`**: select how the chip is connected: `14-pin EXT SPI`, `USB-A CH341A`, or `USB Serprog` (`/dev/ttyACM0`). `Dummy Self-Test` works without a chip. `5` (`Speed`) sets the speed of `EXT SPI`, from 500 kHz to 8 MHz. For `EXT SPI`, turn off the device and remove the Cap first: the app does not read a chip while it finds a `CC1101 + NFC` or `LoRa-1262` Cap on the header.
+   If you select another connection, the app deletes the copies of the last chip.
 2. **`Probe Chip`**: `8` (`Probe`) finds the chip, and shows its name and size.
 3. **`Dual-Read`**: `8` (`Read`) reads the chip two times, and compares the SHA-256 checksums. If they are different, the app shows `MISMATCH: check clip`. Fix the connection, and read again.
 4. **`Partitions`**: opens only after the two copies match. `8` (`Scan`) finds known data in the copy with [`binwalk`](https://github.com/ReFirmLabs/binwalk).
+
+While the app works, `8` is `Stop`. It ends `flashrom` or `binwalk`, and sets the `EXT 5V Rail` back.
 
 To save the copy, press `5` (`Save`) in step 3 or 4. `7` (`Detail`) shows more about the selected line, and `4` (`Back`) goes back. In step 1, `4` is `Close`.
 
@@ -197,8 +201,12 @@ This view finds the speed of a serial port, such as the debug port of a router. 
 1. Connect the ground and the TX pin of the board. For a USB adapter, use the USB-A port. For the header or Grove UART, first set `14P Cap UART` to `ON` and reboot.
 2. Press `5` (`Port`) to select the port. The app skips ports that another program uses.
 3. Press `8` (`Scan`), and then turn on the board, so that it sends text.
-4. The app tries 115200, 57600, 38400, 19200, and 9600 baud. When the text is readable, it shows `LOCKED` and the last lines.
+4. The app tries 115200, 57600, 38400, 19200, 9600, 230400, 460800, and 921600 baud. When the text is readable, it shows `LOCKED` and the last lines. If there is too little text, it shows the `best` speed so far.
 5. To type commands, connect the RX pin of the board, and press `7` (`Open tio`). [`tio`](https://github.com/tio/tio) opens in a terminal with this port and speed. To close it, press `Ctrl + T`, and then `Q`.
+
+`Enter` shows more lines. There, `5` (`Baud`) sets the speed. `6` (`ToHub`), `7` (`Save`), and `Open tio` then use this speed. `8` stops and starts the scan. After `Stop`, the lines stay on the screen.
+
+The scan of a USB adapter continues while you use `I2C Matrix`. A scan on the header or the Grove port stops, because the I2C bus uses the same connector.
 
 If the board uses another speed, run `tio -b <speed> <port>` in a terminal, for example `tio -b 1500000 /dev/ttyUSB0`.
 

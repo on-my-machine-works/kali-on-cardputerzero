@@ -49,10 +49,10 @@ Left and Right change the photo, and the newest is first. `5` changes between th
 `Note` sets a category (`Port`, `Cred`, or `Rack`), a short name, and one of the recent targets. If you open it from the camera, all the next photos get this tag until you change it. The category and the name are also in the file name.
 
 - The name field accepts up to 16 letters, digits or hyphens. Type `4f-idf` directly. Left and Right change the category.
-- Hold **`Fn`** and press **`4`-`8`** for the actions along the bottom. On an external keyboard, use **`F4`-`F8`**.
+- Hold **`Fn`** and press **`4`-`8`** for the actions along the bottom. The `Fn` label next to them is a reminder. On an external keyboard, use **`F4`-`F8`**.
 - `Fn + 4` or `Esc` cancels, `Fn + 5` clears the tag, and `Fn + 8` or `Enter` applies it.
-- Up and Down select a target. **`Fn + 7`** links or unlinks it.
-- **`Fn + 6`** (`Mic`) opens the voice memo of the photo. If you opened `Note` from the camera, this is the last photo.
+- Up and Down select a target. **`Fn + 7`** links or unlinks it. `Enter` links the selected target and applies the tag, if you did not type a name or change the category after you selected it.
+- **`Fn + 6`** (`Mic`) opens the voice memo of the photo. For the next photos, there is no `Mic`.
 
 In the voice memo screen, use the number keys without Fn. Recording starts immediately if the photo has no memo and stops at 20 seconds. Press **`8`** to save or **`4`** to discard the take. With a saved memo, **`5`** plays or stops it, **`6`** then **`5`** deletes it, and **`8`** starts a replacement. The original stays until you save.
 
