@@ -6179,6 +6179,24 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }};
     }
 
+    // A Security change running as root: what came of it.
+    let mut harden: Option<cz::security::Job> = None;
+    // Show the dialog that $found makes, once it has: it may take seconds.
+    macro_rules! dialog_when_found {
+        ($found:expr) => {{
+            if dialog_soon.is_some() || harden.is_some() {
+                dialog = Some(busy_dialog());
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send($found);
+                });
+                dialog_soon = Some(rx);
+                dialog_soon_since = Some(Instant::now());
+            }
+        }};
+    }
+
     macro_rules! edit_time {
         () => {{
             kb = Some(flipper_ui::keyboard::TextInput::draft(
@@ -6193,8 +6211,6 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     }
     // Shared live 30 FPS IMX219 camera QR viewfinder session over menu screens.
     let mut qr_session: Option<cz::qr_scanner::QrScanSession> = None;
-    // A Security change running as root: what came of it.
-    let mut harden: Option<cz::security::Job> = None;
     // A dropdown open over a menu row, and the one last put on the screen.
     let mut dropdown: Option<cz::dropdown::Open> = None;
     let mut last_drop: Option<cz::dropdown::Open> = None;
@@ -9984,11 +10000,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                                 dropdown = None;
                                 let to = cz::dropdown::SSH_AT[at];
                                 if to == Ssh::Keys {
-                                    let (tx, rx) = std::sync::mpsc::channel();
-                                    std::thread::spawn(move || {
-                                        let _ = tx.send(ssh_keys_dialog(cz::security::ssh_keys()));
-                                    });
-                                    dialog_soon = Some(rx);
+                                    dialog_when_found!(ssh_keys_dialog(cz::security::ssh_keys()));
                                 } else if harden.is_some() {
                                     dialog = Some(busy_dialog());
                                 } else {
@@ -12574,18 +12586,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             });
                         }
                         menus::Act::Harden => {
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            std::thread::spawn(move || {
-                                let _ = tx.send(harden_dialog(&cz::security::plan()));
-                            });
-                            dialog_soon = Some(rx);
+                            dialog_when_found!(harden_dialog(&cz::security::plan()));
                         }
                         menus::Act::UndoHarden => {
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            std::thread::spawn(move || {
-                                let _ = tx.send(undo_dialog(&cz::security::undo_plan()));
-                            });
-                            dialog_soon = Some(rx);
+                            dialog_when_found!(undo_dialog(&cz::security::undo_plan()));
                         }
                         menus::Act::KvmPinNew => {
                             cz::kvm_pin::renew();
