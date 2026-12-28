@@ -1,7 +1,10 @@
 //! Files that are always whole, also after a power cut or on a full disk.
 
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{ErrorKind, Result, Write};
+use std::io::{Error, ErrorKind, Result, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -75,6 +78,37 @@ pub fn names_in(folder: &Path) -> Vec<PathBuf> {
 
 pub fn is_program(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+}
+
+pub fn program(name: &str) -> Option<PathBuf> {
+    let folders = std::env::var_os("PATH")?;
+    let mut paths = std::env::split_paths(&folders).map(|folder| folder.join(name));
+    paths.find(|path| is_program(path))
+}
+
+/// Opens a file below `folder` for reading. No part of the way may be a link, and a FIFO does not
+/// block, so what a user puts there cannot make root open something else.
+pub fn open_below(folder: &Path, way: &Path) -> Result<File> {
+    let mut at = File::open(folder)?;
+    let mut parts = way.iter().filter(|part| *part != "/").peekable();
+    while let Some(part) = parts.next() {
+        let name = CString::new(part.as_bytes())?;
+        let kind = if parts.peek().is_some() {
+            libc::O_DIRECTORY
+        } else {
+            libc::O_NOCTTY
+        };
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | kind;
+        // SAFETY: `name` ends with NUL, and the new descriptor has no other owner.
+        at = unsafe {
+            let fd = libc::openat(at.as_raw_fd(), name.as_ptr(), flags);
+            if fd < 0 {
+                return Err(Error::last_os_error());
+            }
+            File::from_raw_fd(fd)
+        };
+    }
+    Ok(at)
 }
 
 /// All of a file as text, or nothing when it cannot be read.

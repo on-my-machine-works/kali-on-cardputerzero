@@ -10,10 +10,10 @@ use cz_os::signals;
 
 use super::config::{owner, Env};
 use super::error::{refused, Error, Result};
-use super::kdf::Sha256;
 use super::mounts;
 use super::sys::{self, Signature, Stat};
 use super::MIB;
+use cz_os::sha256::Sha256;
 
 /// What was copied, by its folder and name, and how it looked then.
 pub type Copied = HashMap<(u64, CString), Signature>;

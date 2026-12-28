@@ -1,8 +1,8 @@
 //! Passphrases and PINs: they come from a pipe or the terminal, and leave no copy behind.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{compiler_fence, Ordering};
 
+pub use cz_os::sha256::scrub;
 use cz_os::signals;
 
 use super::error::{refused, Error, Result};
@@ -11,15 +11,6 @@ pub const MIN_PASSPHRASE: usize = 8;
 pub const MAX_PASSPHRASE: usize = 255;
 /// The longest line that a terminal gives.
 const MAX_LINE: usize = 4096;
-
-/// Overwrites `buf` in a way that the compiler cannot leave out.
-pub fn scrub<T: Copy + Default>(buf: &mut [T]) {
-    for x in buf {
-        // SAFETY: `x` is a valid, aligned and exclusive reference.
-        unsafe { std::ptr::write_volatile(x, T::default()) };
-    }
-    compiler_fence(Ordering::SeqCst);
-}
 
 /// Bytes that are zeroed when they go. The buffer never grows, because a `Vec` that
 /// moves leaves its old bytes in the heap.

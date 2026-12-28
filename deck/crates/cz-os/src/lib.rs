@@ -7,6 +7,7 @@ pub mod firewall;
 pub mod out;
 pub mod panel;
 pub mod run;
+pub mod sha256;
 pub mod signals;
 pub mod users;
 

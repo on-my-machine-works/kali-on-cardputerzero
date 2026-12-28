@@ -1,7 +1,7 @@
 //! Users and groups of this device.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct User {
     pub uid: u32,
@@ -20,7 +20,11 @@ fn entry(text: &str, name: &str) -> Option<Vec<String>> {
 }
 
 pub fn user(name: &str) -> Option<User> {
-    let fields = entry(&fs::read_to_string("/etc/passwd").ok()?, name)?;
+    user_in(Path::new("/etc/passwd"), name)
+}
+
+pub fn user_in(passwd: &Path, name: &str) -> Option<User> {
+    let fields = entry(&fs::read_to_string(passwd).ok()?, name)?;
     Some(User {
         uid: fields.get(2)?.parse().ok()?,
         gid: fields.get(3)?.parse().ok()?,
