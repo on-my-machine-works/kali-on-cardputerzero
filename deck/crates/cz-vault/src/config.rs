@@ -142,6 +142,15 @@ impl Env {
         }
     }
 
+    /// Where `cz-boot-status` has its folder.
+    pub fn var_lib(&self) -> PathBuf {
+        if self.harness() {
+            self.state_dir()
+        } else {
+            "/var/lib".into()
+        }
+    }
+
     pub fn lock_file(&self) -> Result<PathBuf> {
         if !self.userland() {
             return Ok(LOCK.into());

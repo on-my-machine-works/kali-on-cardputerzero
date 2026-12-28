@@ -298,6 +298,13 @@ fn clear_histories(home: &Path) -> Result<()> {
     sys::fsync(dir.as_raw_fd())
 }
 
+/// The records that `cz-boot-status persist on` saves.
+fn clear_boots(var_lib: &Path) -> Result<()> {
+    let dir = sys::folder(var_lib)?;
+    remove_tree(dir.as_raw_fd(), c"cz-boot")?;
+    sys::fsync(dir.as_raw_fd())
+}
+
 /// Stealth for the wipe, or Passive if it is already on.
 fn posture(saved: &str) -> &'static str {
     let get = |key| conf::get(saved, key).unwrap_or_default();
@@ -411,6 +418,7 @@ fn wipe_with(env: &Env, container: &Container, erase: impl FnOnce() -> bool) -> 
         let _ = clear_tmp(&env.tmp(), uid, env.own_tmp().is_some());
         clear_runtimes(env, uid);
         let _ = clear_histories(&env.home());
+        let _ = clear_boots(&env.var_lib());
         let usual = ["/usr/bin/cz-stealth", wipe_posture(env)];
         if let Some(argv) = hook(env, env.raw(STEALTH_CMD), &usual, Some("on"), &executable) {
             let _ = process::quiet(env, &argv, Duration::from_secs(5));
@@ -434,6 +442,7 @@ fn guard_captures(env: &Env) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use std::path::PathBuf;
@@ -611,7 +620,16 @@ mod tests {
         store_pin(&rig.env, &rig.container, &pin(b"9911")).unwrap();
         fs::write(&rig.container.path, vec![0xA5; 17 * MIB as usize]).unwrap();
         fs::write(rig.temp.path("home/.bash_history"), "secret\n").unwrap();
+        let boots = rig.env.state_dir().join("cz-boot");
+        fs::create_dir(&boots).unwrap();
+        fs::write(boots.join("persist"), "").unwrap();
+        fs::write(boots.join("boots.log"), "prev_stop=first\n").unwrap();
+        let mut log = fs::File::open(boots.join("boots.log")).unwrap();
         wipe_with(&rig.env, &rig.container, || false).unwrap();
+        let mut left = String::new();
+        log.read_to_string(&mut left).unwrap();
+        assert_eq!(left, "\0".repeat(16));
+        assert!(!boots.exists());
         let image = fs::read(&rig.container.path).unwrap();
         let (header, data) = image.split_at(LUKS_HEADER as usize);
         assert!(header.iter().all(|b| *b == 0) && data.iter().all(|b| *b == 0xA5));

@@ -155,7 +155,7 @@ By default, nothing is written to the card. To find a problem that comes back af
    - `first`: there is no record of an earlier boot.
 3. When you are done, run `sudo cz-boot-status persist off`. It overwrites the saved records with zeros and deletes them.
 
-A microSD card can keep old copies of overwritten data in places that software cannot reach.
+A microSD card can keep old copies of overwritten data in places that software cannot reach. The [emergency wipe PIN](vault.md#emergency-wipe-pin) also deletes the saved records.
 
 ## Battery Life
 

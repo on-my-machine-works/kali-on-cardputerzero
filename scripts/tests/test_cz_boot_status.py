@@ -287,6 +287,9 @@ class Integration(unittest.TestCase):
         self.assertLess(driver.index("note_powerfail(data->dev"), driver.index("boot_sb = sync_and_pin_mount"))
         self.assertIn('DIR="$ROOT/var/lib/cz-boot"', TOOL.read_text())
 
+    def test_the_wipe_deletes_the_same_folder(self):
+        self.assertIn('c"cz-boot"', (ROOT / "deck/crates/cz-vault/src/wipe.rs").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
