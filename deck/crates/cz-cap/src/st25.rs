@@ -161,6 +161,8 @@ impl NfcProtocol {
 pub struct NdefRecord {
     pub kind: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr_payload: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,6 +415,7 @@ fn parse_ndef_message(msg: &[u8], out: &mut Vec<NdefRecord>) {
                 out.push(NdefRecord {
                     kind: "URI".into(),
                     summary: format!("{prefix}{rest}"),
+                    qr_payload: None,
                 });
             }
             0x01 if rec_type == b"T" && !payload.is_empty() => {
@@ -422,18 +425,21 @@ fn parse_ndef_message(msg: &[u8], out: &mut Vec<NdefRecord>) {
                 out.push(NdefRecord {
                     kind: "Text".into(),
                     summary: text,
+                    qr_payload: None,
                 });
             }
             0x02 => {
                 out.push(NdefRecord {
                     kind: "MIME".into(),
                     summary: format!("{} ({}B)", String::from_utf8_lossy(rec_type), payload.len()),
+                    qr_payload: None,
                 });
             }
             0x04 => {
                 out.push(NdefRecord {
                     kind: "Ext".into(),
                     summary: format!("{} ({}B)", String::from_utf8_lossy(rec_type), payload.len()),
+                    qr_payload: None,
                 });
             }
             _ => {}
@@ -2365,7 +2371,8 @@ mod tests {
             recs,
             vec![NdefRecord {
                 kind: "URI".into(),
-                summary: "https://kali.org".into()
+                summary: "https://kali.org".into(),
+                qr_payload: None,
             }]
         );
     }

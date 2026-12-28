@@ -19,7 +19,7 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
         View::Preflight => "Retry",
         View::Home => "Read",
         View::ReadWait => "Pause",
-        View::TagSummary | View::Raw => "Save",
+        View::TagSummary | View::Raw | View::Qr => "Save",
         View::Saved => "Open",
         View::Emulate | View::Bridge => "Stop",
         View::Help => "",
@@ -76,6 +76,13 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     let sum = app.inspect(|m| m.render().text()).unwrap();
     assert!(sum.contains("URL: kali.org"), "{sum}");
     save("2_active_or_detail");
+
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Qr);
+    assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+    save("2a_qr");
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TagSummary);
 
     // Save while locked -> writes to temp RAM with calm toast.
     shot::press(w, DeckKey::Soft(4));

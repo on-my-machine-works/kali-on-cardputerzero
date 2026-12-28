@@ -28,6 +28,7 @@ pub enum View {
     Emulate,
     Bridge,
     Raw,
+    Qr,
     Help,
 }
 
@@ -55,8 +56,9 @@ pub fn plain_uid(tag: &NfcTag) -> String {
         .join(":")
 }
 
-pub fn plain_content_summary(tag: &NfcTag) -> String {
-    if let Some(rec) = tag.ndef.first() {
+pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
+    if !tag.ndef.is_empty() {
+        let rec = &tag.ndef[record_idx % tag.ndef.len()];
         if rec.kind == "URI" {
             let short = rec
                 .summary
@@ -75,6 +77,36 @@ pub fn plain_content_summary(tag: &NfcTag) -> String {
         NfcProtocol::NfcB => "ISO-B smart card ID".into(),
         NfcProtocol::NfcV => "ISO-15693 inventory tag".into(),
     }
+}
+
+pub fn plain_content_summary(tag: &NfcTag) -> String {
+    plain_record_summary(tag, 0)
+}
+
+pub fn tag_qr_payload(tag: &NfcTag, record_idx: usize) -> (String, String, Vec<u8>, String) {
+    if !tag.ndef.is_empty() {
+        let idx = record_idx % tag.ndef.len();
+        let rec = &tag.ndef[idx];
+        let payload = rec.qr_payload.as_deref().unwrap_or(&rec.summary);
+        let heading = if tag.ndef.len() > 1 {
+            format!("NDEF {} ({}/{})", rec.kind, idx + 1, tag.ndef.len())
+        } else {
+            format!("NDEF {} QR", rec.kind)
+        };
+        return (
+            heading,
+            rec.kind.clone(),
+            payload.as_bytes().to_vec(),
+            rec.summary.clone(),
+        );
+    }
+    let compact = format!("NFC {} UID:{}", tag.card_type, plain_uid(tag));
+    (
+        "Tag UID QR".into(),
+        tag.protocol.label().into(),
+        compact.clone().into_bytes(),
+        compact,
+    )
 }
 
 pub fn plain_card_title(tag: &NfcTag) -> String {
@@ -102,6 +134,8 @@ pub struct Model {
     pub read_tags: Vec<NfcTag>,
     pub vault_tags: Vec<NfcTag>,
     pub selected_tag: Option<NfcTag>,
+    pub record_idx: usize,
+    pub qr_frame_idx: usize,
     pub emul_target: Option<NfcTag>,
     pub loot: Option<LootDir>,
     pub toast: String,
@@ -150,6 +184,8 @@ impl Model {
             read_tags: Vec::new(),
             vault_tags: Vec::new(),
             selected_tag: None,
+            record_idx: 0,
+            qr_frame_idx: 0,
             emul_target: None,
             loot,
             toast: String::new(),
@@ -271,6 +307,7 @@ impl Model {
         if self.stack.contains(View::ReadWait) {
             self.polling = false;
             self.selected_tag = Some(tag);
+            self.record_idx = 0;
             self.summary_nav.set_len(5);
             self.summary_nav.select(0);
             self.stack
@@ -435,7 +472,30 @@ impl Model {
             },
             View::TagSummary => match key {
                 DeckKey::Soft(1) => self.start_read(),
-                DeckKey::Enter | DeckKey::Soft(4) => {
+                DeckKey::Enter => {
+                    if self.selected_tag.is_some() {
+                        self.qr_frame_idx = 0;
+                        self.stack.push(View::Qr);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Left => {
+                    if let Some(t) = &self.selected_tag {
+                        if t.ndef.len() > 1 {
+                            self.record_idx = (self.record_idx + t.ndef.len() - 1) % t.ndef.len();
+                        }
+                    }
+                    Vec::new()
+                }
+                DeckKey::Right => {
+                    if let Some(t) = &self.selected_tag {
+                        if t.ndef.len() > 1 {
+                            self.record_idx = (self.record_idx + 1) % t.ndef.len();
+                        }
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
                     } else {
@@ -463,9 +523,19 @@ impl Model {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
                         self.selected_tag = Some(tag);
+                        self.record_idx = 0;
                         self.summary_nav.set_len(5);
                         self.summary_nav.select(0);
                         self.stack.push(View::TagSummary);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(1) => {
+                    if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
+                        self.selected_tag = Some(tag);
+                        self.record_idx = 0;
+                        self.qr_frame_idx = 0;
+                        self.stack.push(View::Qr);
                     }
                     Vec::new()
                 }
@@ -523,6 +593,13 @@ impl Model {
                         Vec::new()
                     }
                 }
+                DeckKey::Soft(1) => {
+                    if self.selected_tag.is_some() {
+                        self.qr_frame_idx = 0;
+                        self.stack.push(View::Qr);
+                    }
+                    Vec::new()
+                }
                 DeckKey::Soft(2) => {
                     if let Some(tag) = &self.selected_tag {
                         let tgt = Target::new(Kind::Serial, tag.uid_compact(), APP, &tag.card_type);
@@ -533,6 +610,47 @@ impl Model {
                     }
                 }
                 k if self.raw_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::Qr => match key {
+                DeckKey::Left => {
+                    if let Some(t) = &self.selected_tag {
+                        if t.ndef.len() > 1 {
+                            self.record_idx = (self.record_idx + t.ndef.len() - 1) % t.ndef.len();
+                            self.qr_frame_idx = 0;
+                        } else {
+                            self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
+                        }
+                    }
+                    Vec::new()
+                }
+                DeckKey::Right => {
+                    if let Some(t) = &self.selected_tag {
+                        if t.ndef.len() > 1 {
+                            self.record_idx = (self.record_idx + 1) % t.ndef.len();
+                            self.qr_frame_idx = 0;
+                        } else {
+                            self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
+                        }
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(2) => {
+                    if let Some(tag) = &self.selected_tag {
+                        let tgt = Target::new(Kind::Serial, tag.uid_compact(), APP, &tag.card_type);
+                        self.toast = "Sent to Hub".into();
+                        vec![Effect::PushHub(tgt)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if let Some(tag) = self.selected_tag.clone() {
+                        vec![Effect::SaveTag(tag)]
+                    } else {
+                        Vec::new()
+                    }
+                }
                 _ => Vec::new(),
             },
             View::Help => match key {
@@ -681,17 +799,25 @@ impl Model {
                     .selected_tag
                     .as_ref()
                     .map(|t| {
+                        let content_key = if t.ndef.len() > 1 {
+                            format!("Rec {}/{}", (self.record_idx % t.ndef.len()) + 1, t.ndef.len())
+                        } else {
+                            "Content".into()
+                        };
                         vec![
                             Kv::new("Card", plain_card_title(t)).tone(Tone::Accent),
                             Kv::new("UID", plain_uid(t)),
-                            Kv::new("Content", fit_px(&plain_content_summary(t), 232))
-                                .tone(Tone::Ok),
                             Kv::new(
-                                "Emulate",
-                                if t.emulatable() {
-                                    "Supported"
+                                content_key,
+                                fit_px(&plain_record_summary(t, self.record_idx), 232),
+                            )
+                            .tone(Tone::Ok),
+                            Kv::new(
+                                "Share",
+                                if t.ndef.len() > 1 {
+                                    "Enter: QR | L/R: next record"
                                 } else {
-                                    "Read-only format"
+                                    "Enter: QR popup"
                                 },
                             ),
                             self.storage_row(),
@@ -731,7 +857,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("QR").enabled(!self.vault_tags.is_empty()),
                         Softkey::probe("Emulate", self.passive),
                         Softkey::none(),
                         Softkey::new("Open"),
@@ -876,7 +1002,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("QR").enabled(self.selected_tag.is_some()),
                         Softkey::new("ToHub"),
                         Softkey::none(),
                         Softkey::new("Save"),
@@ -885,6 +1011,40 @@ impl Model {
                     body: Body::Detail(
                         Detail::windowed("Advanced Tag Details", &self.raw_nav, &items).key_w(60),
                     ),
+                    ..Default::default()
+                }
+            }
+            View::Qr => {
+                let body = self
+                    .selected_tag
+                    .as_ref()
+                    .and_then(|t| {
+                        let (heading, kind, payload, preview) =
+                            tag_qr_payload(t, self.record_idx);
+                        cz_kit::qr::build_qr_view(
+                            heading,
+                            &kind,
+                            "nfc_payload.txt",
+                            &payload,
+                            self.qr_frame_idx,
+                            &preview,
+                        )
+                        .ok()
+                        .map(|(qv, _)| Body::Qr(qv))
+                    })
+                    .unwrap_or_else(|| Body::Detail(Detail::windowed("No Tag", &self.summary_nav, &[])));
+                Screen {
+                    title: "QR Share".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::new("ToHub"),
+                        Softkey::none(),
+                        Softkey::new("Save"),
+                    ],
+                    toast: self.toast.clone(),
+                    body,
                     ..Default::default()
                 }
             }
