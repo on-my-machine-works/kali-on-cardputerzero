@@ -418,7 +418,7 @@ def stage_binaries() -> None:
         f"rpicam CLI check failed:\n{rpicam_ldd}",
     )
 
-    fhs_bins = ("cz-ota", "cz-stealth", "cz-share", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
+    fhs_bins = ("cz-ota", "cz-board", "cz-hdmi-hotplug", "cz-ov", "cz-term80")
     kali_boot = "/boot/firmware"
     for cfg_p in ("/boot/firmware/config.txt", "/boot/firmware/config.kali.txt"):
         if os.path.isdir("/boot/firmware/kali") and os.path.isfile(cfg_p):
@@ -504,14 +504,20 @@ def stage_binaries() -> None:
           f"cz-tunnel check failed: {tunnel=}, {profiles=}")
     tools = ("cz-boot-config", "cz-flipper-gadget", "cz-share", "cz-stealth", "cz-tunnel", "cz-usb-gadget",
              "cz-vault")
-    links = {path: os.path.islink(path) and os.readlink(path) for path in (f"/usr/bin/{name}" for name in tools)}
+    links = {name: [os.path.islink(path) and os.readlink(path) for path in (f"/usr/bin/{name}", f"/usr/local/bin/{name}")]
+             for name in tools}
     answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}")
                for name in ("cz-tunnel", "cz-vault")}
-    uart = sh("cz-boot-config /boot/firmware/config.txt uart-get").stdout.strip()
-    check(st, is_arm64("/usr/bin/cz-sys") and set(links.values()) == {"cz-sys"}
-          and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"] and uart in ("on", "off"),
+    says = {name: sh(f"{name} {args}").stdout for name, args in {
+        "cz-boot-config": "/boot/firmware/config.txt uart-get", "cz-share": "status", "cz-stealth": "status",
+        "cz-usb-gadget": "status", "cz-flipper-gadget": "status"}.items()}
+    check(st, is_arm64("/usr/bin/cz-sys") and all(links[name] == ["cz-sys", f"../../bin/{name}"] for name in tools)
+          and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"]
+          and says["cz-boot-config"].strip() in ("on", "off") and says["cz-share"].startswith("Sharing   : ")
+          and says["cz-stealth"].startswith("Mode              : ") and "\nUSB gadget     : " in says["cz-usb-gadget"]
+          and says["cz-flipper-gadget"] == says["cz-usb-gadget"],
           f"{', '.join(tools)} are links to cz-sys, an ARM64 program, and they work",
-          f"cz-sys check failed: {links=}, {answers=}, {uart=}")
+          f"cz-sys check failed: {links=}, {answers=}, {says=}")
     if sudo_sh("command -v ssh").returncode == 0:
         check(st, True, "An SSH client is there for the ssh tunnel engine")
     else:  # An older image: an OTA update does not add openssh-client.
@@ -1117,7 +1123,7 @@ cz-harden harden
 sshd -t
 test -f /etc/ssh/sshd_config.d/10-cz-harden.conf
 if runuser -u kali -- sudo -kn /usr/bin/true; then exit 1; fi
-# Two names start one file, and each name keeps its own rules.
+# These names start one file, and each name keeps its own rules.
 needs_password() {
     said="$(runuser -u kali -- sudo -kn "$@" 2>&1 < /dev/null || true)"
     case "$said" in *'password is required'*) return 0;; *) return 1;; esac
@@ -1129,6 +1135,15 @@ needs_password /usr/bin/cz-vault tunnel list-profiles --json
 needs_password /usr/bin/cz-tunnel open
 needs_password /usr/bin/cz-sys tunnel list-profiles --json
 needs_password /usr/bin/cz-sys vault open
+for command in 'cz-stealth off' 'cz-share off' 'cz-usb-gadget create-loot 64'; do
+    runuser -u kali -- sudo -kn /usr/bin/$command < /dev/null
+done
+test "$(stat -c '%U %s' isos/kali-loot-64m.img)" = "kali $((64 << 20))"
+rm isos/kali-loot-64m.img
+for command in 'cz-stealth hotspot' 'cz-stealth apply' 'cz-share on' 'cz-share _refresh' 'cz-usb-gadget psk' \
+        'cz-flipper-gadget create-loot 32' 'cz-boot-config /boot/firmware/config.txt uart on' 'cz-sys share off'; do
+    needs_password /usr/bin/$command
+done
 runuser -u kali -- sh -ec '
     cd .config/czctl
     echo password > lock_unlock
@@ -1215,6 +1230,34 @@ nsenter -t $peer -n ip link set czqa1 up
 nsenter -t $peer -n dnsmasq -k -C /dev/null --port=0 -i czqa1 --dhcp-range=192.0.2.50,192.0.2.60,2m \
     --dhcp-leasefile=/run/served --pid-file= -u root & server=$!
 sleep 0.5
+# Sharing on a network that has a DHCP server, and on a cable to one computer. This NetworkManager
+# says yes to everything.
+printf '%s\n' '#!/bin/sh' 'case "$*" in "radio wifi") echo enabled;; *"connection show"*) echo activated;; esac' > /run/nmcli
+chmod 755 /run/nmcli
+mount --bind /run/nmcli /usr/bin/nmcli
+mount --bind /usr/bin/true /usr/bin/systemd-run
+printf 'SHARE_SSID="qa"\nSHARE_PSK="qa-password"\nSHARE_LAN_IFACE=%s\n' czqa0 > /etc/default/cz-share
+ip link set czqa0 up
+if cz-share lan 2> /run/why; then exit 1; fi
+grep -q 'a DHCP server (192.0.2.1)' /run/why
+grep -qx 'REASON=dhcp-found' /run/cz-share/state
+sed -i s/czqa0/czqa2/ /etc/default/cz-share
+ip link add czqa2 type veth peer name czqa3
+ip link set czqa2 up
+ip link set czqa3 up
+iptables -N CZ_SHARE; iptables -A CZ_SHARE -j DROP; iptables -I INPUT -i czqa2 -j CZ_SHARE
+cz-share lan
+grep -qx 'MODE=lan' /run/cz-share/state
+nft list ruleset > /run/rules
+grep -q 'iifname != "czqa2" accept' /run/rules
+grep -q 'elements = { "czqa2" }' /run/rules
+if grep -q 'CZ_SHARE' /run/rules; then exit 1; fi
+cz-share off
+nft list ruleset > /run/rules
+if grep -q 'cz_share\|czqa2' /run/rules; then exit 1; fi
+ip link del czqa2
+echo 'Sharing finds another DHCP server, and guards its port'
+
 cz-jack-guard on czqa0
 cz-jack-guard lease czqa0 | grep -q '^192[.]0[.]2[.]'
 test -s /run/dhclient-cz-jack-czqa0.lease
@@ -1271,8 +1314,55 @@ def stage_isolated():
     result = subprocess.run(
         ["sudo", "-n", "unshare", "--net", "--mount", "--propagation", "private", "--",
          "bash", "-es"], input=ISOLATED_CHECKS, timeout=90, capture_output=True, text=True)
-    check(st, result.returncode == 0, "Harden, lock, Stealth, px, nftables, Jack Profiler lease and cz-ui-mode ensure passed in isolation",
+    check(st, result.returncode == 0, "Harden, lock, Stealth, sharing, px, nftables, Jack Profiler lease and cz-ui-mode ensure passed in isolation",
           f"Isolated check failed: {result.stdout[-500:]} {result.stderr[-500:]}")
+
+
+def stage_usb_gadget():
+    """Each USB mode as the user gets it, through sudo. The USB-C port is off before and after."""
+    st = "USB gadget"
+    tool = "sudo -n /usr/bin/cz-usb-gadget"
+    if "INACTIVE" not in sh(f"{tool} status").stdout or not os.listdir("/sys/class/udc"):
+        ok(st, "Skipped: the USB-C port is in use, or it is a host")
+        return
+    isos = Path.home() / "isos"
+    had_isos = isos.is_dir()
+    image, link = isos / "kali-loot-64m.img", isos / "qa-link.img"
+    made_image = not image.exists()
+    config = Path("/sys/kernel/config/usb_gadget/kali_cz/configs/c.1")
+    try:
+        got = {}
+        for mode in ("net", "hid", "combo"):
+            r = sh(f"{tool} {mode}")
+            keyboard = Path("/dev/hidg0")
+            got[mode] = (r.returncode, sorted(p.name for p in config.iterdir() if p.is_symlink()),
+                         "10.55.0.1/24" in sh("ip -4 addr show usb0").stdout, os.access(keyboard, os.W_OK),
+                         keyboard.exists() and oct(keyboard.stat().st_mode & 0o7777))
+        check(st, got == {"net": (0, ["ncm.usb0"], True, False, False), "hid": (0, ["hid.usb0"], False, True, "0o660"),
+                          "combo": (0, ["hid.usb0", "ncm.usb0"], True, True, "0o660")},
+              "Network, keyboard and both together, and only the user's group types on the keyboard", f"USB modes: {got}")
+        if made_image:
+            sh(f"{tool} create-loot 64")
+        lun = Path("/sys/kernel/config/usb_gadget/kali_cz/functions/mass_storage.0/lun.0")
+        r = sh(f"{tool} loot {image}")
+        used = (lun / "file").read_text().strip() if lun.is_dir() else ""
+        link.symlink_to("/etc/passwd")
+        refused = sh(f"{tool} loot {link}")
+        still = (lun / "file").read_text().strip() if lun.is_dir() else ""
+        check(st, r.returncode == 0 and image.owner() == "kali" and used == still == str(image)
+              and refused.returncode == 1 and "cannot open" in refused.stderr,
+              "The user's own disk image is a USB drive, and a link to another file is refused",
+              f"USB drive: {r}, {refused}, {used=}, {still=}")
+    finally:
+        off = sh(f"{tool} off")
+        link.unlink(missing_ok=True)
+        if made_image:
+            image.unlink(missing_ok=True)
+        if not had_isos and isos.is_dir():
+            isos.rmdir()
+    left = [args for args in commands().values() if args[0].endswith("dnsmasq") and "--interface=usb0" in args]
+    check(st, off.returncode == 0 and not config.exists() and not left, "OFF leaves nothing behind",
+          f"After off: {off}, {config.exists()=}, {left=}")
 
 
 def stage_sessions():
@@ -1950,6 +2040,8 @@ def main() -> int:
     stage_native_helpers()
     if DESTRUCTIVE and not FAILURES:
         stage_isolated()
+        if not FAILURES:
+            stage_usb_gadget()
         if not FAILURES:
             stage_sessions()
         if not FAILURES:
