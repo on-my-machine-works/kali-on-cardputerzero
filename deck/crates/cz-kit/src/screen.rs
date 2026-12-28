@@ -115,6 +115,15 @@ impl Detail {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct QrView {
+    pub heading: String,
+    pub items: Vec<Kv>,
+    pub payload: Vec<u8>,
+    pub file_name: String,
+    pub frame_idx: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Body {
     Table(Table),
     Detail(Detail),

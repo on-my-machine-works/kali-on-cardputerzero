@@ -26,6 +26,7 @@ pub mod geometry;
 pub mod keys;
 pub mod model;
 pub mod nav;
+pub mod qr;
 pub mod screen;
 pub mod shutdown;
 pub mod system;
