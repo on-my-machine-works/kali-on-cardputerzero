@@ -735,6 +735,7 @@ impl Model {
                         self.toast = format!("Hub: {}", t.value);
                         out.push(Effect::Publish(vec![t]));
                     }
+                    None if self.stopped() => self.listen(out),
                     None => self.toast = "Nothing to share".into(),
                 }
             }
@@ -753,12 +754,14 @@ impl Model {
                     ts.push(Target::new(Kind::Mac, &ep.mac, APP, label));
                     self.toast = format!("Hub: {}", ts[0].value);
                     out.push(Effect::Publish(ts));
+                } else if self.stopped() {
+                    self.listen(out);
                 } else {
                     self.toast = "Nothing to share".into();
                 }
             }
             DeckKey::Esc => self.close(out),
-            DeckKey::Enter if !self.capturing && self.gen > 0 => self.listen(out),
+            DeckKey::Enter if self.stopped() => self.listen(out),
             DeckKey::Soft(n) => return self.soft(n, out),
             _ => return false,
         }
@@ -1064,7 +1067,8 @@ impl Model {
     pub fn softkeys(&self) -> Vec<Softkey> {
         let primary = match self.mode {
             Mode::Clone => Softkey::new("Restore").active(true),
-            _ if self.view == View::Neighbors => Softkey::probe("Clone", self.passive).enabled(!self.endpoints.is_empty()),
+            _ if self.view == View::Neighbors && self.stopped() && (self.passive || self.endpoints.is_empty()) => Softkey::new("Listen"),
+            _ if self.view == View::Neighbors && !self.endpoints.is_empty() => Softkey::probe("Clone", self.passive),
             Mode::Observe | Mode::Lease => Softkey::new("Isolate"),
             Mode::Passive if self.guard == Some(false) && !self.iface.starts_with("wl") => Softkey::new("Isolate"),
             Mode::Passive => Softkey::new("Listen").enabled(!self.capturing),
@@ -1390,6 +1394,29 @@ mod tests {
         m.apply(Msg::CaptureExited { gen: 1, error: None });
         seconds(&mut m, 36, true);
         assert_eq!(m.dot1x().1, Tone::Ok);
+    }
+
+    #[test]
+    fn a_stopped_capture_can_be_started_again_from_every_view() {
+        for view in View::ALL {
+            for k in [DeckKey::Enter, DeckKey::Soft(4)] {
+                let mut m = silent();
+                m.view = view;
+                let busy = press(&mut m, k);
+                assert!(busy.is_empty(), "{view:?} {k:?}: {busy:?}");
+                m.apply(Msg::CaptureExited { gen: 1, error: None });
+                let sk = &m.softkeys()[4];
+                assert!(sk.label == "Listen" && sk.usable(), "{view:?}: {}", sk.label);
+                assert_eq!(press(&mut m, k), [Effect::Capture { gen: 2, iface: "eth0".into() }], "{view:?} {k:?}");
+                assert!(m.toast.is_empty(), "{}", m.toast);
+            }
+        }
+        let mut m = model();
+        m.view = View::Neighbors;
+        m.apply(Msg::CaptureExited { gen: 1, error: None });
+        assert_eq!(m.softkeys()[4].label, "Clone");
+        m.passive = true;
+        assert!(m.softkeys()[4].label == "Listen" && m.softkeys()[4].usable());
     }
 
     #[test]
