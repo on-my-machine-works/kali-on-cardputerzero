@@ -338,12 +338,7 @@ impl Model {
         match self.view.preset() {
             Preset::Ism => format!("[{}]", self.ism_freq_short()),
             Preset::Sweep => format!("[{}]", self.current_band().range),
-            Preset::Audio => format!(
-                "[{} {} {}]",
-                self.audio_cfg.output.short_tag(),
-                self.audio_cfg.demod.short_tag(),
-                format_freq_mhz(self.audio_cfg.freq_hz as f64)
-            ),
+            Preset::Audio => format!("[{}]", format_freq_mhz(self.audio_cfg.freq_hz as f64)),
             Preset::Tcp => format!("[{}]", self.tcp_bind.iface_label(&self.endpoints)),
         }
     }
@@ -567,6 +562,10 @@ impl Model {
                 let sk = stream_softkey(self.tcp_bind, false, true, self.passive);
                 if !sk.usable() {
                     self.toast = "Passive locks LAN IQ".into();
+                    return;
+                }
+                if !self.tcp_has_active_ip() {
+                    self.toast = "Bind IP inactive".into();
                     return;
                 }
                 self.running = Some(Preset::Tcp);
@@ -1279,7 +1278,7 @@ impl Model {
                 if qr.save_stem.is_some() {
                     Softkey::new("Save")
                 } else {
-                    Softkey::new("ToHub")
+                    Softkey::none()
                 },
             ];
         }
@@ -1388,7 +1387,9 @@ impl Model {
                         stream_softkey(
                             self.tcp_bind,
                             running,
-                            sdr_ok && self.hw.tools.rtl_tcp,
+                            sdr_ok
+                                && self.hw.tools.rtl_tcp
+                                && (self.tcp_has_active_ip() || self.passive),
                             self.passive,
                         )
                     },
@@ -2209,4 +2210,21 @@ mod tests {
         assert!(m.ism.raw_lines.is_empty() && !m.render().softkeys[3].usable());
     }
 
+    #[test]
+    fn a_stream_needs_an_address() {
+        let mut m = ready_model();
+        m.view = View::Tcp;
+        assert!(m.render().softkeys[4].usable());
+        m.endpoints.usb_gadget_up = false;
+        assert!(!m.render().softkeys[4].usable());
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(4), &mut out);
+        assert!(out.is_empty() && m.running.is_none());
+        assert_eq!(m.toast, "Bind IP inactive");
+
+        m.endpoints.usb_gadget_up = true;
+        m.key(DeckKey::Soft(3), &mut out);
+        let labels: Vec<_> = m.softkeys().into_iter().map(|k| k.label).collect();
+        assert_eq!(labels.iter().filter(|l| *l == "ToHub").count(), 1, "{labels:?}");
+    }
 }

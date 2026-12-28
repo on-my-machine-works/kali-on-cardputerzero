@@ -106,7 +106,7 @@ impl HardwareStatus {
             Some(d) if d.dvb_claimed => {
                 (fit_px(&format!("{} DVB busy", d.vid_pid()), 230), Tone::Warn)
             }
-            Some(d) => (fit_px(&format!("{} ready", d.summary()), 230), Tone::Ok),
+            Some(d) => (fit_px(&d.summary(), 230), Tone::Ok),
             None => ("None (0bda:2832/2838 absent)".into(), Tone::Warn),
         };
         let (guard_text, guard_tone) = match &self.guidance {

@@ -177,7 +177,11 @@ impl AudioConfig {
         Self {
             demod,
             freq_hz: freq_hz.clamp(lo, hi),
-            squelch: demod.default_squelch(),
+            squelch: if demod == self.demod {
+                self.squelch
+            } else {
+                demod.default_squelch()
+            },
             ..self
         }
     }
@@ -781,6 +785,17 @@ mod tests {
         stop.store(true, Ordering::Release);
         stop_when_hidden(&stop, || true, || panic!("off"), || panic!("end"));
     }
+
+    #[test]
+    fn a_new_frequency_keeps_the_squelch_of_the_same_demodulator() {
+        let mut cfg = AudioConfig::tune_for_freq(146_520_000);
+        cfg.step_squelch(true);
+        cfg.step_squelch(true);
+        assert_eq!(cfg.squelch, 50);
+        assert_eq!(cfg.retune_hz(145_500_000).squelch, 50);
+        assert_eq!(cfg.retune_hz(121_500_000).squelch, AudioDemod::AirbandAm.default_squelch());
+    }
+
     #[test]
     fn auto_selects_demod_for_broadcast_airband_vhf_and_uhf() {
         assert_eq!(
