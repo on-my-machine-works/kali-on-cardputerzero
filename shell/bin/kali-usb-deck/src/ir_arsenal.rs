@@ -31,6 +31,9 @@ impl IrSignal {
     }
 }
 
+/// A saved signal: whether it is in the RAM folder, and its name.
+type Learned = (bool, String);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IrFile {
     pub(crate) path: PathBuf,
@@ -54,7 +57,7 @@ pub struct IrArsenal {
     signals: Vec<IrSignal>,
     status_msg: Arc<Mutex<String>>,
     busy: Arc<Mutex<bool>>,
-    reload: Arc<Mutex<Option<bool>>>,
+    learned: Arc<Mutex<Option<Learned>>>,
     tx_dev: Option<String>,
     rx_dev: Option<String>,
     passive: fn() -> bool,
@@ -151,7 +154,7 @@ impl IrArsenal {
             signals: Vec::new(),
             status_msg: Arc::new(Mutex::new(String::new())),
             busy: Arc::new(Mutex::new(false)),
-            reload: Arc::new(Mutex::new(None)),
+            learned: Arc::new(Mutex::new(None)),
             tx_dev,
             rx_dev,
             passive: passive::active,
@@ -244,7 +247,7 @@ impl IrArsenal {
         self.say("Point remote at IR RX (6s)..");
         let busy = Arc::clone(&self.busy);
         let msg = Arc::clone(&self.status_msg);
-        let reload = Arc::clone(&self.reload);
+        let learned = Arc::clone(&self.learned);
         std::thread::spawn(move || {
             match lirc_capture_raw(&rx_path, Duration::from_secs(6)) {
                 Ok(pulses) => {
@@ -252,25 +255,19 @@ impl IrArsenal {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() % 100_000)
                         .unwrap_or(0);
-                    let saved = save_learned_pulses(&pulses, ts);
-                    let mut saved_ram = None;
-                    if let Ok(mut m) = msg.lock() {
-                        match saved {
-                            Ok((_, name, in_ram)) => {
-                                saved_ram = Some(in_ram);
-                                *m = if in_ram {
-                                    format!("Saved {name} [TMP]")
-                                } else {
-                                    format!("Saved {name}")
-                                };
+                    let note = match save_learned_pulses(&pulses, ts) {
+                        Ok((_, name, in_ram)) => {
+                            let tag = if in_ram { " [TMP]" } else { "" };
+                            let note = format!("Saved {name}{tag}");
+                            if let Ok(mut l) = learned.lock() {
+                                *l = Some((in_ram, name));
                             }
-                            Err(_) => *m = "Save err".into(),
+                            note
                         }
-                    }
-                    if let Some(in_ram) = saved_ram {
-                        if let Ok(mut r) = reload.lock() {
-                            *r = Some(in_ram);
-                        }
+                        Err(_) => "Save err".into(),
+                    };
+                    if let Ok(mut m) = msg.lock() {
+                        *m = note;
                     }
                 }
                 Err(e) => {
@@ -289,11 +286,12 @@ impl IrArsenal {
 
 impl App for IrArsenal {
     fn page(&self) -> Page {
-        let cur_file = self
-            .files
-            .get(self.file_idx)
-            .map(IrFile::display_label)
-            .unwrap_or_else(|| "no .ir files".into());
+        let (cur_file, place) = match self.files.get(self.file_idx) {
+            Some(file) => {
+                (file.display_label(), format!("{}/{}", self.file_idx + 1, self.files.len()))
+            }
+            None => ("no .ir files".into(), String::new()),
+        };
         let hw = match (&self.tx_dev, &self.rx_dev) {
             (Some(_), Some(_)) => "TX+RX OK",
             (Some(_), None) => "TX ONLY",
@@ -301,16 +299,15 @@ impl App for IrArsenal {
             (None, None) => "NO LIRC",
         };
         let note = self.status_msg.lock().map(|m| m.clone()).unwrap_or_default();
-        // Keep header strictly 1 row (`Row 0`) so signal indices (`Row 1..N`) NEVER shift
-        // when `status_msg` updates after `Learn` or `Send`!
-        let top_status = if !note.is_empty() {
+        // Over the rows, so that a result is seen from every one of them.
+        let head = if !note.is_empty() {
             note
         } else if cz_hub::loot::is_vault_locked() {
             format!("{hw} TMP")
         } else {
             hw.to_string()
         };
-        let mut items = vec![item(format!("File: {cur_file}")).status(top_status)];
+        let mut items = vec![item(format!("File: {cur_file}")).status(place)];
         if self.signals.is_empty() {
             items.push(item("No signals").dim());
         } else {
@@ -319,7 +316,7 @@ impl App for IrArsenal {
                 items.push(if sig.can_send() { row } else { row.dim() });
             }
         }
-        Page::menu(items).id("ir-menu")
+        Page::menu(items).id("ir-menu").head(head)
     }
 
     fn buttons(&self) -> [&str; 5] {
@@ -336,23 +333,26 @@ impl App for IrArsenal {
         Some(Duration::from_millis(600))
     }
 
-    fn tick(&mut self, _: &mut Ui) {
-        let need = self.reload.lock().ok().and_then(|mut r| r.take());
-        if let Some(in_ram) = need {
+    fn tick(&mut self, ui: &mut Ui) {
+        let Some((in_ram, name)) = self.learned.lock().ok().and_then(|mut l| l.take()) else {
+            return;
+        };
+        self.rescan();
+        let is_there = |f: &IrFile| f.in_ram == in_ram && file_label(&f.path) == "learned.ir";
+        if let Some(pos) = self.files.iter().position(is_there) {
+            self.file_idx = pos;
             self.rescan();
-            if let Some(pos) = self
-                .files
-                .iter()
-                .position(|f| f.in_ram == in_ram && file_label(&f.path) == "learned.ir")
-            {
-                self.file_idx = pos;
-                self.rescan();
-            }
+        }
+        // Send is for the new signal now.
+        if let Some(at) = self.signals.iter().position(|s| s.name == name) {
+            ui.select(at + 1);
         }
     }
 
     fn key(&mut self, key: Key, ui: &mut Ui) -> bool {
         match key {
+            // Their labels are blank until the signal is sent or learned.
+            Key::View | Key::Power | Key::Edit | Key::Run | Key::Ok if self.is_busy() => true,
             Key::View => {
                 self.learn_raw();
                 true
@@ -777,7 +777,7 @@ mod tests {
             signals,
             status_msg: Arc::default(),
             busy: Arc::default(),
-            reload: Arc::default(),
+            learned: Arc::default(),
             // A node that does not exist, so nothing can leave this computer.
             tx_dev: Some("/nonexistent/lirc0".into()),
             rx_dev: None,
@@ -821,6 +821,52 @@ mod tests {
         app.key(Key::Run, &mut ui);
         assert_eq!(note(&app), "Mute: cannot send RC5");
         assert!(!app.is_busy());
+    }
+
+    #[test]
+    fn a_busy_app_ignores_the_keys_without_a_label() {
+        let mut app = app(vec![IrSignal::unsupported("A".into(), "RC5")]);
+        app.files = ["a.ir", "b.ir"].map(|f| IrFile { path: f.into(), in_ram: false }).to_vec();
+        *app.busy.lock().unwrap() = true;
+        app.say("Point remote at IR RX (6s)..");
+        assert_eq!(app.buttons(), ["Close", "Wait..", "", "", ""]);
+        let mut ui = Ui::default();
+        for row in [0, 1] {
+            ui.select(row);
+            for key in [Key::View, Key::Power, Key::Edit, Key::Run, Key::Ok] {
+                assert!(app.key(key, &mut ui));
+            }
+        }
+        assert_eq!((app.file_idx, app.signals.len()), (0, 1));
+        assert_eq!(note(&app), "Point remote at IR RX (6s)..");
+        assert!(!app.key(Key::Escape, &mut ui), "it can still be closed");
+    }
+
+    #[test]
+    fn a_learned_signal_is_selected_and_the_result_is_over_the_rows() {
+        let _g = crate::TEST_ENV_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!("cz-ir-learn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::env::set_var("CZ_IR_DIR", base.join("ir"));
+        std::env::set_var("CZ_LOOT_TMPFS_DIR", base.join("tmp"));
+        std::env::set_var("CZ_MOCK_VAULT", "open");
+        let mut app = app(Vec::new());
+        let mut ui = Ui::default();
+        for (ts, from) in [(1, 0), (2, 1), (3, 7)] {
+            ui.select(from);
+            let (_, name, in_ram) = save_learned_pulses(&[9000, 4500, 560], ts).unwrap();
+            *app.learned.lock().unwrap() = Some((in_ram, name.clone()));
+            app.tick(&mut ui);
+            assert_eq!(app.signals.len(), ts as usize);
+            assert_eq!(app.signals[ui.selected() - 1].name, name);
+        }
+        ui.select(3);
+        app.tick(&mut ui);
+        assert_eq!(ui.selected(), 3, "only once");
+        for var in ["CZ_IR_DIR", "CZ_LOOT_TMPFS_DIR", "CZ_MOCK_VAULT"] {
+            std::env::remove_var(var);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
