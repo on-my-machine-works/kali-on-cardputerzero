@@ -1,6 +1,10 @@
 use std::collections::VecDeque;
 
 use cz_cap::loot::{LootDir, StorageMode};
+use cz_cap::pn532::{
+    pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
+};
+use cz_cap::st25::Pn532Status;
 use cz_cap::PreflightCheck;
 use cz_hub::{Kind, Target};
 use cz_kit::geometry::fit_px;
@@ -126,9 +130,7 @@ pub struct Model {
     pub emulating: bool,
     pub bridging: bool,
     pub bridge_pty: String,
-    pub bridge_field: bool,
-    pub bridge_frames: u64,
-    pub bridge_tag: Option<String>,
+    pub bridge_state: BridgeState,
     pub reader_field: bool,
     pub activations: u32,
     pub read_tags: Vec<NfcTag>,
@@ -161,7 +163,7 @@ impl Model {
         let mut emul_nav = ListNav::detail();
         emul_nav.set_len(4);
         let mut bridge_nav = ListNav::detail();
-        bridge_nav.set_len(5);
+        bridge_nav.set_len(7);
         let root = if preflight.ready {
             View::Home
         } else {
@@ -176,9 +178,7 @@ impl Model {
             emulating: false,
             bridging: false,
             bridge_pty: cz_cap::pn532::DEFAULT_PTY_PATH.into(),
-            bridge_field: false,
-            bridge_frames: 0,
-            bridge_tag: None,
+            bridge_state: BridgeState::default(),
             reader_field: false,
             activations: 0,
             read_tags: Vec::new(),
@@ -261,7 +261,9 @@ impl Model {
             eff.push(Effect::StopEmulate);
         }
         if std::mem::take(&mut self.bridging) {
-            self.bridge_field = false;
+            self.bridge_state.rf_state = BridgeRfState::Stopped;
+            self.bridge_state.client_connected = false;
+            self.bridge_state.active_target = None;
             eff.push(Effect::StopBridge);
         }
         eff
@@ -441,6 +443,89 @@ impl Model {
         }
     }
 
+    pub fn set_bridge_state(&mut self, state: BridgeState) {
+        self.bridge_state = state;
+        let len = self.bridge_items().len();
+        self.bridge_nav.set_len(len);
+    }
+
+    fn bridge_items(&self) -> Vec<Kv> {
+        let st = &self.bridge_state;
+        let rf = if !self.bridging {
+            BridgeRfState::Stopped
+        } else {
+            st.rf_state
+        };
+        let state_tone = match rf {
+            BridgeRfState::Stopped => Tone::Dim,
+            BridgeRfState::Idle => Tone::Accent,
+            BridgeRfState::Active | BridgeRfState::Emulating => Tone::Ok,
+        };
+        let state_text = if !self.bridging {
+            "Stopped".into()
+        } else {
+            let cli = if st.client_connected {
+                "Connected"
+            } else {
+                "Waiting"
+            };
+            format!("{} | Client: {cli}", rf.label())
+        };
+        let (target_text, target_tone) = match st.active_target {
+            Some(t) => (fit_px(&t.summary(), 244), Tone::Ok),
+            None => ("None".into(), Tone::Dim),
+        };
+        let atqa_sak = st
+            .active_target
+            .and_then(|t| t.atqa_sak_summary())
+            .unwrap_or_else(|| "-".into());
+        let traffic = format!(
+            "RX {} | TX {} | RF {}",
+            st.host_rx, st.host_tx, st.rf_frames
+        );
+        let (last_cmd, last_tone) = match st.last_opcode {
+            Some(op) => {
+                let tone = if st.last_status == Pn532Status::Ok {
+                    Tone::Ok
+                } else {
+                    Tone::Warn
+                };
+                (
+                    format!(
+                        "0x{op:02X} {} ({})",
+                        pn532_opcode_name(op),
+                        st.last_status.label()
+                    ),
+                    tone,
+                )
+            }
+            None => ("-".into(), Tone::Dim),
+        };
+
+        let mut items = vec![
+            Kv::new("Device", self.bridge_pty.clone()).tone(if self.bridging {
+                Tone::Accent
+            } else {
+                Tone::Dim
+            }),
+            Kv::new("State", state_text).tone(state_tone),
+            Kv::new("Target", target_text).tone(target_tone),
+            Kv::new("ATQA/SAK", atqa_sak),
+            Kv::new("Traffic", traffic),
+            Kv::new("Last Cmd", fit_px(&last_cmd, 244)).tone(last_tone),
+        ];
+        if let Some(notice) = st.unsupported_notice {
+            let (line1, line2) = notice.ui_lines();
+            items.push(Kv::new("Notice", line1).tone(Tone::Warn));
+            if let Some(cont) = line2 {
+                items.push(Kv::new("", cont).tone(Tone::Warn));
+            }
+        } else {
+            items.push(Kv::new("Use", "Tab to Terminal, run nfc-list"));
+        }
+        items
+    }
+
     fn start_bridge(&mut self) -> Vec<Effect> {
         if self.blocked() {
             return Vec::new();
@@ -448,11 +533,30 @@ impl Model {
         self.polling = false;
         self.emulating = false;
         self.bridging = true;
-        self.bridge_field = false;
-        self.bridge_frames = if self.demo { 4 } else { 0 };
-        if self.demo && self.bridge_tag.is_none() {
-            self.bridge_tag = Some("NTAG215 04:A1:B2:C3:D4:E5:F6".into());
-        }
+        let next = if self.demo {
+            BridgeState {
+                client_connected: false,
+                rf_state: BridgeRfState::Idle,
+                active_target: Some(BridgeTarget::from_slice(
+                    BridgeTargetKind::Ntag215,
+                    &[0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6],
+                    Some([0x44, 0x00]),
+                    Some(0x00),
+                )),
+                host_rx: 4,
+                host_tx: 4,
+                rf_frames: 6,
+                last_opcode: Some(0x40),
+                last_status: Pn532Status::Ok,
+                unsupported_notice: None,
+            }
+        } else {
+            BridgeState {
+                rf_state: BridgeRfState::Idle,
+                ..Default::default()
+            }
+        };
+        self.set_bridge_state(next);
         self.bridge_nav.select(0);
         if self.stack.current() != View::Bridge {
             self.stack.push(View::Bridge);
@@ -487,7 +591,9 @@ impl Model {
                 }
                 View::Bridge if self.bridging => {
                     self.bridging = false;
-                    self.bridge_field = false;
+                    self.bridge_state.rf_state = BridgeRfState::Stopped;
+                    self.bridge_state.client_connected = false;
+                    self.bridge_state.active_target = None;
                     vec![Effect::StopBridge]
                 }
                 _ => Vec::new(),
@@ -650,7 +756,9 @@ impl Model {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.bridging {
                         self.bridging = false;
-                        self.bridge_field = false;
+                        self.bridge_state.rf_state = BridgeRfState::Stopped;
+                        self.bridge_state.client_connected = false;
+                        self.bridge_state.active_target = None;
                         vec![Effect::StopBridge]
                     } else {
                         self.start_bridge()
@@ -1003,40 +1111,14 @@ impl Model {
                 }
             }
             View::Bridge => {
-                let field_label = if !self.bridging {
-                    "Stopped"
-                } else if self.bridge_field {
-                    "Active"
-                } else {
-                    "Idle"
-                };
-                let field_tone = if !self.bridging {
-                    Tone::Dim
-                } else if self.bridge_field {
-                    Tone::Ok
-                } else {
-                    Tone::Accent
-                };
-                let tag_text = self
-                    .bridge_tag
-                    .as_deref()
-                    .map(|s| fit_px(s, 224))
-                    .unwrap_or_else(|| "None detected".into());
-                let items = vec![
-                    Kv::new("Device", self.bridge_pty.clone()).tone(if self.bridging {
-                        Tone::Accent
-                    } else {
-                        Tone::Dim
-                    }),
-                    Kv::new("RF Field", field_label).tone(field_tone),
-                    Kv::new("Tag", tag_text).tone(if self.bridge_tag.is_some() {
-                        Tone::Ok
-                    } else {
-                        Tone::Dim
-                    }),
-                    Kv::new("Frames", self.bridge_frames.to_string()),
-                    Kv::new("Use", "Press Tab, run nfc-list in Terminal"),
-                ];
+                let items = self.bridge_items();
+                let mut nav = self.bridge_nav;
+                nav.set_len(items.len());
+                let rf_busy = self.bridging
+                    && matches!(
+                        self.bridge_state.rf_state,
+                        BridgeRfState::Active | BridgeRfState::Emulating
+                    );
                 Screen {
                     title: "libnfc Bridge".into(),
                     chips,
@@ -1051,10 +1133,10 @@ impl Model {
                             Softkey::probe("Start", self.passive)
                         },
                     ],
-                    busy: self.bridging && self.bridge_field,
+                    busy: rf_busy,
                     toast: self.toast.clone(),
                     body: Body::Detail(
-                        Detail::windowed("PN532 PTY Bridge", &self.bridge_nav, &items).key_w(64),
+                        Detail::windowed("PN532 PTY Bridge", &nav, &items).key_w(58),
                     ),
                     ..Default::default()
                 }
@@ -1333,5 +1415,61 @@ mod tests {
         m.on_key(DeckKey::End);
         let raw_end = m.render().text();
         assert!(raw_end.contains("Page 230"), "{raw_end}");
+    }
+
+    #[test]
+    fn bridge_view_renders_live_telemetry_atqa_sak_split_counters_and_notices() {
+        use cz_cap::pn532::BridgeNotice;
+
+        let mut m = ready_model();
+        assert_eq!(m.on_key(DeckKey::Soft(1)), vec![Effect::StartBridge]);
+        assert_eq!(m.view(), View::Bridge);
+
+        m.set_bridge_state(BridgeState {
+            client_connected: true,
+            rf_state: BridgeRfState::Active,
+            active_target: Some(BridgeTarget::from_slice(
+                BridgeTargetKind::MifareClassic1K,
+                &[0xC2, 0xA8, 0x2D, 0xF4],
+                Some([0x04, 0x00]),
+                Some(0x08),
+            )),
+            host_rx: 12,
+            host_tx: 11,
+            rf_frames: 7,
+            last_opcode: Some(0x40),
+            last_status: Pn532Status::MfAuth,
+            unsupported_notice: Some(BridgeNotice::MfocPrngUnsupported),
+        });
+        let scr = m.render();
+        assert!(scr.busy);
+        let txt = scr.text();
+        assert!(txt.contains("Active | Client: Connected"), "{txt}");
+        assert!(txt.contains("MIFARE Classic 1K C2:A8:2D:F4"), "{txt}");
+        assert!(txt.contains("04 00 / 0x08"), "{txt}");
+        assert!(txt.contains("RX 12 | TX 11 | RF 7"), "{txt}");
+        assert!(txt.contains("0x40 InDataExch (MFAUTH)"), "{txt}");
+        assert!(txt.contains("mfoc/mfcuk PRNG"), "{txt}");
+        assert!(txt.contains("timing unsupported on ST25R3916"), "{txt}");
+
+        m.set_bridge_state(BridgeState {
+            client_connected: false,
+            rf_state: BridgeRfState::Idle,
+            active_target: None,
+            host_rx: 13,
+            host_tx: 12,
+            rf_frames: 7,
+            last_opcode: Some(0x52),
+            last_status: Pn532Status::Ok,
+            unsupported_notice: Some(BridgeNotice::NfcDepUnsupported),
+        });
+        let released = m.render();
+        assert!(!released.busy);
+        let rtxt = released.text();
+        assert!(rtxt.contains("Idle | Client: Waiting"), "{rtxt}");
+        assert!(rtxt.contains("Target: None"), "{rtxt}");
+        assert!(rtxt.contains("ATQA/SAK: -"), "{rtxt}");
+        assert!(rtxt.contains("0x52 InRelease (OK)"), "{rtxt}");
+        assert!(rtxt.contains("NFC-DEP P2P unsupported"), "{rtxt}");
     }
 }

@@ -422,7 +422,9 @@ mod gui {
                 i.model.polling = false;
                 i.model.emulating = false;
                 i.model.bridging = false;
-                i.model.bridge_field = false;
+                i.model.bridge_state.rf_state = cz_cap::pn532::BridgeRfState::Stopped;
+                i.model.bridge_state.client_connected = false;
+                i.model.bridge_state.active_target = None;
                 i.model.toast = "Cap unavailable".into();
                 i.model.push_log(e);
                 i.model.set_preflight(check);
@@ -557,16 +559,10 @@ mod gui {
                     if app_hidden() {
                         return;
                     }
-                    let snap = telem_ui.snapshot();
+                    let next = telem_ui.state();
                     with(|i| {
-                        if i.model.bridging
-                            && (i.model.bridge_field != snap.field_active
-                                || i.model.bridge_frames != snap.frames
-                                || i.model.bridge_tag != snap.active_tag)
-                        {
-                            i.model.bridge_field = snap.field_active;
-                            i.model.bridge_frames = snap.frames;
-                            i.model.bridge_tag = snap.active_tag;
+                        if i.model.bridging && i.model.bridge_state != next {
+                            i.model.set_bridge_state(next);
                             i.render();
                         }
                     });
@@ -590,7 +586,7 @@ mod gui {
                         post_for(no, move |i| {
                             i.bridge_timer.stop();
                             i.model.bridging = false;
-                            i.model.bridge_field = false;
+                            i.model.bridge_state.rf_state = cz_cap::pn532::BridgeRfState::Stopped;
                             i.model.toast = "PTY bind failed".into();
                             i.model.push_log(format!("bridge pty: {e}"));
                         });
