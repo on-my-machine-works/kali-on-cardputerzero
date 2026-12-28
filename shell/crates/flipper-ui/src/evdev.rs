@@ -68,6 +68,10 @@ pub enum TypedEvent {
     F6,
     F7,
     F8,
+    /// Only after [`EvdevSource::type_tab`]: `Tab` is the switcher's key elsewhere.
+    Tab {
+        shift: bool,
+    },
 }
 
 /// Raw physical key event used when forwarding CardputerZero's 46-key matrix into the
@@ -279,6 +283,7 @@ pub struct EvdevSource {
     had_key_press: bool,
     /// `Alt+Tab` was pressed: the switcher's key in a terminal, which keeps `Tab`.
     alt_tab: bool,
+    types_tab: bool,
     dirs: InputDirs,
     /// Says when a node appears, or when udev opens one up to this user.
     nodes: ConfigWatch,
@@ -399,6 +404,7 @@ impl EvdevSource {
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
+            types_tab: false,
             // Before the search, so no device can slip in between.
             nodes: ConfigWatch::watch_dirs(std::slice::from_ref(&dirs.dev)),
             dirs,
@@ -755,6 +761,9 @@ impl EvdevSource {
             } else {
                 match code {
                     KEY_ESC if value == 1 => self.typed.push_back(TypedEvent::Esc),
+                    KEY_TAB if value == 1 && self.types_tab => {
+                        self.typed.push_back(TypedEvent::Tab { shift: self.shift });
+                    }
                     KEY_BACKSPACE => self.typed.push_back(TypedEvent::Backspace),
                     111 => self.typed.push_back(TypedEvent::Delete),
                     28 | 96 if value == 1 => self.typed.push_back(TypedEvent::Enter),
@@ -1030,6 +1039,9 @@ impl EvdevSource {
             } else {
                 let edit = match code {
                     KEY_ESC if value == 1 => Some(TypedEvent::Esc),
+                    KEY_TAB if value == 1 && self.types_tab => {
+                        Some(TypedEvent::Tab { shift: self.ext.shift })
+                    }
                     KEY_BACKSPACE => Some(TypedEvent::Backspace),
                     111 => Some(TypedEvent::Delete),
                     28 | 96 if value == 1 => Some(TypedEvent::Enter),
@@ -1199,6 +1211,16 @@ impl EvdevSource {
     pub fn take_alt_tab(&mut self) -> bool {
         self.drain();
         std::mem::take(&mut self.alt_tab)
+    }
+
+    /// Whether `Tab` is typed like any other key, for an app that sends the keys on.
+    pub fn type_tab(&mut self, on: bool) {
+        self.types_tab = on;
+    }
+
+    /// How long `Esc` has been down, by what was read so far.
+    pub fn esc_down_for(&self) -> Option<Duration> {
+        self.esc_down_since.map(|since| since.elapsed())
     }
 
     /// Pump non-blocking reads and check whether physical `ESC` has been held for `limit`.
@@ -1890,6 +1912,7 @@ mod tests {
             swallowed_codes: Vec::new(),
             had_key_press: false,
             alt_tab: false,
+            types_tab: false,
             nodes: ConfigWatch::watch_dirs(&[]),
             dirs: InputDirs { dev: PathBuf::new(), sys: PathBuf::new() },
             exclusive: false,
@@ -2115,6 +2138,28 @@ mod tests {
         ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
         ev.process_ev_key(true, KEY_TAB, 1, false, None);
         assert!(ev.queue.is_empty());
+    }
+
+    #[test]
+    fn an_app_that_sends_keys_on_gets_tab_in_its_order() {
+        let mut ev = dummy_source();
+        ev.type_tab(true);
+        ev.process_ev_key(true, 30, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 0, false, None);
+        ev.process_external_key(KEY_LEFTSHIFT, 1, false, None);
+        ev.process_external_key(KEY_TAB, 1, false, None);
+        ev.process_external_key(KEY_LEFTSHIFT, 0, false, None);
+        ev.process_ev_key(true, KEY_LEFTALT, 1, false, None);
+        ev.process_ev_key(true, KEY_TAB, 1, false, None);
+        assert_eq!(
+            ev.typed,
+            [
+                TypedEvent::Char('a'),
+                TypedEvent::Tab { shift: false },
+                TypedEvent::Tab { shift: true }
+            ]
+        );
     }
 
     #[test]

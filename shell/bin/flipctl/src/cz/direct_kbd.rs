@@ -48,6 +48,17 @@ pub fn ext_nav(
     }
 }
 
+/// Whether `Tab` or `Esc` takes an app that reads the keypad itself out of the front.
+/// One that sends keys on to a computer needs both there.
+#[cfg(feature = "wayland")]
+pub fn leaves_raw(key: FlipperKey, app_keeps: bool, with_alt: bool) -> bool {
+    match key {
+        FlipperKey::AppSwitch => !app_keeps || with_alt,
+        FlipperKey::Back => !app_keeps,
+        _ => false,
+    }
+}
+
 /// What a button does while the keypad types into the app in front. All others reach
 /// the app as typing.
 #[cfg(feature = "wayland")]
@@ -182,7 +193,8 @@ pub fn apply_typed_to_text_input(
         | TypedEvent::F4
         | TypedEvent::F5
         | TypedEvent::F6
-        | TypedEvent::F7 => None,
+        | TypedEvent::F7
+        | TypedEvent::Tab { .. } => None,
     }
 }
 
@@ -214,6 +226,21 @@ mod tests {
             [(Back, false), (AppSwitch, false), (Down, true), (Ok, true), (Escape, true)]
         {
             assert_eq!(while_typing(key, down, false), None);
+        }
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn esc_and_tab_stay_in_an_app_that_sends_them_on() {
+        for (key, app_keeps, with_alt, leaves) in [
+            (FlipperKey::Back, false, false, true),
+            (FlipperKey::AppSwitch, false, false, true),
+            (FlipperKey::Back, true, false, false),
+            (FlipperKey::AppSwitch, true, false, false),
+            (FlipperKey::AppSwitch, true, true, true),
+            (FlipperKey::Ok, false, false, false),
+        ] {
+            assert_eq!(leaves_raw(key, app_keeps, with_alt), leaves, "{key:?} {app_keeps}");
         }
     }
 

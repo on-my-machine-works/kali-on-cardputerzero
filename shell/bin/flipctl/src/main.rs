@@ -3254,6 +3254,8 @@ struct WlApp {
     fn_softkeys: bool,
     /// What the app was last told about being hidden (`cz::app_notes`).
     told_hidden: Option<bool>,
+    /// The same about another screen having the keys, for a `raw_keyboard` app.
+    told_behind: Option<bool>,
     /// The time it gets between being told that and being frozen.
     drain: cz::app_notes::Drain,
     /// Which edge is the app's own top, so the bar goes there rather than on ours.
@@ -3476,6 +3478,7 @@ fn start_hosted(
                 typed_keys: entry.typed_keys,
                 fn_softkeys: entry.fn_softkeys,
                 told_hidden: None,
+                told_behind: None,
                 drain: Default::default(),
                 rotate: entry.rotate,
                 vkb_prev: false,
@@ -6237,6 +6240,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     #[cfg(feature = "wayland")]
     let mut lock_prev_wl: Option<String> = None;
     let mut lock_prev_dialog: Option<Dialog> = None;
+    #[cfg(feature = "wayland")]
+    let mut tab_with_alt = false;
     let mut low_battery = cz::low_battery::LowBattery::new();
     let mut tunnel_battery = cz::tunnel::BatteryHook::default();
     cz::restart_notice::watch();
@@ -7058,6 +7063,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         // when true, for an Esc it left, which lands on the home screen.
         #[cfg(feature = "wayland")]
         let mut asked_leave: Option<bool> = None;
+        #[cfg(feature = "wayland")]
+        let mut alt_tab = false;
         // A desktop handing a bundle over: list it, start it or front it, and answer.
         // The reply says what was accepted, not what came of it: the outcome shows on
         // the panel as it does for a launch from the list.
@@ -7534,6 +7541,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 sw_open
             };
+            // `Alt` may be up again by the time `Tab` is, which is when a tap counts.
+            #[cfg(feature = "wayland")]
+            {
+                tab_with_alt |= input.as_mut().is_some_and(EvdevSource::take_alt_tab);
+                let up = |e: &flipper_ui::KeyEvent| e.key == FlipperKey::AppSwitch && !e.down;
+                alt_tab = tab_with_alt && pending_input.iter().any(up);
+                tab_with_alt &= !alt_tab;
+            }
             pending_input.retain(|ev| ev.key != FlipperKey::AppSwitch || tab_edge(ev.down));
             pending_remote.retain(|ev| ev.key != FlipperKey::AppSwitch || tab_edge(ev.down));
             #[cfg(feature = "remote")]
@@ -7953,6 +7968,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     if app.audio || app.is_bundle || cz::app_notes::wants_active(dir, pid) {
                         let seen = !lock.locked && (lit || active_viewers > 0) && (front || card);
                         cz::app_notes::tell_hidden(dir, pid, !seen, &mut app.told_hidden);
+                    }
+                    if app.raw_keyboard {
+                        let behind = !front || lock.locked;
+                        cz::app_notes::tell_behind(dir, pid, behind, &mut app.told_behind);
                     }
                     dim |= !lock.locked && front && lit && cz::app_notes::wants_dim(dir, pid);
                 }
@@ -8973,16 +8992,25 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     }
                 }
             }
+            let keeps_keys = front_raw_kbd
+                && host.as_ref().zip(wl_apps.iter().find(|a| a.name == front)).is_some_and(
+                    |(host, app)| cz::app_notes::wants_keys(host.display().0, app.session.pid()),
+                );
             if front_raw_kbd {
                 if let Some(ev_src) = input.as_mut() {
                     while let Some(tev) = ev_src.poll_typed() {
-                        if tev == flipper_ui::evdev::TypedEvent::Esc {
+                        if tev == flipper_ui::evdev::TypedEvent::Esc
+                            && cz::direct_kbd::leaves_raw(FlipperKey::Back, keeps_keys, false)
+                        {
                             leave.get_or_insert(Away::Back);
                         }
                     }
                 }
                 for event in pending_input.drain(..) {
-                    if event.down && event.key == FlipperKey::AppSwitch {
+                    if event.down
+                        && event.key == FlipperKey::AppSwitch
+                        && cz::direct_kbd::leaves_raw(event.key, keeps_keys, alt_tab)
+                    {
                         leave = Some(Away::Deck);
                     }
                 }
@@ -9121,7 +9149,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
             #[cfg(feature = "remote")]
             for raw in pending_remote_raw.drain(..) {
-                if (!front_typed && raw.evdev == flipper_ui::key::code::KEY_ESC)
+                if (!front_typed && !keeps_keys && raw.evdev == flipper_ui::key::code::KEY_ESC)
                     || raw.evdev == flipper_ui::key::code::KEY_TAB
                 {
                     if raw.down {

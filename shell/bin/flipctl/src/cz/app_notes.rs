@@ -7,6 +7,10 @@
 //! * `active-PID`, from the app: keep running in the background.
 //! * `dim-PID`, from the app: dim the panel while the app is in front. The level is
 //!   czctl's to restore, so it comes back however the app ends.
+//! * `keys-PID`, from an app that reads the keypad itself: `Esc` and `Tab` are typed in
+//!   it. `Alt+Tab` still opens the switcher.
+//! * `behind-PID`, from czctl to such an app: another screen has the keys, which the app
+//!   reads all the same.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -46,16 +50,28 @@ fn note(dir: &Path, name: &str, pid: u32) -> PathBuf {
 
 /// Tell the app whether it is hidden, if that is not what it was `told` before.
 pub fn tell_hidden(dir: &Path, pid: u32, hidden: bool, told: &mut Option<bool>) {
-    if *told == Some(hidden) {
+    tell(note(dir, "hidden", pid), hidden, told);
+}
+
+/// Tell the app whether another screen has the keys, in the same way.
+pub fn tell_behind(dir: &Path, pid: u32, behind: bool, told: &mut Option<bool>) {
+    tell(note(dir, "behind", pid), behind, told);
+}
+
+fn tell(note: PathBuf, on: bool, told: &mut Option<bool>) {
+    if *told == Some(on) {
         return;
     }
-    let note = note(dir, "hidden", pid);
-    let _ = if hidden { std::fs::write(note, "") } else { std::fs::remove_file(note) };
-    *told = Some(hidden);
+    let _ = if on { std::fs::write(note, "") } else { std::fs::remove_file(note) };
+    *told = Some(on);
 }
 
 pub fn wants_dim(dir: &Path, pid: u32) -> bool {
     note(dir, "dim", pid).exists()
+}
+
+pub fn wants_keys(dir: &Path, pid: u32) -> bool {
+    note(dir, "keys", pid).exists()
 }
 
 pub fn wants_active(dir: &Path, pid: u32) -> bool {
@@ -112,6 +128,13 @@ mod tests {
         assert!(wants_dim(&dir, 7) && !wants_dim(&dir, 70));
         std::fs::write(dir.join("active-7"), "").unwrap();
         assert!(wants_active(&dir, 7) && !wants_active(&dir, 70));
+        std::fs::write(dir.join("keys-7"), "").unwrap();
+        assert!(wants_keys(&dir, 7) && !wants_keys(&dir, 70));
+        let mut told = None;
+        tell_behind(&dir, 7, true, &mut told);
+        assert!(dir.join("behind-7").exists() && dir.join("hidden-7").exists());
+        tell_behind(&dir, 7, false, &mut told);
+        assert!(!dir.join("behind-7").exists() && dir.join("hidden-7").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

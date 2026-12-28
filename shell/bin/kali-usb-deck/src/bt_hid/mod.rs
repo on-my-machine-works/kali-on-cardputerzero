@@ -297,6 +297,7 @@ impl State {
                     self.last_sent = "Sent: End".into();
                 }
                 TypedEvent::Esc
+                | TypedEvent::Tab { .. }
                 | TypedEvent::F4
                 | TypedEvent::F5
                 | TypedEvent::F6
