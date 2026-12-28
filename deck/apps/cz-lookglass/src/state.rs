@@ -245,15 +245,23 @@ impl Model {
         self.resolvers.get(self.resolver).map(|r| r.label.as_str()).unwrap_or("System")
     }
 
-    /// Choose a new target, forget old results, and fetch the current view.
+    fn forget_dns(&mut self) {
+        self.dns = None;
+        self.dns_err = None;
+        self.dns_busy = false;
+        self.dns_nav.set_len(0);
+        // An answer that is still on its way is not wanted any more.
+        self.dns_gen = self.next_gen();
+    }
+
+    /// Choose a target and fetch the current view. Another target than before has no results
+    /// yet; the same one keeps those of the other views.
     pub fn set_target(&mut self, t: Target, out: &mut Vec<Effect>) {
         if self.mtr_running {
             out.push(Effect::StopMtr);
         }
         self.target = Some(t);
-        self.dns = None;
-        self.dns_err = None;
-        self.dns_busy = false;
+        self.forget_dns();
         self.mtr = MtrTrace::default();
         self.mtr_running = false;
         self.mtr_started = false;
@@ -263,9 +271,8 @@ impl Model {
         self.tls_pending = 0;
         self.tls_errs.clear();
         self.tls_started = false;
-        for n in [&mut self.dns_nav, &mut self.mtr_nav, &mut self.tls_nav] {
-            n.set_len(0);
-        }
+        self.mtr_nav.set_len(0);
+        self.tls_nav.set_len(0);
         self.stack = vec![Level::Results];
         self.fetch_view(true, out);
     }
@@ -273,12 +280,20 @@ impl Model {
     /// Run the probe behind the current view (if it has not run yet, or `force`).
     fn fetch_view(&mut self, force: bool, out: &mut Vec<Effect>) {
         let Some(t) = self.target.as_ref().map(|t| t.value.clone()) else { return };
+        let wanted = match self.view {
+            View::Dns => self.dns.is_none() && !self.dns_busy && self.dns_err.is_none(),
+            View::Mtr => !self.mtr_started,
+            View::Tls => !self.tls_started,
+        };
+        if !wanted && !force {
+            return;
+        }
         if self.passive {
             self.toast("Passive: probes locked");
             return;
         }
         match self.view {
-            View::Dns if force || (self.dns.is_none() && !self.dns_busy && self.dns_err.is_none()) => {
+            View::Dns => {
                 let gen = self.next_gen();
                 self.dns_gen = gen;
                 self.dns_busy = true;
@@ -286,29 +301,30 @@ impl Model {
                 let server = self.resolvers.get(self.resolver).and_then(|r| r.server.clone());
                 out.push(Effect::Dig { gen, target: t, server });
             }
-            View::Mtr if force || !self.mtr_started => {
+            View::Mtr => {
                 if self.mtr_running {
                     out.push(Effect::StopMtr);
                 }
                 let gen = self.next_gen();
                 self.mtr_gen = gen;
                 self.mtr = MtrTrace::default();
+                self.mtr_nav.set_len(0);
                 self.mtr_running = true;
                 self.mtr_started = true;
                 self.mtr_err = None;
                 out.push(Effect::Mtr { gen, target: t });
             }
-            View::Tls if force || !self.tls_started => {
+            View::Tls => {
                 let gen = self.next_gen();
                 self.tls_gen = gen;
                 self.http.clear();
                 self.tls = TlsInfo::default();
                 self.tls_errs.clear();
+                self.tls_nav.set_len(0);
                 self.tls_pending = 3;
                 self.tls_started = true;
                 out.push(Effect::Tls { gen, target: t });
             }
-            _ => {}
         }
     }
 
@@ -328,6 +344,15 @@ impl Model {
         } else {
             false
         }
+    }
+
+    /// One level back -> whether there was one. A view that lost its results fetches them.
+    fn back(&mut self, out: &mut Vec<Effect>) -> bool {
+        let popped = self.pop();
+        if popped && self.level() == Level::Results {
+            self.fetch_view(false, out);
+        }
+        popped
     }
 
     /// Text tokens of the selected item, for the pivot sheet.
@@ -466,13 +491,14 @@ impl Model {
         out.push(Effect::Save { name: format!("{safe}_{}.json", cz_kit::system::stamp(self.now_unix)), json });
     }
 
+    /// The next resolver. The answers of the one before are not its own, so they go.
     fn cycle_resolver(&mut self, out: &mut Vec<Effect>) {
         self.resolver = (self.resolver + 1) % self.resolvers.len().max(1);
-        let label = self.resolver_label().to_string();
-        self.toast(format!("Resolver {label}"));
-        if self.target.is_some() && self.view == View::Dns && self.level() == Level::Results {
-            self.fetch_view(true, out);
+        self.forget_dns();
+        if self.view == View::Dns && self.level() == Level::Results {
+            self.fetch_view(false, out);
         }
+        self.toast(format!("Resolver {}", self.resolver_label()));
     }
 
     fn cycle_view(&mut self, d: i32, out: &mut Vec<Effect>) {
@@ -490,7 +516,7 @@ impl Model {
                 self.open_picker(Some(c.to_string()), out);
             }
             DeckKey::Esc | DeckKey::Back => {
-                if !self.pop() && k == DeckKey::Esc {
+                if !self.back(out) && k == DeckKey::Esc {
                     out.push(Effect::Quit);
                 }
             }
@@ -539,7 +565,7 @@ impl Model {
         let Some(label) = self.softkeys().get(n as usize).map(|k| k.label.clone()) else { return };
         match label.as_str() {
             "Close" | "Back" => {
-                if !self.pop() {
+                if !self.back(out) {
                     out.push(Effect::Quit);
                 }
             }
@@ -602,7 +628,7 @@ impl Model {
                 self.dns = Some(result);
             }
             Msg::DnsFailed { gen, error } if gen == self.dns_gen => {
-                self.dns_busy = false;
+                self.forget_dns();
                 self.dns_err = Some(error);
             }
             Msg::MtrLines { gen, lines } if gen == self.mtr_gen => {
@@ -656,12 +682,13 @@ impl Model {
         let has = self.target.is_some();
         let export = Softkey::new("Export").enabled(has);
         let query = Softkey::probe("Query", self.passive);
+        let resolver = Softkey::probe("Rslvr", self.passive);
         let leave = Softkey::close(self.stack.len() > 1);
         match self.level() {
-            Level::Results => vec![leave, Softkey::new("Rslvr"), Softkey::new("Pivot").enabled(has), export, query],
+            Level::Results => vec![leave, resolver, Softkey::new("Pivot").enabled(has), export, query],
             Level::Picker => vec![
                 leave,
-                Softkey::new("Rslvr"),
+                resolver,
                 Softkey::new("Type"),
                 Softkey::new("Clear").enabled(!self.picker.filter.is_empty()),
                 query.enabled(self.picker.selected().is_some()),
@@ -669,7 +696,7 @@ impl Model {
             Level::ItemDetail => {
                 vec![leave, Softkey::none(), Softkey::new("Pivot").enabled(!self.selected_tokens().is_empty()), export, query]
             }
-            Level::Pivot => vec![leave, Softkey::new("Rslvr"), Softkey::new("ToHub"), export, query],
+            Level::Pivot => vec![leave, resolver, Softkey::new("ToHub"), export, query],
         }
     }
 
@@ -842,7 +869,7 @@ impl Model {
             } else if let Some(e) = &self.dns_err {
                 e.clone()
             } else {
-                "No target yet".into()
+                "Not queried yet".into()
             };
             return Table::windowed(Self::DNS_COLS, &self.dns_nav, |_| Row::default()).empty(empty);
         };
@@ -1061,6 +1088,51 @@ mod tests {
         assert_eq!(m.render().toast, "Resolver LAN DHCP");
         let out = press(&mut m, DeckKey::Soft(1));
         assert!(matches!(&out[..], [Effect::Dig { server: Some(s), .. }] if s == "1.1.1.1"));
+    }
+
+    fn traced() -> Model {
+        let mut m = model();
+        let out = press(&mut m, DeckKey::Enter);
+        let Effect::Dig { gen, .. } = out[0].clone() else { panic!() };
+        m.apply(Msg::Dns { gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        let out = press(&mut m, DeckKey::Right);
+        let [Effect::Mtr { gen, .. }] = &out[..] else { panic!("{out:?}") };
+        let lines = fx("mtr_raw_kali.org.txt").lines().map(String::from).collect();
+        m.apply(Msg::MtrLines { gen: *gen, lines });
+        m
+    }
+
+    #[test]
+    fn another_resolver_makes_the_old_answers_void() {
+        let mut m = traced();
+        assert!(press(&mut m, DeckKey::Soft(1)).is_empty(), "nothing is asked on the MTR view");
+        assert!(m.dns.is_none());
+        let out = press(&mut m, DeckKey::Left);
+        let [Effect::Dig { gen, server: Some(s), .. }] = &out[..] else { panic!("{out:?}") };
+        assert_eq!(s, "192.168.1.1");
+
+        // The answer of the resolver before comes too late.
+        let late = *gen;
+        press(&mut m, DeckKey::Right);
+        press(&mut m, DeckKey::Soft(1));
+        m.apply(Msg::Dns { gen: late, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        assert!(m.dns.is_none());
+
+        // A change on the pivot sheet counts when the records show again.
+        let out = press(&mut m, DeckKey::Left);
+        let [Effect::Dig { gen, .. }] = &out[..] else { panic!("{out:?}") };
+        m.apply(Msg::Dns { gen: *gen, result: parse::parse_dig(&fx("dig_kali.org.txt")) });
+        press(&mut m, DeckKey::Soft(2));
+        assert_eq!(m.level(), Level::Pivot);
+        assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
+        let out = press(&mut m, DeckKey::Back);
+        assert!(matches!(&out[..], [Effect::Dig { server: Some(s), .. }] if s == "9.9.9.9"), "{out:?}");
+
+        m.passive = true;
+        let before = m.resolver;
+        assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
+        assert_eq!((m.resolver, m.toast.as_str()), (before, "Passive: probes locked"));
+        assert!(m.softkeys()[1].locked);
     }
 
     #[test]
