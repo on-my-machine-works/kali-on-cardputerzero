@@ -7,6 +7,96 @@ export struct SpectrumBin {
     above_sql: bool,
 }
 
+export struct WaveSegment {
+    x_px: int,
+    w_px: int,
+    high: bool,
+    sync: bool,
+}
+
+component OokWaveStrip inherits Rectangle {
+    in property <string> caption;
+    in property <[WaveSegment]> segments;
+
+    x: 6px;
+    y: 94px;
+    width: 308px;
+    height: 30px;
+
+    Text {
+        x: 0px;
+        y: -2px;
+        width: 256px;
+        height: 16px;
+        overflow: elide;
+        font-family: PanelFonts.row;
+        text: root.caption;
+        color: DeckTheme.dim;
+    }
+    Text {
+        x: 308px - self.preferred-width;
+        y: -2px;
+        height: 16px;
+        font-family: PanelFonts.row;
+        text: "HI/LO";
+        color: DeckTheme.ok;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 11px;
+        width: 308px;
+        height: 18px;
+        background: DeckTheme.bg;
+        border-width: 1px;
+        border-color: DeckTheme.rule;
+        clip: true;
+
+        for seg in root.segments: Rectangle {
+            x: 2px + seg.x_px * 1px;
+            y: 1px;
+            width: Math.max(1, seg.w_px) * 1px;
+            height: 16px;
+
+            if seg.high: Rectangle {
+                x: 0px;
+                y: 2px;
+                width: parent.width;
+                height: 2px;
+                background: DeckTheme.ok;
+            }
+            if seg.high: Rectangle {
+                x: 0px;
+                y: 2px;
+                width: 1px;
+                height: 12px;
+                background: DeckTheme.ok;
+            }
+            if seg.high && seg.w_px > 1: Rectangle {
+                x: parent.width - 1px;
+                y: 2px;
+                width: 1px;
+                height: 12px;
+                background: DeckTheme.ok;
+            }
+            if seg.high && seg.w_px > 3: Rectangle {
+                x: 1px;
+                y: 5px;
+                width: parent.width - 2px;
+                height: 6px;
+                background: DeckTheme.accent;
+            }
+            if !seg.high: Rectangle {
+                x: 0px;
+                y: 13px;
+                width: parent.width;
+                height: 2px;
+                background: seg.sync ? DeckTheme.warn : DeckTheme.dim;
+            }
+        }
+    }
+}
+
 component SpectrumPlot inherits Rectangle {
     in property <string> callout;
     in property <int> callout-tone;
@@ -145,6 +235,9 @@ component SpectrumPlot inherits Rectangle {
 
 export component AppWindow inherits DeckScaffold {
     in property <bool> show-spectrum;
+    in property <bool> show-ook-wave;
+    in property <string> wave-caption;
+    in property <[WaveSegment]> wave-bars;
     in property <string> callout;
     in property <int> callout-tone;
     in property <string> status-tag;
@@ -156,6 +249,10 @@ export component AppWindow inherits DeckScaffold {
     in property <string> axis-stop;
 
     if !root.show-spectrum: DeckBody { }
+    if !root.show-spectrum && root.show-ook-wave: OokWaveStrip {
+        caption: root.wave-caption;
+        segments: root.wave-bars;
+    }
     if root.show-spectrum: SpectrumPlot {
         callout: root.callout;
         callout-tone: root.callout-tone;

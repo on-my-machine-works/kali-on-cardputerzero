@@ -136,7 +136,7 @@ impl FifoPreset {
         match self {
             Self::Fsk2_4k8 => Self::Gfsk38k4,
             Self::Gfsk38k4 => Self::Fsk2_100k,
-            Self::Fsk2_100k => Self::Fsk2_4k8,
+            Self::Fsk2_100k => Self::OokAsync,
             Self::OokAsync => Self::Fsk2_4k8,
         }
     }

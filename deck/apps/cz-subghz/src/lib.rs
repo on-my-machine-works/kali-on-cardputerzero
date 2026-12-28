@@ -7,9 +7,11 @@ pub mod state;
 #[cfg(feature = "gui")]
 use std::cell::RefCell;
 #[cfg(feature = "gui")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "gui")]
 use std::sync::atomic::Ordering;
+#[cfg(feature = "gui")]
+use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -466,6 +468,19 @@ mod gui {
         Ok((path, dir))
     }
 
+    fn save_ook_burst(burst: &OokBurst) -> Result<(PathBuf, PathBuf, loot::LootDir), String> {
+        let dir = loot::resolve(APP).map_err(|e| e.to_string())?;
+        let stamp = format!("{}_{}", burst.ts.replace(':', ""), burst.id % 10_000);
+        let base = format!("subghz_ook_{}_{stamp}", burst.band.short_label());
+        let ook_text = ook::format_rtl433_ook(burst);
+        let sub_text = ook::format_subghz_raw_sub(burst);
+        let ook_path = atomic_write_private(&dir.path, &format!("{base}.ook"), ook_text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let sub_path = atomic_write_private(&dir.path, &format!("{base}.sub"), sub_text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        Ok((ook_path, sub_path, dir))
+    }
+
     static WORKER: Worker = Worker::new();
 
     struct Inner {
@@ -479,6 +494,8 @@ mod gui {
         tick: slint::Timer,
         /// Counts the workers, so that a late result of an earlier one is not taken for the new.
         rx_no: u32,
+        decode_tx: Option<SyncSender<OokBurst>>,
+        decode_join: Option<thread::JoinHandle<()>>,
     }
 
     thread_local! {
@@ -509,7 +526,23 @@ mod gui {
             let screen = self.model.render();
             cz_kit::apply_screen!(&ui, &screen);
             let is_plot = self.model.view() == View::BandActivity;
+            let is_ook_wave = self.model.view() == View::OokDetail;
             ui.set_show_spectrum(is_plot);
+            ui.set_show_ook_wave(is_ook_wave);
+            if is_ook_wave {
+                let (caption, bars) = self.model.ook_wave_view();
+                ui.set_wave_caption(caption.into());
+                let segs: Vec<WaveSegment> = bars
+                    .into_iter()
+                    .map(|b| WaveSegment {
+                        x_px: b.x_px,
+                        w_px: b.w_px,
+                        high: b.high,
+                        sync: b.sync,
+                    })
+                    .collect();
+                ui.set_wave_bars(ModelRc::new(VecModel::from(segs)));
+            }
             if is_plot {
                 let sp = self.model.spectrum_view();
                 ui.set_callout(sp.callout.into());
@@ -544,6 +577,16 @@ mod gui {
             self.shown_toast = screen.toast;
         }
 
+        fn ingest_ook_burst(&mut self, mut burst: OokBurst) {
+            if let Some(tx) = &self.decode_tx {
+                let queued = burst.clone();
+                if tx.try_send(queued).is_ok() {
+                    burst.decode_pending = true;
+                }
+            }
+            self.model.record_ook_burst(burst);
+        }
+
         /// Does not wait: the radio is free when the worker has seen its flag.
         fn stop_worker(&mut self) {
             self.rx_no = self.rx_no.wrapping_add(1);
@@ -559,8 +602,13 @@ mod gui {
                 let band = self.model.band;
                 self.model.apply_sweep(mock_sweep(band, self.mock_tick));
                 if self.model.packets.is_empty() {
-                    for p in mock_packets(band, self.model.preset) {
+                    for p in mock_packets(band, self.model.last_fsk_preset) {
                         self.model.record_packet(p);
+                    }
+                }
+                if !self.model.ook_bursts.iter().any(|b| b.band == band) {
+                    for b in ook::demo_ook_bursts(band).into_iter().rev() {
+                        self.ingest_ook_burst(b);
                     }
                 }
                 self.mock_timer.start(
@@ -579,7 +627,9 @@ mod gui {
             }
             let band = self.model.band;
             let preset = self.model.preset;
-            let want_fifo = self.model.stack.contains(View::Packets);
+            let squelch_dbm = self.model.squelch_dbm;
+            let want_rx = self.model.stack.contains(View::Packets);
+            let want_ook = want_rx && preset.is_ook();
             let no = self.rx_no;
             WORKER.start(move |stop| {
                 // The full check powers and probes the Cap, so it runs only to explain a failure.
@@ -611,15 +661,43 @@ mod gui {
                     }
                 };
                 post(no, move |i| i.model.set_preflight(PreflightCheck::ok(hw)));
-                if want_fifo {
+                if want_ook {
+                    if let Err(e) = radio.enter_ook_rx(band) {
+                        drop(radio);
+                        return fail(e, explain());
+                    }
+                } else if want_rx {
                     if let Err(e) = radio.enter_fifo_rx(band, preset) {
                         drop(radio);
                         return fail(e, explain());
                     }
                 }
+                let mut seg = ook::OokSegmenter::new();
+                let mut ev_buf = Vec::with_capacity(64);
                 let mut answered = Instant::now();
                 while !stop.load(Ordering::Relaxed) {
-                    if want_fifo {
+                    if want_ook {
+                        match radio.poll_ook_bursts(band, squelch_dbm, &mut seg, &mut ev_buf) {
+                            Ok(bursts) => {
+                                for b in bursts {
+                                    post(no, move |i| i.ingest_ook_burst(b));
+                                }
+                            }
+                            Err(e) => {
+                                drop(radio);
+                                return fail(e, explain());
+                            }
+                        }
+                        if answered.elapsed() >= Duration::from_secs(1) {
+                            if !radio.answers() {
+                                drop(radio);
+                                return fail("CC1101 stopped answering".into(), explain());
+                            }
+                            answered = Instant::now();
+                        }
+                        continue;
+                    }
+                    if want_rx {
                         if let Some(pkt) = radio.poll_fifo_packet(band, preset) {
                             post(no, move |i| i.model.record_packet(pkt));
                         }
@@ -733,8 +811,10 @@ mod gui {
                             .map_err(|e| e.to_string())
                             .and_then(|dir| {
                                 let stamp = utc_hms().replace(':', "");
-                                let name = format!("subghz_pkt_{}_{stamp}.json", pkt.band.short_label());
-                                let bytes = serde_json::to_vec_pretty(&pkt).map_err(|e| e.to_string())?;
+                                let name =
+                                    format!("subghz_pkt_{}_{stamp}.json", pkt.band.short_label());
+                                let bytes =
+                                    serde_json::to_vec_pretty(&pkt).map_err(|e| e.to_string())?;
                                 let path = atomic_write_private(&dir.path, &name, &bytes)
                                     .map_err(|e| e.to_string())?;
                                 Ok((path, dir))
@@ -751,6 +831,21 @@ mod gui {
                             }
                         }
                     }
+                    Effect::SaveOokBurst(burst) => match save_ook_burst(&burst) {
+                        Ok((ook_path, sub_path, dir)) => {
+                            self.model.toast = format!("{} (.ook/.sub)", dir.mode.saved());
+                            self.model.loot = Some(dir);
+                            self.model.push_log(format!(
+                                "saved {} + {}",
+                                ook_path.display(),
+                                sub_path.display()
+                            ));
+                        }
+                        Err(e) => {
+                            self.model.toast = "Save failed".into();
+                            self.model.push_log(e);
+                        }
+                    },
                     Effect::PushHub(target) => match self.hub.push(target) {
                         Ok(_) => self.model.toast = "Sent to Hub".into(),
                         Err(e) => self.model.push_log(e.to_string()),
@@ -784,6 +879,25 @@ mod gui {
             let loot = loot::resolve(APP).ok();
             let model = Model::new(demo, preflight, passive, loot);
 
+            let (decode_tx, decode_join) = if Path::new(ook::RTL433_BIN).exists() {
+                let (tx, rx) = mpsc::sync_channel::<OokBurst>(16);
+                let handle = thread::spawn(move || {
+                    while let Ok(burst) = rx.recv() {
+                        let id = burst.id;
+                        let decoded = ook::decode_with_rtl433(&burst);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                i.model.apply_ook_decode(id, decoded);
+                                i.render();
+                            });
+                        });
+                    }
+                });
+                (Some(tx), Some(handle))
+            } else {
+                (None, None)
+            };
+
             INNER.with(|c| {
                 *c.borrow_mut() = Some(Inner {
                     ui: ui.as_weak(),
@@ -795,6 +909,8 @@ mod gui {
                     shown_toast: String::new(),
                     tick: slint::Timer::default(),
                     rx_no: 0,
+                    decode_tx,
+                    decode_join,
                 });
             });
 
@@ -843,7 +959,15 @@ mod gui {
 
     impl Drop for App {
         fn drop(&mut self) {
-            with(Inner::stop_worker);
+            let join = with(|i| {
+                i.stop_worker();
+                i.decode_tx = None;
+                i.decode_join.take()
+            })
+            .flatten();
+            if let Some(h) = join {
+                let _ = h.join();
+            }
             WORKER.finish(EXIT_WAIT);
             INNER.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {

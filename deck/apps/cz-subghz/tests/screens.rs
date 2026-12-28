@@ -14,7 +14,7 @@ fn assert_native_softkeys(app: &cz_subghz::App) {
     let primary = match app.inspect(|m| m.view()).unwrap() {
         View::Preflight => "Retry",
         View::BandActivity => "Pause",
-        View::Packets | View::PacketDetail | View::Qr => "Save",
+        View::Packets | View::PacketDetail | View::OokDetail | View::Qr => "Save",
         View::Advanced => "Preset",
         View::TxConfirm => "Confirm",
         View::Help => "",
@@ -109,6 +109,61 @@ fn subghz_progressive_flow_and_shots() {
     save("2c_qr");
     shot::press(w, DeckKey::Soft(0));
     shot::press(w, DeckKey::Soft(0));
+
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Packets);
+    shot::press(w, DeckKey::Soft(1));
+    assert!(app
+        .inspect(|m| m.preset.is_ook() && !m.ook_bursts.is_empty())
+        .unwrap());
+    save("2d_ook_bursts");
+
+    shot::press(w, DeckKey::Down);
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::OokDetail);
+    let ook_txt = app.inspect(|m| m.render().text()).unwrap();
+    assert!(ook_txt.contains("0x5A3C02"), "{ook_txt}");
+    assert!(ook_txt.contains("PWM ~1:3"), "{ook_txt}");
+    save("2e_ook_detail");
+
+    shot::press(w, DeckKey::Soft(4));
+    let subghz_loot = dir.join("tmpfs").join("cz-subghz");
+    let entries: Vec<_> = fs::read_dir(&subghz_loot)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("ook")),
+        "missing .ook export in {}",
+        subghz_loot.display()
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("sub")),
+        "missing .sub export in {}",
+        subghz_loot.display()
+    );
+    for entry in &entries {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = entry.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o600,
+            "unexpected mode {:o} on {:?}",
+            mode,
+            entry.path()
+        );
+    }
+
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Qr);
+    assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
+    save("2f_ook_qr");
+    shot::press(w, DeckKey::Soft(0)); // -> OokDetail
+    shot::press(w, DeckKey::Soft(0)); // -> Packets
+    shot::press(w, DeckKey::Soft(1)); // -> back to FSK mode
 
     // Advanced drawer via [7] Adv.
     shot::press(w, DeckKey::Soft(3));

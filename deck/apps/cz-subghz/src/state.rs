@@ -10,6 +10,9 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
 use crate::bands::{format_mhz, BandPreset, FifoPacket, FifoPreset, SweepSample, SWEEP_BINS};
+use crate::ook::{
+    build_wave_bars, FixedCode24, OokBadge, OokBurst, Rtl433Decode, WaveBar, MAX_OOK_BURSTS,
+};
 
 pub const APP: &str = "cz-subghz";
 pub const TITLE: &str = "Sub-GHz Scout";
@@ -26,6 +29,7 @@ pub enum View {
     BandActivity,
     Packets,
     PacketDetail,
+    OokDetail,
     Qr,
     Advanced,
     TxConfirm,
@@ -44,6 +48,7 @@ pub enum Effect {
     SendTxBeacon(BandPreset, FifoPreset),
     SaveSnapshot,
     SaveSinglePacket(FifoPacket),
+    SaveOokBurst(Box<OokBurst>),
     PushHub(Target),
 }
 
@@ -84,6 +89,7 @@ pub struct Model {
     pub passive: bool,
     pub band: BandPreset,
     pub preset: FifoPreset,
+    pub last_fsk_preset: FifoPreset,
     pub squelch_dbm: i16,
     pub live_dbm: Vec<i16>,
     pub peak_dbm: Vec<i16>,
@@ -91,6 +97,9 @@ pub struct Model {
     pub peak_hold_dbm: i16,
     pub packets: Vec<FifoPacket>,
     pub selected_packet: Option<FifoPacket>,
+    pub ook_bursts: Vec<OokBurst>,
+    pub selected_ook: Option<OokBurst>,
+    pub qr_from_ook: bool,
     pub qr_frame_idx: usize,
     pub interlock: TxInterlock,
     pub loot: Option<LootDir>,
@@ -98,7 +107,9 @@ pub struct Model {
     pub logs: VecDeque<String>,
     pub pre_nav: ListNav,
     pub pkt_nav: ListNav,
+    pub ook_nav: ListNav,
     pub detail_nav: ListNav,
+    pub ook_detail_nav: ListNav,
     pub adv_nav: ListNav,
     pub tx_nav: ListNav,
     pub help_nav: ListNav,
@@ -132,6 +143,7 @@ impl Model {
             passive,
             band,
             preset: FifoPreset::default(),
+            last_fsk_preset: FifoPreset::default(),
             squelch_dbm: -85,
             live_dbm: vec![RSSI_MIN_DBM; SWEEP_BINS],
             peak_dbm: vec![RSSI_MIN_DBM; SWEEP_BINS],
@@ -139,6 +151,9 @@ impl Model {
             peak_hold_dbm: RSSI_MIN_DBM,
             packets: Vec::new(),
             selected_packet: None,
+            ook_bursts: Vec::new(),
+            selected_ook: None,
+            qr_from_ook: false,
             qr_frame_idx: 0,
             interlock: TxInterlock::new(),
             loot,
@@ -146,7 +161,9 @@ impl Model {
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             pre_nav: ListNav::detail(),
             pkt_nav: ListNav::table(),
+            ook_nav: ListNav::table(),
             detail_nav: ListNav::detail(),
+            ook_detail_nav: ListNav::detail(),
             adv_nav,
             tx_nav,
             help_nav,
@@ -263,6 +280,68 @@ impl Model {
         self.pkt_nav.set_len(self.packets.len());
     }
 
+    pub fn record_ook_burst(&mut self, burst: OokBurst) {
+        self.push_log(format!(
+            "OOK {}dBm Te={}us {}p {}",
+            burst.peak_rssi_dbm,
+            burst.profile.te_us,
+            burst.profile.pulse_count,
+            burst.profile.encoding.label()
+        ));
+        self.ook_bursts.insert(0, burst);
+        if self.ook_bursts.len() > MAX_OOK_BURSTS {
+            self.ook_bursts.pop();
+        }
+        self.ook_nav.set_len(self.ook_bursts.len());
+    }
+
+    pub fn apply_ook_decode(&mut self, burst_id: u64, decoded: Option<Rtl433Decode>) {
+        if let Some(d) = &decoded {
+            self.push_log(format!("rtl_433: {}", d.header_summary()));
+        }
+        for b in &mut self.ook_bursts {
+            if b.id == burst_id {
+                b.decode_pending = false;
+                b.rtl433 = decoded.clone();
+                break;
+            }
+        }
+        if let Some(sel) = &mut self.selected_ook {
+            if sel.id == burst_id {
+                sel.decode_pending = false;
+                sel.rtl433 = decoded;
+            }
+        }
+    }
+
+    pub fn ook_wave_view(&self) -> (String, Vec<WaveBar>) {
+        let Some(b) = &self.selected_ook else {
+            return (String::new(), Vec::new());
+        };
+        let bars = if b.profile.wave_bars.is_empty() {
+            build_wave_bars(&b.pulses, b.profile.te_us)
+        } else {
+            b.profile.wave_bars.clone()
+        };
+        let caption = format!(
+            "Logic Strip · {} · Te {} us",
+            b.profile.encoding.label(),
+            b.profile.te_us
+        );
+        (caption, bars)
+    }
+
+    fn toggle_ook_mode(&mut self) -> Vec<Effect> {
+        if self.preset.is_ook() {
+            self.preset = self.last_fsk_preset;
+        } else {
+            self.last_fsk_preset = self.preset;
+            self.preset = FifoPreset::OokAsync;
+        }
+        self.toast = self.preset.label().into();
+        vec![Effect::PresetChanged(self.preset)]
+    }
+
     pub fn set_band(&mut self, band: BandPreset) -> Vec<Effect> {
         if self.band == band {
             return Vec::new();
@@ -365,9 +444,18 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Packets => match key {
-                k if self.pkt_nav.key(k) => Vec::new(),
+                DeckKey::Soft(1) => self.toggle_ook_mode(),
+                k if self.preset.is_ook() && self.ook_nav.key(k) => Vec::new(),
+                k if !self.preset.is_ook() && self.pkt_nav.key(k) => Vec::new(),
                 DeckKey::Enter => {
-                    if let Some(p) = self.packets.get(self.pkt_nav.sel).cloned() {
+                    if self.preset.is_ook() {
+                        if let Some(b) = self.ook_bursts.get(self.ook_nav.sel).cloned() {
+                            self.selected_ook = Some(b);
+                            self.ook_detail_nav.set_len(6);
+                            self.ook_detail_nav.select(0);
+                            self.stack.push(View::OokDetail);
+                        }
+                    } else if let Some(p) = self.packets.get(self.pkt_nav.sel).cloned() {
                         self.selected_packet = Some(p);
                         self.detail_nav.set_len(5);
                         self.detail_nav.select(0);
@@ -376,7 +464,14 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Soft(2) => self.set_band(self.band.next()),
-                DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
+                DeckKey::Soft(4) => {
+                    if self.preset.is_ook() {
+                        if let Some(b) = self.ook_bursts.get(self.ook_nav.sel).cloned() {
+                            return vec![Effect::SaveOokBurst(Box::new(b))];
+                        }
+                    }
+                    vec![Effect::SaveSnapshot]
+                }
                 DeckKey::Soft(3) => {
                     self.open_advanced();
                     Vec::new()
@@ -388,6 +483,7 @@ impl Model {
                 DeckKey::Soft(1) => {
                     if self.selected_packet.is_some() {
                         self.qr_frame_idx = 0;
+                        self.qr_from_ook = false;
                         self.stack.push(View::Qr);
                     }
                     Vec::new()
@@ -416,6 +512,57 @@ impl Model {
                 k if self.detail_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
+            View::OokDetail => match key {
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if let Some(b) = self.selected_ook.clone() {
+                        vec![Effect::SaveOokBurst(Box::new(b))]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(1) => {
+                    if self.selected_ook.is_some() {
+                        self.qr_frame_idx = 0;
+                        self.qr_from_ook = true;
+                        self.stack.push(View::Qr);
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(2) => {
+                    if let Some(b) = &self.selected_ook {
+                        let detail = b.rtl433.as_ref().map_or_else(
+                            || {
+                                format!(
+                                    "{} Te {}us {}p",
+                                    b.profile.encoding.label(),
+                                    b.profile.te_us,
+                                    b.profile.pulse_count
+                                )
+                            },
+                            Rtl433Decode::telemetry_summary,
+                        );
+                        vec![Effect::PushHub(Target::new(
+                            Kind::Serial,
+                            format!(
+                                "{} {}dBm {}",
+                                format_mhz(b.freq_hz),
+                                b.peak_rssi_dbm,
+                                b.row_title()
+                            ),
+                            APP,
+                            detail,
+                        ))]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(3) => {
+                    self.open_advanced();
+                    Vec::new()
+                }
+                k if self.ook_detail_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
             View::Qr => match key {
                 DeckKey::Left => {
                     self.qr_frame_idx = self.qr_frame_idx.wrapping_sub(1);
@@ -426,17 +573,23 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Enter | DeckKey::Soft(4) => {
-                    if let Some(pkt) = self.selected_packet.clone() {
-                        vec![Effect::SaveSinglePacket(pkt)]
-                    } else {
-                        Vec::new()
+                    if self.qr_from_ook {
+                        if let Some(b) = self.selected_ook.clone() {
+                            return vec![Effect::SaveOokBurst(Box::new(b))];
+                        }
+                    } else if let Some(pkt) = self.selected_packet.clone() {
+                        return vec![Effect::SaveSinglePacket(pkt)];
                     }
+                    Vec::new()
                 }
                 _ => Vec::new(),
             },
             View::Advanced => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     self.preset = self.preset.next();
+                    if !self.preset.is_ook() {
+                        self.last_fsk_preset = self.preset;
+                    }
                     self.toast = self.preset.label().into();
                     vec![Effect::PresetChanged(self.preset)]
                 }
@@ -584,37 +737,61 @@ impl Model {
                 ..Default::default()
             },
             View::Packets => {
-                let table = Table::windowed(PKT_COLS, &self.pkt_nav, |i| {
-                    let p = &self.packets[i];
-                    let word = signal_word(p.rssi_dbm);
-                    let title = if p.ascii_preview().contains("SENS:") {
-                        "Sensor Telemetry"
-                    } else {
-                        "Radio Frame"
-                    };
-                    let sub = format!(
-                        "{word} ({} dBm) · {}",
-                        p.rssi_dbm,
-                        fit_px(&p.ascii_preview(), 150)
-                    );
-                    Row::new([title.to_string()]).sub(sub).badge(
-                        if p.crc_ok { "[OK]" } else { "[BAD]" },
-                        if p.crc_ok { Tone::Ok } else { Tone::Warn },
-                    )
-                })
-                .header(format!(
-                    "{} Packets ({})",
-                    self.band.antenna_label(),
-                    self.packets.len()
-                ))
-                .badge(270, 40)
-                .empty("No packets heard yet");
+                let is_ook = self.preset.is_ook();
+                let mode_key = Softkey::new(if is_ook { "FSK" } else { "OOK" }).active(is_ook);
+                let table = if is_ook {
+                    Table::windowed(PKT_COLS, &self.ook_nav, |i| {
+                        let b = &self.ook_bursts[i];
+                        let (badge, tone) = match b.badge() {
+                            OokBadge::Rtl433 => ("[RTL]", Tone::Ok),
+                            OokBadge::Decoding => ("[..]", Tone::Dim),
+                            OokBadge::FixedPwm => ("[PWM]", Tone::Accent),
+                            OokBadge::Raw => ("[OOK]", Tone::Dim),
+                        };
+                        Row::new([b.row_title()])
+                            .sub(fit_px(&b.row_subtitle(), 252))
+                            .badge(badge, tone)
+                    })
+                    .header(format!(
+                        "{} OOK Bursts ({})",
+                        self.band.antenna_label(),
+                        self.ook_bursts.len()
+                    ))
+                    .badge(266, 44)
+                    .empty("Listening for OOK pulses above squelch")
+                } else {
+                    Table::windowed(PKT_COLS, &self.pkt_nav, |i| {
+                        let p = &self.packets[i];
+                        let word = signal_word(p.rssi_dbm);
+                        let title = if p.ascii_preview().contains("SENS:") {
+                            "Sensor Telemetry"
+                        } else {
+                            "Radio Frame"
+                        };
+                        let sub = format!(
+                            "{word} ({} dBm) · {}",
+                            p.rssi_dbm,
+                            fit_px(&p.ascii_preview(), 150)
+                        );
+                        Row::new([title.to_string()]).sub(sub).badge(
+                            if p.crc_ok { "[OK]" } else { "[BAD]" },
+                            if p.crc_ok { Tone::Ok } else { Tone::Warn },
+                        )
+                    })
+                    .header(format!(
+                        "{} Packets ({})",
+                        self.band.antenna_label(),
+                        self.packets.len()
+                    ))
+                    .badge(270, 40)
+                    .empty("No packets heard yet")
+                };
                 Screen {
-                    title: "Packets".into(),
+                    title: if is_ook { "OOK Pulse" } else { "Packets" }.into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        mode_key,
                         Softkey::new("Band"),
                         Softkey::new("Adv"),
                         Softkey::new("Save"),
@@ -665,25 +842,143 @@ impl Model {
                     ..Default::default()
                 }
             }
-            View::Qr => {
-                let body = self
-                    .selected_packet
+            View::OokDetail => {
+                let items = self
+                    .selected_ook
                     .as_ref()
-                    .and_then(|p| {
-                        let json = serde_json::to_vec(p).ok()?;
-                        let preview = format!("{}M {}dBm {}", format_mhz(p.freq_hz), p.rssi_dbm, p.hex_preview());
-                        cz_kit::qr::build_qr_view(
-                            "Sub-GHz Packet QR",
-                            p.preset.label(),
-                            "subghz_pkt.json",
-                            &json,
-                            self.qr_frame_idx,
-                            &preview,
-                        )
-                        .ok()
-                        .map(|(qv, _)| Body::Qr(qv))
+                    .map(|b| {
+                        let proto = if let Some(d) = &b.rtl433 {
+                            Kv::new("Protocol", d.header_summary()).tone(Tone::Ok)
+                        } else if b.decode_pending {
+                            Kv::new("Protocol", "Decoding via rtl_433...").tone(Tone::Accent)
+                        } else {
+                            Kv::new("Protocol", "Native Pulse Profile").tone(Tone::Dim)
+                        };
+                        let decoded = if let Some(d) = &b.rtl433 {
+                            Kv::new("Decoded", d.telemetry_summary()).tone(Tone::Ok)
+                        } else if let Some(fc) = b.profile.fixed_code {
+                            Kv::new(
+                                "Decoded",
+                                format!("{} (x{} repeats)", FixedCode24::hex(fc), fc.repeats),
+                            )
+                            .tone(Tone::Accent)
+                        } else {
+                            Kv::new("Decoded", "No rtl_433 match").tone(Tone::Dim)
+                        };
+                        let fixed = if let Some(fc) = b.profile.fixed_code {
+                            Kv::new(
+                                "Fixed24",
+                                format!("{} · x{} frames", FixedCode24::hex(fc), fc.repeats),
+                            )
+                            .tone(Tone::Ok)
+                        } else {
+                            Kv::new("Fixed24", "-").tone(Tone::Dim)
+                        };
+                        vec![
+                            proto,
+                            decoded,
+                            Kv::new(
+                                "Timing",
+                                format!(
+                                    "Te {} us · {}p · {:.1} ms",
+                                    b.profile.te_us, b.profile.pulse_count, b.profile.duration_ms
+                                ),
+                            ),
+                            Kv::new(
+                                "Encoding",
+                                format!(
+                                    "{} (~{} Bd)",
+                                    b.profile.encoding.label(),
+                                    b.profile.baud_est
+                                ),
+                            )
+                            .tone(Tone::Accent),
+                            fixed,
+                            Kv::new(
+                                "RF",
+                                format!(
+                                    "{} MHz · {} dBm ({})",
+                                    format_mhz(b.freq_hz),
+                                    b.peak_rssi_dbm,
+                                    signal_word(b.peak_rssi_dbm)
+                                ),
+                            ),
+                        ]
                     })
-                    .unwrap_or_else(|| Body::Detail(Detail::windowed("No Packet", &self.detail_nav, &[])));
+                    .unwrap_or_default();
+                Screen {
+                    title: "OOK Frame".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("QR").enabled(self.selected_ook.is_some()),
+                        Softkey::new("ToHub"),
+                        Softkey::new("Adv"),
+                        Softkey::new("Save"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed("OOK Pulse Profile", &self.ook_detail_nav, &items)
+                            .key_w(58),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::Qr => {
+                let body = if self.qr_from_ook {
+                    self.selected_ook
+                        .as_ref()
+                        .and_then(|b| {
+                            let json = b.qr_summary_json();
+                            let tag = b
+                                .rtl433
+                                .as_ref()
+                                .map_or_else(|| b.profile.encoding.label(), |d| d.model.as_str());
+                            let preview = b.row_title();
+                            cz_kit::qr::build_qr_view(
+                                "Sub-GHz OOK QR",
+                                tag,
+                                "subghz_ook.json",
+                                &json,
+                                self.qr_frame_idx,
+                                &preview,
+                            )
+                            .ok()
+                            .map(|(qv, _)| Body::Qr(qv))
+                        })
+                        .unwrap_or_else(|| {
+                            Body::Detail(Detail::windowed(
+                                "No OOK Burst",
+                                &self.ook_detail_nav,
+                                &[],
+                            ))
+                        })
+                } else {
+                    self.selected_packet
+                        .as_ref()
+                        .and_then(|p| {
+                            let json = serde_json::to_vec(p).ok()?;
+                            let preview = format!(
+                                "{}M {}dBm {}",
+                                format_mhz(p.freq_hz),
+                                p.rssi_dbm,
+                                p.hex_preview()
+                            );
+                            cz_kit::qr::build_qr_view(
+                                "Sub-GHz Packet QR",
+                                p.preset.label(),
+                                "subghz_pkt.json",
+                                &json,
+                                self.qr_frame_idx,
+                                &preview,
+                            )
+                            .ok()
+                            .map(|(qv, _)| Body::Qr(qv))
+                        })
+                        .unwrap_or_else(|| {
+                            Body::Detail(Detail::windowed("No Packet", &self.detail_nav, &[]))
+                        })
+                };
                 Screen {
                     title: "QR Share".into(),
                     chips,
@@ -730,12 +1025,24 @@ impl Model {
                         Tone::Ok
                     }),
                     Kv::new(
-                        "Last Hex",
-                        self.selected_packet
-                            .as_ref()
-                            .or_else(|| self.packets.first())
-                            .map(|p| p.hex_preview())
-                            .unwrap_or_else(|| "-".into()),
+                        if self.preset.is_ook() {
+                            "Last OOK"
+                        } else {
+                            "Last Hex"
+                        },
+                        if self.preset.is_ook() {
+                            self.selected_ook
+                                .as_ref()
+                                .or_else(|| self.ook_bursts.first())
+                                .map(OokBurst::row_title)
+                                .unwrap_or_else(|| "-".into())
+                        } else {
+                            self.selected_packet
+                                .as_ref()
+                                .or_else(|| self.packets.first())
+                                .map(|p| p.hex_preview())
+                                .unwrap_or_else(|| "-".into())
+                        },
                     ),
                 ];
                 for (i, l) in self.logs.iter().rev().take(4).enumerate() {
@@ -929,5 +1236,49 @@ mod tests {
         assert_eq!(m.view(), View::BandActivity);
         assert_eq!(eff, vec![Effect::StartWorker]);
         assert_eq!(m.on_key(DeckKey::Soft(0)), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn ook_mode_toggles_decodes_renders_wave_and_qr() {
+        let mut m = Model::new(
+            true,
+            PreflightCheck::ok(ExpectedHardware::Cc1101Subghz),
+            false,
+            None,
+        );
+        for b in crate::ook::demo_ook_bursts(m.band).into_iter().rev() {
+            m.record_ook_burst(b);
+        }
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.view(), View::Packets);
+        let eff = m.on_key(DeckKey::Soft(1));
+        assert_eq!(eff, vec![Effect::PresetChanged(FifoPreset::OokAsync)]);
+        assert!(m.preset.is_ook());
+
+        let first_id = m.ook_bursts[0].id;
+        m.apply_ook_decode(
+            first_id,
+            Some(Rtl433Decode {
+                model: "Nexus-TH".into(),
+                id: Some("42".into()),
+                channel: Some("1".into()),
+                battery_ok: Some(true),
+                temperature_c: Some(21.5),
+                humidity: Some(58.0),
+                ..Default::default()
+            }),
+        );
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::OokDetail);
+        let detail_txt = m.render().text();
+        assert!(detail_txt.contains("Nexus-TH"), "{detail_txt}");
+        assert!(detail_txt.contains("21.5 C"), "{detail_txt}");
+        let (caption, bars) = m.ook_wave_view();
+        assert!(caption.contains("Logic Strip"), "{caption}");
+        assert!(!bars.is_empty());
+
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.view(), View::Qr);
+        assert!(m.render().qr().is_some());
     }
 }
