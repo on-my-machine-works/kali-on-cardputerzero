@@ -281,6 +281,38 @@ pub struct FerryFileEntry {
     pub modified_unix: u64,
 }
 
+impl FerryFileEntry {
+    /// The folder, without the parts that all sessions share.
+    #[cfg(feature = "slint")]
+    fn place(&self) -> Option<String> {
+        let (folder, _) = self.rel_display.rsplit_once('/')?;
+        let folder = folder.strip_prefix("sessions/").unwrap_or(folder);
+        Some(folder.replacen("/artifacts", "", 1))
+    }
+}
+
+/// `place/name` in `budget` pixels. The place gets shorter first, from its start: the
+/// times at the end tell sessions apart.
+#[cfg(feature = "slint")]
+fn shown_name(place: Option<&str>, name: &str, budget: i32) -> String {
+    use flipper_ui::font::{ascii, fit_in, ROW};
+    let fits = |text: &str| i32::from(ROW.text_width(text)) <= budget;
+    let name = ascii(name);
+    if let Some(place) = place.map(ascii) {
+        let whole = format!("{place}/{name}");
+        if fits(&whole) {
+            return whole;
+        }
+        for (at, _) in place.char_indices().skip(1) {
+            let cut = format!("..{}/{name}", &place[at..]);
+            if fits(&cut) {
+                return cut;
+            }
+        }
+    }
+    fit_in(&ROW, &name, budget)
+}
+
 fn walk_ferry_tree(
     root: &Path,
     active_prefix: Option<&str>,
@@ -815,7 +847,7 @@ impl QrFerryScreen {
     }
 
     pub fn rows(&self) -> Vec<flipper_ui::ui::DetailRow> {
-        use flipper_ui::font::{ascii, fit_in, ROW};
+        use flipper_ui::font::ROW;
         use flipper_ui::theme::metric::MARGIN_H;
         use flipper_ui::ui::DetailRow;
 
@@ -843,6 +875,10 @@ impl QrFerryScreen {
             out.push(make(3, empty, "", true));
             return out;
         }
+        let mut named = std::collections::HashMap::<&str, usize>::new();
+        for entry in &self.entries {
+            *named.entry(&entry.file_name).or_default() += 1;
+        }
         for entry in &self.entries {
             let prefix = if entry.oversized && entry.in_ram {
                 "[>4KB TMP] "
@@ -861,7 +897,8 @@ impl QrFerryScreen {
             let name_budget =
                 (room - i32::from(ROW.text_width(prefix)) - i32::from(ROW.text_width(&tail)))
                     .max(24);
-            let shown_name = fit_in(&ROW, &ascii(&entry.file_name), name_budget);
+            let place = entry.place().filter(|_| named[entry.file_name.as_str()] > 1);
+            let shown_name = shown_name(place.as_deref(), &entry.file_name, name_budget);
             let label = format!("{prefix}{shown_name}{tail}");
             out.push(make(11, &label, "", entry.oversized));
         }
@@ -1246,6 +1283,30 @@ mod tests {
         screen.handle_key(FlipperKey::Up);
         screen.handle_key(FlipperKey::Ok);
         assert!(screen.take_notice().expect("a reason").starts_with("Read error"));
+    }
+
+    #[test]
+    fn files_with_one_name_show_their_session() {
+        let screen = browser(&[
+            ("sessions/ops-20261222-1643/REPORT.md", 900),
+            ("sessions/ops-20261223-0911/REPORT.md", 900),
+            ("sessions/ops-20261223-0911/artifacts/notes/a.md", 40),
+            ("notes/a.md", 40),
+            ("radio/one.sub", 100),
+        ]);
+        let labels: Vec<String> = screen.rows()[1..].iter().map(|r| r.label.to_string()).collect();
+        assert_eq!(
+            labels,
+            [
+                "ops-20261222-1643/REPORT.md (900 B)",
+                "ops-20261223-0911/REPORT.md (900 B)",
+                "ops-20261223-0911/notes/a.md (40 B)",
+                "notes/a.md (40 B)",
+                "one.sub (100 B)",
+            ]
+        );
+        let cut = shown_name(Some("ops-20261223-0911"), "REPORT.md", 100);
+        assert!(cut.starts_with("..") && cut.ends_with("0911/REPORT.md"), "{cut}");
     }
 
     #[test]
