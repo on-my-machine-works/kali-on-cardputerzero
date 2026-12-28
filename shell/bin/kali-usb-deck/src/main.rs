@@ -77,6 +77,9 @@ fn main() -> Result<(), slint::PlatformError> {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ir_arsenal::parse_flipper_ir;

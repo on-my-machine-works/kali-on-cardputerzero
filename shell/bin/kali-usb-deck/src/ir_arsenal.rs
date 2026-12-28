@@ -20,17 +20,116 @@ pub(crate) struct IrSignal {
     pub(crate) label: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IrFile {
+    pub(crate) path: PathBuf,
+    pub(crate) in_ram: bool,
+}
+
+impl IrFile {
+    fn display_label(&self) -> String {
+        let name = file_label(&self.path);
+        if self.in_ram {
+            format!("{name} [TMP]")
+        } else {
+            name
+        }
+    }
+}
+
 pub struct IrArsenal {
-    files: Vec<PathBuf>,
+    files: Vec<IrFile>,
     file_idx: usize,
     signals: Vec<IrSignal>,
     status_msg: Arc<Mutex<String>>,
     busy: Arc<Mutex<bool>>,
-    reload: Arc<Mutex<bool>>,
+    reload: Arc<Mutex<Option<bool>>>,
     tx_dev: Option<String>,
     rx_dev: Option<String>,
     passive: fn() -> bool,
 }
+
+fn user_ir_dir() -> PathBuf {
+    std::env::var_os("CZ_IR_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| flipctl_app::xdg::user_home().join("ir"))
+}
+
+fn list_ir_in(dir: &Path, in_ram: bool, dedup_names: bool, out: &mut Vec<IrFile>) {
+    if !dedup_names
+        && fs::symlink_metadata(dir)
+            .map(|m| m.file_type().is_symlink() || !m.is_dir())
+            .unwrap_or(true)
+    {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut local = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let ok_ext =
+            path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ir"));
+        if !ok_ext {
+            continue;
+        }
+        if dedup_names && out.iter().any(|f| !f.in_ram && f.path.file_name() == path.file_name()) {
+            continue;
+        }
+        local.push(IrFile { path, in_ram });
+    }
+    local.sort_by(|a, b| a.path.cmp(&b.path));
+    out.extend(local);
+}
+
+pub(crate) fn discover_ir_files_from(
+    ram_ir: &Path,
+    home_ir: &Path,
+    sys_dirs: &[&Path],
+) -> Vec<IrFile> {
+    let mut out = Vec::new();
+    list_ir_in(ram_ir, true, false, &mut out);
+    list_ir_in(home_ir, false, false, &mut out);
+    for sys_dir in sys_dirs {
+        list_ir_in(sys_dir, false, true, &mut out);
+    }
+    out
+}
+
+pub(crate) fn save_learned_pulses(
+    pulses: &[u32],
+    ts: u64,
+) -> std::io::Result<(PathBuf, String, bool)> {
+    let in_ram = cz_hub::loot::is_vault_locked();
+    let target_dir = if in_ram { cz_hub::loot::tmpfs_base().join("ir") } else { user_ir_dir() };
+    let name = format!("Learned_{ts}");
+    let data: Vec<String> = pulses.iter().map(u32::to_string).collect();
+    let block = format!(
+        "#\nname: {name}\ntype: raw\nfrequency: 38000\nduty_cycle: 0.330000\ndata: {}\n",
+        data.join(" ")
+    );
+    let hdr = "Filetype: IR signals file\nVersion: 1\n";
+    let out_path = target_dir.join("learned.ir");
+    let content = match std::fs::symlink_metadata(&out_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        Ok(meta) if meta.is_file() => {
+            let prev = cz_hub::loot::read_nofollow_to_string(&out_path)?;
+            let body = prev.strip_prefix(hdr).unwrap_or(&prev).trim_start_matches('\n');
+            format!("{hdr}{block}{body}")
+        }
+        _ => format!("{hdr}{block}"),
+    };
+    let path = cz_hub::loot::atomic_write_private(&target_dir, "learned.ir", content.as_bytes())?;
+    Ok((path, name, in_ram))
+}
+
+use std::fs;
 
 impl IrArsenal {
     pub fn new() -> Self {
@@ -41,7 +140,7 @@ impl IrArsenal {
             signals: Vec::new(),
             status_msg: Arc::new(Mutex::new(String::new())),
             busy: Arc::new(Mutex::new(false)),
-            reload: Arc::new(Mutex::new(false)),
+            reload: Arc::new(Mutex::new(None)),
             tx_dev,
             rx_dev,
             passive: passive::active,
@@ -51,10 +150,12 @@ impl IrArsenal {
     }
 
     fn rescan(&mut self) {
-        let home_ir = flipctl_app::xdg::user_home().join("ir").to_string_lossy().into_owned();
-        self.files = scan_files(
-            &[&home_ir, "/usr/share/czctl/payloads", "/usr/share/flipctl/payloads"],
-            &["ir"],
+        let ram_ir = cz_hub::loot::tmpfs_base().join("ir");
+        let home_ir = user_ir_dir();
+        self.files = discover_ir_files_from(
+            &ram_ir,
+            &home_ir,
+            &[Path::new("/usr/share/czctl/payloads"), Path::new("/usr/share/flipctl/payloads")],
         );
         if self.file_idx >= self.files.len() {
             self.file_idx = 0;
@@ -62,7 +163,7 @@ impl IrArsenal {
         self.signals = self
             .files
             .get(self.file_idx)
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|f| cz_hub::loot::read_nofollow_to_string(&f.path).ok())
             .map(|s| parse_flipper_ir(&s))
             .unwrap_or_default();
     }
@@ -126,37 +227,29 @@ impl IrArsenal {
         std::thread::spawn(move || {
             match lirc_capture_raw(&rx_path, Duration::from_secs(6)) {
                 Ok(pulses) => {
-                    let ir_dir = flipctl_app::xdg::user_home().join("ir");
-                    let _ = std::fs::create_dir_all(&ir_dir);
                     let ts = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() % 100_000)
                         .unwrap_or(0);
-                    let name = format!("Learned_{ts}");
-                    let data: Vec<String> = pulses.iter().map(u32::to_string).collect();
-                    let block = format!(
-                        "#\nname: {name}\ntype: raw\nfrequency: 38000\nduty_cycle: 0.330000\ndata: {}\n",
-                        data.join(" ")
-                    );
-                    let out_path = ir_dir.join("learned.ir");
-                    let hdr = "Filetype: IR signals file\nVersion: 1\n";
-                    // Prepend newest learned signal so Row 1 (`signals[0]`) is always the latest capture!
-                    let saved = if out_path.exists() {
-                        let prev = std::fs::read_to_string(&out_path).unwrap_or_default();
-                        let body = prev.strip_prefix(hdr).unwrap_or(&prev).trim_start_matches('\n');
-                        std::fs::write(&out_path, format!("{hdr}{block}{body}"))
-                    } else {
-                        std::fs::write(&out_path, format!("{hdr}{block}"))
-                    };
+                    let saved = save_learned_pulses(&pulses, ts);
+                    let mut saved_ram = None;
                     if let Ok(mut m) = msg.lock() {
-                        *m = if saved.is_ok() {
-                            format!("Saved {name}")
-                        } else {
-                            "Save err ~/ir".into()
-                        };
+                        match saved {
+                            Ok((_, name, in_ram)) => {
+                                saved_ram = Some(in_ram);
+                                *m = if in_ram {
+                                    format!("Saved {name} [TMP]")
+                                } else {
+                                    format!("Saved {name}")
+                                };
+                            }
+                            Err(_) => *m = "Save err".into(),
+                        }
                     }
-                    if let Ok(mut r) = reload.lock() {
-                        *r = true;
+                    if let Some(in_ram) = saved_ram {
+                        if let Ok(mut r) = reload.lock() {
+                            *r = Some(in_ram);
+                        }
                     }
                 }
                 Err(e) => {
@@ -178,7 +271,7 @@ impl App for IrArsenal {
         let cur_file = self
             .files
             .get(self.file_idx)
-            .map(|p| file_label(p))
+            .map(IrFile::display_label)
             .unwrap_or_else(|| "no .ir files".into());
         let hw = match (&self.tx_dev, &self.rx_dev) {
             (Some(_), Some(_)) => "TX+RX OK",
@@ -189,7 +282,13 @@ impl App for IrArsenal {
         let note = self.status_msg.lock().map(|m| m.clone()).unwrap_or_default();
         // Keep header strictly 1 row (`Row 0`) so signal indices (`Row 1..N`) NEVER shift
         // when `status_msg` updates after `Learn` or `Send`!
-        let top_status = if note.is_empty() { hw.to_string() } else { note };
+        let top_status = if !note.is_empty() {
+            note
+        } else if cz_hub::loot::is_vault_locked() {
+            format!("{hw} TMP")
+        } else {
+            hw.to_string()
+        };
         let mut items = vec![item(format!("File: {cur_file}")).status(top_status)];
         if self.signals.is_empty() {
             items.push(item("No signals").dim());
@@ -217,11 +316,14 @@ impl App for IrArsenal {
     }
 
     fn tick(&mut self, _: &mut Ui) {
-        let need =
-            self.reload.lock().map(|mut r| std::mem::replace(&mut *r, false)).unwrap_or(false);
-        if need {
+        let need = self.reload.lock().ok().and_then(|mut r| r.take());
+        if let Some(in_ram) = need {
             self.rescan();
-            if let Some(pos) = self.files.iter().position(|p| file_label(p) == "learned.ir") {
+            if let Some(pos) = self
+                .files
+                .iter()
+                .position(|f| f.in_ram == in_ram && file_label(&f.path) == "learned.ir")
+            {
                 self.file_idx = pos;
                 self.rescan();
             }
@@ -673,5 +775,44 @@ mod tests {
 
         app.passive = || false;
         assert_eq!(app.buttons()[4], "Send");
+    }
+
+    #[test]
+    fn locked_vault_routes_learned_ir_to_tmpfs_with_0600_and_lists_both() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _g = crate::TEST_ENV_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!("cz-ir-loot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home_ir = base.join("home-ir");
+        let tmp_loot = base.join("tmp-loot");
+        std::env::set_var("CZ_IR_DIR", &home_ir);
+        std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmp_loot);
+
+        std::env::set_var("CZ_MOCK_VAULT", "open");
+        let (p_open, _, in_ram) = save_learned_pulses(&[9000, 4500, 560], 101).unwrap();
+        assert!(!in_ram);
+        assert_eq!(p_open, home_ir.join("learned.ir"));
+        assert_eq!(std::fs::metadata(&p_open).unwrap().permissions().mode() & 0o777, 0o600);
+
+        std::env::set_var("CZ_MOCK_VAULT", "locked");
+        let (p_lock, _, in_ram) = save_learned_pulses(&[2400, 600, 1200], 202).unwrap();
+        assert!(in_ram);
+        assert_eq!(p_lock, tmp_loot.join("ir/learned.ir"));
+        assert_eq!(std::fs::metadata(&p_lock).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(
+            !std::fs::read_to_string(&p_open).unwrap().contains("Learned_202"),
+            "persisted ~/ir/learned.ir must stay untouched while locked"
+        );
+
+        let found = discover_ir_files_from(&tmp_loot.join("ir"), &home_ir, &[]);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].display_label(), "learned.ir [TMP]");
+        assert_eq!(found[1].display_label(), "learned.ir");
+
+        std::env::remove_var("CZ_MOCK_VAULT");
+        std::env::remove_var("CZ_IR_DIR");
+        std::env::remove_var("CZ_LOOT_TMPFS_DIR");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
