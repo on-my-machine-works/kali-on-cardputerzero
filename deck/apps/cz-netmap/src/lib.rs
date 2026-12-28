@@ -107,7 +107,7 @@ impl Inner {
                 }
                 Effect::Publish(ts) => {
                     if let Err(e) = self.hub.push_many(ts) {
-                        self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 17);
+                        self.model.toast = format!("Hub: {e}");
                     }
                 }
                 Effect::FocusInput { prompt, initial } => {
@@ -116,9 +116,6 @@ impl Inner {
                         c.set_input_prompt(prompt.into());
                         c.set_input_text(initial.as_str().into());
                         c.set_input_active(true);
-                    }
-                    if !initial.is_empty() {
-                        self.model.input_edited(&initial);
                     }
                 }
                 Effect::Quit => cz_kit::shutdown::quit(),
