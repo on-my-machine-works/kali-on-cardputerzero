@@ -1,6 +1,7 @@
 //! System Monitor (`kali-usb-deck --sysmon`): four live pages (CPU, Memory, Graph, Procs)
 //! read directly from `/proc` and `/sys` once per second.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -15,7 +16,9 @@ const TICK: Duration = Duration::from_secs(1);
 /// Over less time than this, one jiffy reads as several percent.
 const SHORTEST_SPAN: Duration = Duration::from_millis(500);
 const HISTORY: usize = theme::PANEL_W as usize - 6;
-const WINDOW: usize = theme::count::DETAIL_VISIBLE_ROWS_BARE as usize;
+/// The rows under the heading.
+const WINDOW: usize = theme::count::DETAIL_VISIBLE_ROWS as usize;
+const PROCS: usize = 24;
 const PANEL_W: usize = theme::PANEL_W as usize;
 const TOP: usize = 13;
 
@@ -259,7 +262,7 @@ impl Monitor {
         self.page = page;
         self.scroll = 0;
         if page == View::Procs {
-            self.proc_load.clear();
+            // The last reading stays until there is a new one.
             self.procs = self.scanner.scan();
             self.scanned = Instant::now();
         }
@@ -299,9 +302,26 @@ impl Monitor {
                 ))
             })
             .collect();
-        charged.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.cmp(&a.3)));
+        sort_processes(&mut charged);
         self.proc_load = charged;
         self.procs = procs;
+    }
+
+    /// The scroll position that shows the last row.
+    fn end(&self) -> usize {
+        self.rows_last.saturating_sub(WINDOW)
+    }
+
+    fn scroll(&mut self, key: Key) {
+        let last = self.end();
+        match key {
+            Key::Down => self.scroll = (self.scroll + 1).min(last),
+            Key::Up => self.scroll = self.scroll.saturating_sub(1),
+            _ => {
+                let to = key.flipper().jump(self.scroll as i32, last as i32, WINDOW as i32);
+                self.scroll = to.map_or(self.scroll, |to| to as usize);
+            }
+        }
     }
 
     fn push(&mut self, cpu_now: i32) {
@@ -326,6 +346,11 @@ impl Monitor {
     fn mem_percent(&self) -> i32 {
         self.mem_history.last().copied().unwrap_or(0)
     }
+}
+
+/// The busiest first. Equal ones have a fixed order, or they would swap places each second.
+fn sort_processes(charged: &mut [(u32, String, i32, u64)]) {
+    charged.sort_by_key(|(pid, _, load, rss)| (Reverse(*load), Reverse(*rss), *pid));
 }
 
 enum Row {
@@ -432,7 +457,7 @@ fn procs_rows(m: &Monitor) -> (String, Vec<Row>) {
     let rows: Vec<Row> = m
         .proc_load
         .iter()
-        .take(24)
+        .take(PROCS)
         .map(|(_, name, pct, rss)| Row::Pair(name.clone(), format!("{pct}% {}", size(*rss))))
         .collect();
     let rows = if rows.is_empty() {
@@ -523,7 +548,7 @@ fn draw(ui: &SysmonWindow, m: &mut Monitor) {
         View::Graph => unreachable!("the picture is drawn above"),
     };
     m.rows_last = rows.len();
-    m.scroll = m.scroll.min(rows.len().saturating_sub(WINDOW));
+    m.scroll = m.scroll.min(m.end());
     let offset = m.scroll;
     ui.set_heading(title.into());
     ui.set_offset(offset as i32);
@@ -578,22 +603,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
             return;
         }
         let mut m = pressed.borrow_mut();
-        let last = m.rows_last.saturating_sub(WINDOW);
-        if let Some(to) = key.flipper().jump(m.scroll as i32, last as i32, WINDOW as i32) {
-            m.scroll = to as usize;
-        }
         match key {
             Key::Escape | Key::Back => {
                 let _ = slint::quit_event_loop();
                 return;
             }
-            Key::Down => m.scroll = (m.scroll + 1).min(last),
-            Key::Up => m.scroll = m.scroll.saturating_sub(1),
-            _ => {
-                let page = page_for(key, m.page);
-                m.show(page);
-            }
+            _ => {}
         }
+        m.scroll(key);
+        let page = page_for(key, m.page);
+        m.show(page);
         draw(&ui, &mut m);
     });
 
@@ -648,6 +667,56 @@ mod tests {
         m.scanned -= TICK;
         m.tick();
         assert!(!m.proc_load.is_empty());
+
+        // The other pages do not lose it.
+        m.show(View::Cpu);
+        m.show(View::Procs);
+        assert!(!m.proc_load.is_empty(), "the last reading until the next one");
+    }
+
+    #[test]
+    fn equal_processes_keep_their_order() {
+        let of = |pid: u32, load: i32, rss: u64| (pid, format!("p{pid}"), load, rss);
+        let mut one = vec![of(9, 0, 50), of(3, 0, 50), of(5, 2, 10), of(4, 0, 90)];
+        let mut two = one.clone();
+        two.reverse();
+        sort_processes(&mut one);
+        sort_processes(&mut two);
+        assert_eq!(one, two);
+        assert_eq!(one.iter().map(|p| p.0).collect::<Vec<_>>(), [5, 4, 3, 9]);
+    }
+
+    #[test]
+    fn the_last_row_of_every_page_can_be_seen() {
+        let window = flipctl_app::render::panel();
+        let ui = SysmonWindow::new().expect("create SysmonWindow");
+        ui.show().expect("show");
+        let mut m = Monitor::new();
+        m.push(0);
+        let temps = |last: &str| vec![("cpu-thermal".to_string(), 50), (last.to_string(), 51)];
+        let procs = |last: &str| {
+            let name = |i: usize| if i + 1 == PROCS { last.to_string() } else { format!("p{i}") };
+            (0..PROCS).map(|i| (i as u32, name(i), 0, 0)).collect::<Vec<_>>()
+        };
+        for page in [View::Memory, View::Procs] {
+            m.show(page);
+            let mut frames = Vec::new();
+            for (last, key) in [("first", Key::Up), ("first", Key::End), ("other", Key::End)] {
+                (m.temps, m.proc_load) = (temps(last), procs(last));
+                draw(&ui, &mut m);
+                (0..40).for_each(|_| m.scroll(Key::Up));
+                m.scroll(key);
+                draw(&ui, &mut m);
+                // A refresh leaves the page where it is.
+                let was = m.scroll;
+                draw(&ui, &mut m);
+                assert_eq!(m.scroll, was);
+                frames.push(flipctl_app::render::frame(&window));
+            }
+            assert_eq!(m.scroll + WINDOW, m.rows_last);
+            assert!(frames[1] != frames[0], "it scrolls");
+            assert!(frames[1] != frames[2], "the last row is on the panel at the end");
+        }
     }
 
     #[test]
