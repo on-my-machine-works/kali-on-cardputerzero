@@ -200,6 +200,8 @@ pub struct State {
     pub probe: Option<ProbeResult>,
     pub dual_read: Option<DualReadReport>,
     pub dual_read_error: Option<String>,
+    /// The chip that was on the clip when the dual-read started.
+    read_chip: Option<ChipInfo>,
     pub partitions: Vec<PartitionEntry>,
     pub binwalk_error: Option<String>,
     pub last_saved: Option<PathBuf>,
@@ -220,6 +222,8 @@ impl Default for State {
         Self::new()
     }
 }
+
+const MAPPING: &str = "binwalk";
 
 impl State {
     pub const BUS_COLUMNS: &'static [(&'static str, u32, u32, bool)] = &[
@@ -247,6 +251,7 @@ impl State {
             probe: None,
             dual_read: None,
             dual_read_error: None,
+            read_chip: None,
             partitions: Vec::new(),
             binwalk_error: None,
             last_saved: None,
@@ -287,13 +292,56 @@ impl State {
         }
     }
 
+    /// The chip that the dump is from. The clip can be on another one by now.
+    fn dump_chip(&self) -> Option<&ChipInfo> {
+        self.read_chip.as_ref().or(self.chip_info())
+    }
+
+    fn forget_map(&mut self) {
+        self.partitions.clear();
+        self.binwalk_error = None;
+        self.map_nav.set_len(0);
+    }
+
+    fn forget_dump(&mut self) {
+        self.dual_read = None;
+        self.dual_read_error = None;
+        self.read_chip = None;
+        self.read_nav.set_len(0);
+        self.forget_map();
+    }
+
+    fn begin(&mut self, progress: &str) {
+        self.busy = true;
+        self.progress = progress.into();
+    }
+
+    pub fn begin_probe(&mut self) {
+        self.begin("probe");
+        self.probe = None;
+    }
+
+    pub fn begin_dual_read(&mut self) {
+        self.forget_dump();
+        self.read_chip = self.chip_info().cloned();
+        self.begin("read 1/2");
+    }
+
+    pub fn begin_scan(&mut self) {
+        self.forget_map();
+        self.begin(MAPPING);
+    }
+
     /// Apply probe result from Step 2.
     pub fn apply_probe(&mut self, result: ProbeResult) {
         self.busy = false;
         self.progress.clear();
         match &result {
             ProbeResult::Found(c) => {
-                self.toast = format!("Found {}", fit(&c.name, 11));
+                self.toast = format!("Found {}", c.name);
+                if self.read_chip.as_ref().is_some_and(|read| read != c) {
+                    self.forget_dump();
+                }
             }
             ProbeResult::NotFound(_) => {
                 self.toast = "No chip found".into();
@@ -311,13 +359,11 @@ impl State {
         self.busy = false;
         self.progress.clear();
         self.dual_read_error = None;
+        self.forget_map();
         if report.matched {
             self.toast = "SHA-256 MATCH".into();
         } else {
             self.toast = "MISMATCH: check clip".into();
-            // Clear stale partition map if a re-read failed verification.
-            self.partitions.clear();
-            self.map_nav.set_len(0);
             if self.step == Step::Map {
                 self.step = Step::DualRead;
             }
@@ -330,7 +376,7 @@ impl State {
     pub fn apply_dual_read_error(&mut self, err: String) {
         self.busy = false;
         self.progress.clear();
-        self.dual_read = None;
+        self.forget_dump();
         self.dual_read_error = Some(err);
         self.toast = "Dual-read failed".into();
         self.read_nav.set_len(self.read_kvs().len());
@@ -414,8 +460,15 @@ impl State {
     }
 
     fn sync_selected_programmer(&mut self) {
-        if let Some(&p) = ProgrammerPreset::ALL.get(self.bus_nav.sel) {
+        let Some(&p) = ProgrammerPreset::ALL.get(self.bus_nav.sel) else {
+            return;
+        };
+        if p != self.programmer {
             self.programmer = p;
+            // Another programmer has another chip on it.
+            self.probe = None;
+            self.probe_nav.set_len(0);
+            self.forget_dump();
         }
     }
 
@@ -566,7 +619,7 @@ impl State {
 
         let base = cz_kit::system::captures_dir("firmware")?;
         let chip_slug = self
-            .chip_info()
+            .dump_chip()
             .map(ChipInfo::slug)
             .unwrap_or_else(|| "unknown".into());
         let stamp = cz_kit::system::stamp_now();
@@ -585,7 +638,7 @@ impl State {
             timestamp_utc: cz_kit::system::rfc3339(unix_now),
             programmer: self.programmer_arg(),
             spi_speed_khz: self.speed.khz(),
-            chip: self.chip_info(),
+            chip: self.dump_chip(),
             sha256: &report.read1_sha256,
             size_bytes: report.read1_bytes,
             verified: report.matched,
@@ -680,7 +733,7 @@ impl State {
             ),
             Step::Map => {
                 let chip = self
-                    .chip_info()
+                    .dump_chip()
                     .map(ChipInfo::display_name)
                     .unwrap_or_else(|| "verified.bin".into());
                 format!("binwalk: {} ({} entries)", chip, self.partitions.len())
@@ -848,7 +901,7 @@ impl State {
                         "Chip",
                         fit(
                             &self
-                                .chip_info()
+                                .dump_chip()
                                 .map(ChipInfo::display_name)
                                 .unwrap_or_else(|| self.programmer.name().into()),
                             val_cols,
@@ -1200,6 +1253,91 @@ mod tests {
 
         let _ = std::fs::remove_file(&p1);
         let _ = std::fs::remove_file(&p2);
+    }
+
+    fn report(sha1: &str, sha2: &str) -> DualReadReport {
+        DualReadReport {
+            read1_path: "/tmp/read1.bin".into(),
+            read2_path: "/tmp/read2.bin".into(),
+            read1_sha256: sha1.into(),
+            read2_sha256: sha2.into(),
+            read1_bytes: 393_216,
+            read2_bytes: 393_216,
+            matched: sha1 == sha2,
+        }
+    }
+
+    fn mapped() -> State {
+        let mut st = State::new();
+        st.step = Step::Probe;
+        st.begin_probe();
+        st.apply_probe(parse_probe(
+            &read_fixture("spiflash/flashrom_probe.txt").unwrap(),
+        ));
+        st.on_key(DeckKey::Enter);
+        st.begin_dual_read();
+        st.apply_dual_read(report(&"a".repeat(64), &"a".repeat(64)));
+        assert_eq!(st.on_key(DeckKey::Enter), Action::RunBinwalk);
+        st.begin_scan();
+        let map = parse_binwalk(
+            &read_fixture("spiflash/binwalk.txt").unwrap(),
+            Some(393_216),
+        );
+        st.apply_partitions(map, None);
+        assert_eq!(st.partitions.len(), 4);
+        st
+    }
+
+    #[test]
+    fn a_second_chip_gets_nothing_of_the_first() {
+        // On the same clip. The new chip also reads well both times.
+        let mut st = mapped();
+        st.binwalk_error = Some("old".into());
+        st.step = Step::DualRead;
+        assert_eq!(st.on_key(DeckKey::Soft(4)), Action::RunDualRead);
+        st.begin_dual_read();
+        assert!(st.partitions.is_empty() && !st.can_save() && !st.step4_unlocked());
+        st.apply_dual_read(report(&"b".repeat(64), &"b".repeat(64)));
+        assert!(st.partitions.is_empty() && st.binwalk_error.is_none());
+        assert!(st.can_save());
+        assert_eq!(
+            st.on_key(DeckKey::Enter),
+            Action::RunBinwalk,
+            "the new dump gets a map of its own"
+        );
+
+        // A read that fails leaves nothing to save either.
+        let mut st = mapped();
+        st.apply_dual_read_error("No EEPROM/flash device found.".into());
+        assert!(st.partitions.is_empty() && !st.can_save());
+
+        let mut st = mapped();
+        let first = st.chip_info().unwrap().clone();
+        st.begin_probe();
+        st.apply_probe(ProbeResult::Found(first.clone()));
+        assert!(st.can_save(), "the same chip keeps its dump");
+        st.begin_probe();
+        st.apply_probe(ProbeResult::NotFound("no flash device".into()));
+        assert!(st.can_save(), "the clip is off");
+        assert_eq!(st.dump_chip(), Some(&first), "and the dump keeps its name");
+        let other = ChipInfo {
+            name: "MX25L6406E".into(),
+            ..first
+        };
+        st.begin_probe();
+        st.apply_probe(ProbeResult::Found(other));
+        assert!(st.dual_read.is_none() && st.partitions.is_empty() && !st.can_save());
+        assert_eq!(st.toast, "Found MX25L6406E");
+    }
+
+    #[test]
+    fn another_programmer_starts_from_nothing() {
+        let mut st = mapped();
+        st.step = Step::Bus;
+        st.on_key(DeckKey::Down);
+        assert_eq!(st.programmer, ProgrammerPreset::Ch341a);
+        assert!(st.probe.is_none() && st.dual_read.is_none() && st.partitions.is_empty());
+        assert!(!st.step4_unlocked() && !st.can_save());
     }
 
     #[test]

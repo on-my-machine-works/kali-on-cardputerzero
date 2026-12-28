@@ -139,9 +139,7 @@ impl Inner {
                         .apply_probe(parse_flashrom::ProbeResult::Error(e));
                     return;
                 }
-                self.state.busy = true;
-                self.state.probe = None;
-                self.state.progress = "probe".into();
+                self.state.begin_probe();
                 let argv = probe_argv(&self.prog);
                 self.job = Some(cz_runner::collect(
                     spec(&argv, "spiflash/flashrom_probe.txt"),
@@ -161,9 +159,7 @@ impl Inner {
                     self.state.apply_dual_read_error(e);
                     return;
                 }
-                self.state.busy = true;
-                self.state.dual_read = None;
-                self.state.dual_read_error = None;
+                self.state.begin_dual_read();
                 self.read(1);
             }
             Action::RunBinwalk => {
@@ -177,8 +173,7 @@ impl Inner {
                     return;
                 };
                 let total = self.state.total_image_bytes();
-                self.state.busy = true;
-                self.state.progress = "binwalk".into();
+                self.state.begin_scan();
                 let argv = vec!["binwalk".to_string(), path.display().to_string()];
                 self.job = Some(cz_runner::collect(
                     spec(&argv, "spiflash/binwalk.txt"),
