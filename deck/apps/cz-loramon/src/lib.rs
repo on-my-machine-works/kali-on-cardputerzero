@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
-    atomic_write_private, check_preflight, check_preflight_until, loot, passive_enabled,
-    passive_preflight, ExpectedHardware, StorageMode, TxInterlock, Worker, EXIT_WAIT,
+    atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
+    ExpectedHardware, StorageMode, TxInterlock, Worker, EXIT_WAIT,
 };
+use cz_cap::{exit_code_for_msg, passive_enabled};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
@@ -184,7 +184,7 @@ pub fn probe_hardware(cfg: RadioConfig, mock: bool) -> ProbeReport {
     }
 }
 
-pub fn rx_once(cfg: RadioConfig, timeout_ms: u64, mock: bool) -> RxReport {
+pub fn rx_once(cfg: RadioConfig, hop: HopPlan, timeout_ms: u64, mock: bool) -> RxReport {
     if mock {
         let packets = mock_frames(cfg);
         return RxReport {
@@ -195,22 +195,34 @@ pub fn rx_once(cfg: RadioConfig, timeout_ms: u64, mock: bool) -> RxReport {
             packets,
         };
     }
+    let failed = |message| RxReport {
+        ok: false,
+        mock: false,
+        hardware: None,
+        packets: Vec::new(),
+        message,
+    };
     let radio = match Sx1262Radio::open(cfg) {
         Ok(r) => r,
-        Err(e) => {
-            return RxReport {
-                ok: false,
-                mock: false,
-                hardware: None,
-                packets: Vec::new(),
-                message: e,
-            };
-        }
+        Err(e) => return failed(e),
     };
     let hw = radio.inspect().ok();
     let mut packets = Vec::new();
+    let (mut stops, mut holds) = (0usize, 0u32);
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(timeout_ms) {
+    let over = || start.elapsed() >= Duration::from_millis(timeout_ms) || passive_enabled();
+    while !over() {
+        if hop != HopPlan::Off {
+            match radio.hop_visit(hop.config_at(stops, cfg), &over) {
+                Ok(visit) => {
+                    stops += 1;
+                    holds += u32::from(visit.held);
+                    packets.extend(visit.packet);
+                }
+                Err(e) => return failed(e),
+            }
+            continue;
+        }
         if let Some(pkt) = radio.poll_rx(cfg) {
             packets.push(pkt);
             if packets.len() >= 8 {
@@ -226,14 +238,24 @@ pub fn rx_once(cfg: RadioConfig, timeout_ms: u64, mock: bool) -> RxReport {
         ok,
         mock: false,
         hardware: hw,
-        message: format!(
-            "{} frame(s) captured @ {:.3} MHz SF{} {} SW:0x{:02X}",
-            packets.len(),
-            cfg.freq_mhz,
-            cfg.sf,
-            cfg.bw_label(),
-            cfg.sync_word
-        ),
+        message: if hop == HopPlan::Off {
+            format!(
+                "{} frame(s) captured @ {:.3} MHz SF{} {} SW:0x{:02X}",
+                packets.len(),
+                cfg.freq_mhz,
+                cfg.sf,
+                cfg.bw_label(),
+                cfg.sync_word
+            )
+        } else {
+            format!(
+                "{} frame(s) captured on {} {}: {stops} stop(s) in {} ms, {holds} hold(s)",
+                packets.len(),
+                hop.label(),
+                cfg.modem_label(hop.has_own_sf()),
+                start.elapsed().as_millis()
+            )
+        },
         packets,
     }
 }
@@ -294,15 +316,26 @@ fn parse_preset_cli(raw: &str) -> Option<RadioConfig> {
 pub fn cli(args: &[String]) -> Option<i32> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  cz-deck --loramon [--mock]\n  cz-deck --loramon --probe [--preset NAME] [--freq MHZ] [--sf N] [--bw KHZ] [--sync 0x12] [--json] [--mock]\n  cz-deck --loramon --rx-once [--preset NAME] [--freq MHZ] [--sf N] [--bw KHZ] [--sync 0x12] [--timeout-ms N] [--json] [--mock]"
+            "Usage:\n  cz-deck --loramon [--mock]\n  cz-deck --loramon --probe [--preset NAME] [--freq MHZ] [--sf N] [--bw KHZ] [--sync 0x12] [--json] [--mock]\n  cz-deck --loramon --rx-once [--hop mesh-us|mesh-eu|lorawan-us|lorawan-eu] [--preset NAME] [--freq MHZ] [--sf N] [--bw KHZ] [--sync 0x12] [--timeout-ms N] [--json] [--mock]"
         );
         return Some(0);
     }
 
     let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
     let as_json = args.iter().any(|a| a == "--json");
+    let hop = match flag_val(args, "--hop") {
+        Some(name) => match HopPlan::parse(&name) {
+            Some(plan) => plan,
+            None => {
+                eprintln!("unknown hop plan: {name}");
+                return Some(2);
+            }
+        },
+        None => HopPlan::Off,
+    };
     let mut cfg = flag_val(args, "--preset")
         .and_then(|s| parse_preset_cli(&s))
+        .or_else(|| hop.base_config())
         .unwrap_or_default();
     if let Some(f) = flag_val(args, "--freq").and_then(|s| s.parse::<f32>().ok()) {
         cfg.freq_mhz = f;
@@ -334,7 +367,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
         });
     }
     if args.iter().any(|a| a == "--rx-once") {
-        let rep = rx_once(cfg, timeout_ms, mock);
+        let rep = rx_once(cfg, hop, timeout_ms, mock);
         if as_json {
             println!("{}", serde_json::to_string_pretty(&rep).unwrap());
         } else {
