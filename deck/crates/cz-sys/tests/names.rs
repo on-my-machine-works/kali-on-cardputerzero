@@ -1,5 +1,7 @@
 //! The name in the first word of the command line chooses the tool, and nothing else does.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -49,8 +51,54 @@ fn a_link_starts_its_own_tool() {
             );
         }
     }
-    let (code, out, err) = run(Command::new(folder.join("cz-other")).arg("--json"));
-    assert!((code, out.as_str()) == (2, "") && err.starts_with(USAGE));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn an_unknown_name_starts_nothing() {
+    let folder = links("unknown");
+    let other = folder.join("cz-other");
+    let start = |name: &OsStr, args: &[&str]| run(Command::new(&other).arg0(name).args(args));
+    for args in [
+        &["vault", "status"][..],
+        &["tunnel", "--help"],
+        &["--help"],
+        &["--json"],
+        &[],
+    ] {
+        for name in [
+            "cz-other",
+            "/usr/bin/cz-other",
+            "cz-vault.new",
+            ".cz-sys.new",
+            "cz-sys2",
+            "",
+        ] {
+            let (code, out, err) = start(name.as_ref(), args);
+            let base = name.rsplit('/').next().unwrap();
+            let want = format!("cz-sys: unknown program name \"{base}\"\n");
+            assert_eq!((code, out.as_str(), err), (2, "", want), "{args:?}");
+        }
+    }
+    for name in [&b"cz-vault\n"[..], b"\x1b[2Jcz-vault", b"cz-vault\xff"] {
+        let (code, out, err) = start(OsStr::from_bytes(name), &["vault", "status"]);
+        assert_eq!(
+            (code, out.as_str(), err.lines().count()),
+            (2, "", 1),
+            "{err}"
+        );
+        assert!(!err.contains('\x1b'), "{err:?}");
+    }
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut cmd = Command::new(&other);
+    let status = cmd
+        .args(["vault", "status"])
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2), "{status}");
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -67,12 +115,6 @@ fn cz_sys_takes_the_tool_from_its_first_argument() {
             "{args:?}: {code} {out}{err}"
         );
     }
-}
-
-#[test]
-fn a_start_without_a_name_changes_nothing() {
-    let (code, out, err) = run(Command::new(PROGRAM).arg0(""));
-    assert!((code, out.as_str()) == (2, "") && err.starts_with(USAGE));
 }
 
 /// `sudo` has a rule for `/usr/bin/cz-tunnel` and none for `cz-sys`, which is the file that runs.

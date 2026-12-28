@@ -1,5 +1,5 @@
 //! One program for `cz-vault` and `cz-tunnel`, which are links to it. It takes the tool from the
-//! name that starts it, or from the first argument of `cz-sys`.
+//! name that starts it, or from the first argument of `cz-sys`. No other name starts a tool.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -19,7 +19,12 @@ fn main() -> ExitCode {
     match name.to_str() {
         Some("cz-vault") => cz_vault::run(args),
         Some("cz-tunnel") => cz_tunnel::run(args),
-        _ => by_argument(args),
+        Some("cz-sys") => by_argument(args),
+        _ => {
+            let line = format!("cz-sys: unknown program name {name:?}\n");
+            let _ = std::io::stderr().write_all(line.as_bytes());
+            ExitCode::from(WRONG_USAGE)
+        }
     }
 }
 
