@@ -142,7 +142,7 @@ impl Inner {
             Effect::Tls { gen, target } => self.tls(gen, &target),
             Effect::Publish(targets) => {
                 if let Err(e) = self.hub.push_many(targets) {
-                    self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 17);
+                    self.model.toast = format!("Hub: {e}");
                 }
             }
             Effect::Save { name, json } => {
@@ -161,9 +161,6 @@ impl Inner {
                     c.set_input_prompt(prompt.into());
                     c.set_input_text(initial.as_str().into());
                     c.set_input_active(true);
-                }
-                if !initial.is_empty() {
-                    self.model.input_edited(&initial);
                 }
             }
             Effect::Quit => cz_kit::shutdown::quit(),

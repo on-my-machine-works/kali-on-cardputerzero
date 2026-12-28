@@ -4,7 +4,7 @@
 use cz_hub::{HubFile, Kind, Target};
 use cz_kit::geometry::{fit_px, row_px};
 use cz_kit::keys::DeckKey;
-use cz_kit::picker::TargetPicker;
+use cz_kit::picker::{Entry, TargetPicker};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use cz_kit::{Chip, Kv, ListNav, Row, Softkey, Tone};
 use serde::Serialize;
@@ -338,6 +338,7 @@ impl Model {
             self.stack.push(Level::Picker);
         }
         if let Some(init) = initial {
+            self.picker.set_filter(&init);
             out.push(Effect::FocusInput { prompt: "Target>".into(), initial: init });
         }
     }
@@ -463,9 +464,9 @@ impl Model {
         }
     }
 
-    fn current_nav(&mut self) -> &mut ListNav {
-        match self.level() {
-            Level::Picker => &mut self.picker.nav,
+    fn nav_key(&mut self, k: DeckKey) -> bool {
+        let nav = match self.level() {
+            Level::Picker => return self.picker.key(k),
             Level::ItemDetail => &mut self.detail_nav,
             Level::Pivot => &mut self.pivot_nav,
             Level::Results => match self.view {
@@ -473,7 +474,8 @@ impl Model {
                 View::Mtr => &mut self.mtr_nav,
                 View::Tls => &mut self.tls_nav,
             },
-        }
+        };
+        nav.key(k)
     }
 
     fn save(&mut self, out: &mut Vec<Effect>) {
@@ -515,7 +517,7 @@ impl Model {
     pub fn key(&mut self, k: DeckKey, out: &mut Vec<Effect>) -> bool {
         self.toast.clear();
         match k {
-            k if self.current_nav().key(k) => {}
+            k if self.nav_key(k) => {}
             DeckKey::Search => self.open_picker(Some(String::new()), out),
             DeckKey::TypeChar(c) if self.level() == Level::Picker => {
                 self.open_picker(Some(c.to_string()), out);
@@ -600,9 +602,11 @@ impl Model {
 
     /// Text accepted from the input bar.
     pub fn input_accepted(&mut self, text: &str, out: &mut Vec<Effect>) {
+        let entry = self.picker.accept(text, APP);
         self.picker.set_filter("");
-        match self.picker.typed(text, APP) {
-            Some(mut t) => {
+        match entry {
+            Some(Entry::Listed(t)) => self.set_target(t, out),
+            Some(Entry::Typed(mut t)) => {
                 t.label = "query".into();
                 out.push(Effect::Publish(vec![t.clone()]));
                 self.set_target(t, out);
@@ -1170,6 +1174,39 @@ mod tests {
         let mut out = Vec::new();
         m.set_target(Target::new(Kind::Fqdn, "example.com", "x", ""), &mut out);
         assert!(!m.mtr_started && m.dns.is_none(), "another target has nothing yet");
+    }
+
+    #[test]
+    fn enter_in_the_input_takes_the_highlighted_match() {
+        let mut m = model();
+        let mut f = HubFile::default();
+        f.push_front([
+            Target::new(Kind::Ip, "10.0.20.1", "cz-jack", "Default GW"),
+            Target::new(Kind::Fqdn, "intranet.lan", "cz-pktlens", "DNS"),
+        ]);
+        m.refresh_hub(&f);
+        for (part, whole) in [("intra", "intranet.lan"), ("10.0", "10.0.20.1")] {
+            press(&mut m, DeckKey::Search);
+            m.input_edited(part);
+            let mut out = Vec::new();
+            m.input_accepted(part, &mut out);
+            assert!(matches!(&out[..], [Effect::Dig { target, .. }] if target == whole), "{part}: {out:?}");
+            assert!(m.toast.is_empty() && m.picker.filter.is_empty());
+        }
+        // Up and Down choose a row, also with no text at all.
+        press(&mut m, DeckKey::Search);
+        press(&mut m, DeckKey::Up);
+        let row = m.picker.selected().unwrap().value.clone();
+        let mut out = Vec::new();
+        m.input_accepted("", &mut out);
+        assert_eq!(m.target.as_ref().unwrap().value, row);
+        // The list moved before the field was open, so an empty field means nothing.
+        press(&mut m, DeckKey::Soft(4));
+        press(&mut m, DeckKey::Down);
+        press(&mut m, DeckKey::Search);
+        let mut out = Vec::new();
+        m.input_accepted("", &mut out);
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]
