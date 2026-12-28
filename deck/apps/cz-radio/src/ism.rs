@@ -62,6 +62,21 @@ pub fn ism_spec(dev_idx: usize, freq: IsmFreq) -> Spec {
         .fixture(format!("radio/rtl_433_{}.jsonl", freq.slug))
 }
 
+pub fn ism_spec_hz(dev_idx: usize, freq_hz: u64) -> Spec {
+    Spec::new("rtl_433")
+        .args([
+            "-d",
+            &dev_idx.to_string(),
+            "-f",
+            &freq_hz.to_string(),
+            "-F",
+            "json",
+            "-M",
+            "level",
+        ])
+        .fixture("radio/rtl_433_433_92m.jsonl")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedIsmPacket {
     pub freq_short: String,

@@ -10,11 +10,11 @@ use cz_kit::nav::ListNav;
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use cz_kit::{Chip, Kv, Row, Softkey, Tone};
 
-use crate::audio::{AudioConfig, TermTemplate};
+use crate::audio::{AudioConfig, AudioDemod, TermTemplate};
 use crate::hw::HardwareStatus;
 use crate::ism::{self, IsmEvent, IsmFreq, IsmStore, ISM_FREQS};
 use crate::sweep::{
-    self, format_freq_mhz, SweepAccumulator, SweepBand, SweepSnapshot, SWEEP_BANDS,
+    self, format_freq_mhz, SweepAccumulator, SweepBand, SweepSnapshot, HIST_BARS, SWEEP_BANDS,
 };
 use crate::tcp::{
     self, bind_toggle_softkey, stream_softkey, NetEndpoints, TcpBind, TcpClientState, RTL_TCP_PORT,
@@ -57,6 +57,7 @@ pub enum View {
     IsmDetail,
     Sweep,
     SweepDetail,
+    SweepHandoff,
     Audio,
     Tcp,
 }
@@ -65,7 +66,7 @@ impl View {
     pub fn preset(self) -> Preset {
         match self {
             Self::Ism | Self::IsmDetail => Preset::Ism,
-            Self::Sweep | Self::SweepDetail => Preset::Sweep,
+            Self::Sweep | Self::SweepDetail | Self::SweepHandoff => Preset::Sweep,
             Self::Audio => Preset::Audio,
             Self::Tcp => Preset::Tcp,
         }
@@ -87,6 +88,7 @@ pub struct QrOverlay {
 pub enum Effect {
     RefreshEnv,
     StartIsm { dev_idx: usize, freq: IsmFreq },
+    StartIsmCustom { dev_idx: usize, freq_hz: u64 },
     StartSweep { dev_idx: usize, band: SweepBand },
     StartAudio { dev_idx: usize, cfg: AudioConfig },
     StartTcp { dev_idx: usize, bind: TcpBind },
@@ -137,6 +139,7 @@ const ISM_COLS: &[Col] = &[
     ("Data", 180, 98, false),
     ("Hit", 282, 30, true),
 ];
+const HANDOFF_COLS: &[Col] = &[("Peak / Cursor Handoff", 6, 250, false)];
 
 pub struct Model {
     pub view: View,
@@ -153,13 +156,17 @@ pub struct Model {
     pub last_error: Option<String>,
 
     pub ism_freq_idx: usize,
+    pub ism_custom_hz: Option<u64>,
     pub ism: IsmStore,
     pub ism_nav: ListNav,
     pub ism_detail_nav: ListNav,
 
     pub sweep_band_idx: usize,
+    pub sweep_cursor: Option<usize>,
     pub sweep: SweepAccumulator,
     pub sweep_detail_nav: ListNav,
+    pub handoff_nav: ListNav,
+
     pub audio_cfg: AudioConfig,
     pub audio_nav: ListNav,
 
@@ -184,6 +191,8 @@ impl Model {
         ism_detail_nav.set_len(8);
         let mut sweep_detail_nav = ListNav::detail();
         sweep_detail_nav.set_len(8);
+        let mut handoff_nav = ListNav::table();
+        handoff_nav.set_len(4);
         let mut audio_nav = ListNav::detail();
         audio_nav.set_len(6);
         let mut tcp_nav = ListNav::detail();
@@ -207,12 +216,15 @@ impl Model {
             running: None,
             last_error: None,
             ism_freq_idx: 0,
+            ism_custom_hz: None,
             ism: IsmStore::default(),
             ism_nav,
             ism_detail_nav,
             sweep_band_idx: 0,
+            sweep_cursor: None,
             sweep: SweepAccumulator::new(default_band),
             sweep_detail_nav,
+            handoff_nav,
             audio_cfg: AudioConfig::default(),
             audio_nav,
             tcp_bind: TcpBind::UsbGadget,
@@ -245,6 +257,34 @@ impl Model {
         }
     }
 
+    pub fn ism_freq_short(&self) -> String {
+        match self.ism_custom_hz {
+            Some(hz) => format_freq_mhz(hz as f64),
+            None => self.current_freq().short.to_string(),
+        }
+    }
+
+    pub fn ism_freq_slug(&self) -> String {
+        match self.ism_custom_hz {
+            Some(hz) => format!("{:.3}m", hz as f64 / 1_000_000.0).replace('.', "_"),
+            None => self.current_freq().slug.to_string(),
+        }
+    }
+
+    pub fn target_sweep_freq_hz(&self) -> Option<u64> {
+        if let Some(c) = self.sweep_cursor {
+            return Some(self.sweep.bar_center_hz(c));
+        }
+        if let Some(pk) = self.sweep.peak_freq_hz {
+            return Some(pk.round() as u64);
+        }
+        if self.sweep.snapshot().has_bins {
+            let b = self.current_band();
+            return Some((b.start_hz + b.stop_hz) / 2);
+        }
+        None
+    }
+
     pub fn selected_ism_event(&self) -> Option<&IsmEvent> {
         self.ism.events.get(self.ism_nav.sel)
     }
@@ -266,7 +306,7 @@ impl Model {
 
     pub fn iface_label(&self) -> String {
         match self.view.preset() {
-            Preset::Ism => format!("[{}]", self.current_freq().short),
+            Preset::Ism => format!("[{}]", self.ism_freq_short()),
             Preset::Sweep => format!("[{}]", self.current_band().range),
             Preset::Audio => format!(
                 "[{} {}]",
@@ -303,6 +343,7 @@ impl Model {
     fn cycle_freq(&mut self, forward: bool, out: &mut Vec<Effect>) {
         let was_running = self.running == Some(Preset::Ism);
         self.stop_active(out);
+        self.ism_custom_hz = None;
         let len = ISM_FREQS.len();
         self.ism_freq_idx = if forward {
             (self.ism_freq_idx + 1) % len
@@ -323,6 +364,7 @@ impl Model {
     fn cycle_band(&mut self, forward: bool, out: &mut Vec<Effect>) {
         let was_running = self.running == Some(Preset::Sweep);
         self.stop_active(out);
+        self.sweep_cursor = None;
         let len = SWEEP_BANDS.len();
         self.sweep_band_idx = if forward {
             (self.sweep_band_idx + 1) % len
@@ -409,16 +451,25 @@ impl Model {
         match preset {
             Preset::Ism => {
                 self.running = Some(Preset::Ism);
-                let freq = self.current_freq();
-                self.toast = format!("Sniff {}", freq.short);
-                out.push(Effect::StartIsm {
-                    dev_idx: self.dev_idx(),
-                    freq,
-                });
+                if let Some(hz) = self.ism_custom_hz {
+                    self.toast = format!("Sniff {}", format_freq_mhz(hz as f64));
+                    out.push(Effect::StartIsmCustom {
+                        dev_idx: self.dev_idx(),
+                        freq_hz: hz,
+                    });
+                } else {
+                    let freq = self.current_freq();
+                    self.toast = format!("Sniff {}", freq.short);
+                    out.push(Effect::StartIsm {
+                        dev_idx: self.dev_idx(),
+                        freq,
+                    });
+                }
             }
             Preset::Sweep => {
                 self.running = Some(Preset::Sweep);
                 let band = self.current_band();
+                self.sweep_cursor = None;
                 self.sweep.reset(band);
                 self.toast = format!("Sweep {}", band.range);
                 out.push(Effect::StartSweep {
@@ -463,7 +514,7 @@ impl Model {
                     return;
                 }
                 out.push(Effect::SaveIsm {
-                    freq_slug: self.current_freq().slug.into(),
+                    freq_slug: self.ism_freq_slug(),
                     lines: self.ism.raw_lines.clone(),
                 });
             }
@@ -543,6 +594,91 @@ impl Model {
         }
     }
 
+    fn move_sweep_cursor(&mut self, forward: bool) {
+        let snap = self.sweep.snapshot();
+        if !snap.has_bins {
+            return;
+        }
+        let cur = self
+            .sweep_cursor
+            .or(snap.peak_bar_idx)
+            .unwrap_or(HIST_BARS / 2);
+        let next = if forward {
+            (cur + 1) % HIST_BARS
+        } else {
+            (cur + HIST_BARS - 1) % HIST_BARS
+        };
+        self.sweep_cursor = Some(next);
+    }
+
+    fn open_sweep_handoff(&mut self) {
+        if self.target_sweep_freq_hz().is_none() {
+            self.toast = "Run a sweep first".into();
+            return;
+        }
+        self.handoff_nav.set_len(4);
+        self.handoff_nav.select(0);
+        self.view = View::SweepHandoff;
+    }
+
+    fn execute_handoff(&mut self, slot: usize, out: &mut Vec<Effect>) {
+        let Some(hz) = self.target_sweep_freq_hz() else {
+            self.toast = "No peak frequency".into();
+            return;
+        };
+        self.stop_active(out);
+        self.last_error = None;
+        let dev_idx = self.dev_idx();
+        match slot {
+            0 => {
+                self.audio_cfg = AudioConfig::tune_for_freq(hz);
+                self.view = View::Audio;
+                if self.headphones == Some(true) && self.sdr_ready() && self.hw.tools.rtl_fm {
+                    self.running = Some(Preset::Audio);
+                    self.toast = format!(
+                        "{} {}",
+                        self.audio_cfg.demod.short_tag(),
+                        format_freq_mhz(hz as f64)
+                    );
+                    out.push(Effect::StartAudio {
+                        dev_idx,
+                        cfg: self.audio_cfg,
+                    });
+                } else if self.headphones != Some(true) {
+                    self.toast = PLUG_IN_WIRED.into();
+                } else {
+                    self.toast = format!("Audio {}", format_freq_mhz(hz as f64));
+                }
+            }
+            1 => {
+                self.ism_custom_hz = Some(hz);
+                self.ism.clear();
+                self.ism_nav.set_len(0);
+                self.view = View::Ism;
+                if self.sdr_ready() && self.hw.tools.rtl_433 {
+                    self.running = Some(Preset::Ism);
+                    self.toast = format!("Sniff {}", format_freq_mhz(hz as f64));
+                    out.push(Effect::StartIsmCustom {
+                        dev_idx,
+                        freq_hz: hz,
+                    });
+                } else {
+                    self.toast = format!("ISM {}", format_freq_mhz(hz as f64));
+                }
+            }
+            2 => {
+                out.push(Effect::OpenTerm(TermTemplate::Rtl433 {
+                    dev_idx,
+                    freq_hz: hz,
+                }));
+            }
+            _ => {
+                let cfg = AudioConfig::tune_for_freq(hz);
+                out.push(Effect::OpenTerm(TermTemplate::RtlFm { dev_idx, cfg }));
+            }
+        }
+    }
+
     fn push_hub_current(&mut self, out: &mut Vec<Effect>) {
         match self.view {
             View::Ism | View::IsmDetail => {
@@ -554,7 +690,7 @@ impl Model {
                     self.toast = "Select an event first".into();
                 }
             }
-            View::Sweep | View::SweepDetail => {
+            View::Sweep | View::SweepDetail | View::SweepHandoff => {
                 if let Some(target) = self.sweep.peak_hub_target() {
                     self.toast = "Peak pushed to Hub".into();
                     out.push(Effect::Publish(target));
@@ -641,6 +777,7 @@ impl Model {
             View::Ism => &mut self.hw_nav,
             View::IsmDetail => &mut self.ism_detail_nav,
             View::SweepDetail => &mut self.sweep_detail_nav,
+            View::SweepHandoff => &mut self.handoff_nav,
             View::Audio if !self.sdr_ready() => &mut self.hw_nav,
             View::Audio => return None,
             View::Tcp => &mut self.tcp_nav,
@@ -702,30 +839,42 @@ impl Model {
                 View::SweepDetail => {
                     self.view = View::Sweep;
                 }
+                View::SweepHandoff => {
+                    self.view = View::SweepDetail;
+                }
                 View::Ism | View::Sweep | View::Audio | View::Tcp => {
                     self.stop_active(out);
                     out.push(Effect::Quit);
                 }
             },
+            DeckKey::Search if matches!(self.view, View::Sweep | View::SweepDetail) => {
+                self.open_sweep_handoff();
+            }
             DeckKey::Soft(1) => match self.view {
                 View::IsmDetail => self.open_ism_qr(),
-                View::SweepDetail => self.cycle_band(true, out),
+                View::SweepDetail => self.open_sweep_handoff(),
+                View::SweepHandoff => self.execute_handoff(0, out),
                 View::Ism | View::Sweep | View::Audio | View::Tcp => self.switch_preset(out),
             },
             DeckKey::Soft(2) => match self.view {
                 View::Ism => self.cycle_freq(true, out),
                 View::Sweep => self.cycle_band(true, out),
                 View::Audio => self.cycle_audio_demod(out),
+                View::SweepHandoff => self.execute_handoff(1, out),
                 View::IsmDetail | View::SweepDetail => self.push_hub_current(out),
                 View::Tcp => self.toggle_tcp_bind(out),
             },
             DeckKey::Soft(3) => match self.view {
                 View::Tcp => self.open_tcp_qr(),
+                View::SweepHandoff => self.execute_handoff(2, out),
                 View::Ism | View::IsmDetail | View::Sweep | View::SweepDetail | View::Audio => {
                     self.save_current(out);
                 }
             },
-            DeckKey::Soft(4) => self.trigger_primary(out),
+            DeckKey::Soft(4) => match self.view {
+                View::SweepHandoff => self.execute_handoff(3, out),
+                _ => self.trigger_primary(out),
+            },
             DeckKey::Enter => match self.view {
                 View::Ism if self.sdr_ready() && self.selected_ism_event().is_some() => {
                     self.ism_detail_nav = ListNav::detail();
@@ -737,8 +886,14 @@ impl Model {
                     self.sweep_detail_nav.set_len(8);
                     self.view = View::SweepDetail;
                 }
+                View::SweepHandoff => {
+                    let sel = self.handoff_nav.sel;
+                    self.execute_handoff(sel, out);
+                }
                 _ => self.trigger_primary(out),
             },
+            DeckKey::Up if self.view == View::Sweep => self.move_sweep_cursor(true),
+            DeckKey::Down if self.view == View::Sweep => self.move_sweep_cursor(false),
             DeckKey::Up if self.view == View::Audio && self.sdr_ready() => {
                 self.step_audio_squelch(true, out);
             }
@@ -751,12 +906,14 @@ impl Model {
                 View::Sweep | View::SweepDetail => self.cycle_band(false, out),
                 View::Audio => self.step_audio_freq(false, out),
                 View::Tcp => self.toggle_tcp_bind(out),
+                View::SweepHandoff => {}
             },
             DeckKey::Right => match self.view {
                 View::Ism | View::IsmDetail => self.cycle_freq(true, out),
                 View::Sweep | View::SweepDetail => self.cycle_band(true, out),
                 View::Audio => self.step_audio_freq(true, out),
                 View::Tcp => self.toggle_tcp_bind(out),
+                View::SweepHandoff => {}
             },
             _ => return false,
         }
@@ -798,10 +955,10 @@ impl Model {
                 }
             }
             Msg::IsmBatch(lines) => {
-                let freq_short = self.current_freq().short;
+                let freq_short = self.ism_freq_short();
                 let mut added = false;
                 for line in lines {
-                    if self.ism.feed_line(&line, freq_short) {
+                    if self.ism.feed_line(&line, &freq_short) {
                         added = true;
                     }
                 }
@@ -965,7 +1122,7 @@ impl Model {
                 let has_bins = self.sweep.snapshot().has_bins;
                 vec![
                     Softkey::close(true),
-                    Softkey::new("Band"),
+                    Softkey::new("Jump").enabled(self.target_sweep_freq_hz().is_some()),
                     Softkey::new("ToHub").enabled(self.sweep.peak_freq_hz.is_some()),
                     Softkey::new("Save").enabled(has_bins),
                     if running {
@@ -975,6 +1132,13 @@ impl Model {
                     },
                 ]
             }
+            View::SweepHandoff => vec![
+                Softkey::close(true),
+                Softkey::new("Audio"),
+                Softkey::new("Sniff"),
+                Softkey::new("433CLI"),
+                Softkey::new("FmCLI"),
+            ],
             View::Audio => {
                 let running = self.running == Some(Preset::Audio);
                 vec![
@@ -1040,8 +1204,19 @@ impl Model {
 
     pub fn sweep_view(&self) -> SweepRenderModel {
         let band = self.current_band();
-        let snap = self.sweep.snapshot();
-        let callout = if let (Some(hz), Some(pk), Some(flr)) =
+        let mut snap = self.sweep.snapshot();
+        if let Some(cur) = self.sweep_cursor {
+            for (i, b) in snap.bars.iter_mut().enumerate() {
+                b.is_peak = i == cur;
+            }
+        }
+        let callout = if let Some(cur) = self.sweep_cursor {
+            let hz = self.sweep.bar_center_hz(cur);
+            match self.sweep.bar_db(cur) {
+                Some(db) => format!("Cur {} {db:.1}dB (/ Jump)", format_freq_mhz(hz as f64)),
+                None => format!("Cur {} (/ Jump)", format_freq_mhz(hz as f64)),
+            }
+        } else if let (Some(hz), Some(pk), Some(flr)) =
             (snap.peak_freq_hz, snap.peak_db, snap.floor_db)
         {
             format!("Pk {} {pk:.1}dB Flr {flr:.0}dB", format_freq_mhz(hz))
@@ -1138,6 +1313,7 @@ impl Model {
             Kv::new("What", "Receive with an RTL-SDR dongle"),
             Kv::new("Modes", "ISM packets, sweep, audio, IQ server"),
             Kv::new("Audio", "FM/Airband/NBFM in wired headphones only"),
+            Kv::new("Sweep", "Up/Down cursor; Enter -> Jump to Audio/CLI"),
             Kv::new("Passive", "Locks only the IQ server on LAN"),
         ];
         Screen {
@@ -1190,18 +1366,21 @@ impl Model {
                 )
             }
             View::Ism => {
-                let freq = self.current_freq();
+                let freq_short = self.ism_freq_short();
+                let desc = if self.ism_custom_hz.is_some() {
+                    "Sweep Peak"
+                } else {
+                    self.current_freq().desc
+                };
                 let header = format!(
-                    "{} {} | {} dev / {} pkt",
-                    freq.short,
-                    freq.desc,
+                    "{freq_short} {desc} | {} dev / {} pkt",
                     self.ism.events.len(),
                     self.ism.total_frames
                 );
                 let empty = if let Some(err) = &self.last_error {
                     err.clone()
                 } else if self.running == Some(Preset::Ism) {
-                    format!("Listening on {} (rtl_433)...", freq.short)
+                    format!("Listening on {freq_short} (rtl_433)...")
                 } else if !self.hw.tools.rtl_433 {
                     "rtl_433 missing (apt install rtl-433)".into()
                 } else {
@@ -1273,6 +1452,50 @@ impl Model {
                     Body::Detail(
                         Detail::windowed("rtl_power stats", &nav, &items)
                             .key_w(54),
+                    ),
+                )
+            }
+            View::SweepHandoff => {
+                let hz = self.target_sweep_freq_hz().unwrap_or(433_920_000);
+                let mhz = format_freq_mhz(hz as f64);
+                let auto_demod = AudioDemod::for_freq_hz(hz);
+                let rows = [
+                    (
+                        format!("Audio RX ({})", auto_demod.label()),
+                        format!("Demodulate {mhz} in wired headphones"),
+                        "[5]",
+                    ),
+                    (
+                        "ISM Sniff (rtl_433)".to_string(),
+                        format!("Decode sensors & fobs at {mhz}"),
+                        "[6]",
+                    ),
+                    (
+                        "Terminal: rtl_433 CLI".to_string(),
+                        format!("Open rtl_433 -f {hz} in cz-term"),
+                        "[7]",
+                    ),
+                    (
+                        "Terminal: rtl_fm CLI".to_string(),
+                        format!("Open rtl_fm -f {hz} -M {} in cz-term", auto_demod.rtl_fm_mod_flag()),
+                        "[8]",
+                    ),
+                ];
+                let tag = if self.sweep_cursor.is_some() {
+                    "Cursor"
+                } else {
+                    "Peak"
+                };
+                (
+                    "Peak Jump".into(),
+                    Body::Table(
+                        Table::windowed(HANDOFF_COLS, &self.handoff_nav, |i| {
+                            Row::new([rows[i].0.clone()])
+                                .sub(fit_px(&rows[i].1, 294))
+                                .badge(rows[i].2, Tone::Accent)
+                        })
+                        .header(format!("{tag} {mhz} | Reaps rtl_power first"))
+                        .badge(276, 32),
                     ),
                 )
             }
@@ -1515,5 +1738,57 @@ mod tests {
         assert!(m.softkeys()[1..].iter().all(|k| k.label.is_empty()));
         m.key(DeckKey::Soft(0), &mut out);
         assert!(m.show_sweep_canvas() && out.is_empty());
+    }
+
+    #[test]
+    fn audio_refuses_without_headphones_and_sweep_handoff_stops_rtl_power_first() {
+        let eps = NetEndpoints {
+            usb_gadget_up: true,
+            lan_ifaces: vec![],
+        };
+        let mut m = Model::new(mock_hw(true), eps.clone(), false, 1_796_311_800);
+        m.headphones = Some(false);
+        let mut out = Vec::new();
+
+        m.view = View::Sweep;
+        m.sweep_band_idx = 4;
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Sweep));
+        out.clear();
+        m.sweep.feed_line(
+            "2026-12-22, 10:20:00, 99000000, 100000000, 500000, 100, -82.0, -34.0",
+        );
+        m.key(DeckKey::Search, &mut out);
+        assert_eq!(m.view, View::SweepHandoff);
+
+        m.key(DeckKey::Soft(1), &mut out);
+        assert_eq!(m.view, View::Audio);
+        assert_eq!(m.audio_cfg.demod, AudioDemod::Wbfm);
+        assert!(out.contains(&Effect::StopJob));
+        assert!(!out.iter().any(|e| matches!(e, Effect::StartAudio { .. })));
+        assert_eq!(m.toast, PLUG_IN_WIRED);
+
+        out.clear();
+        m.headphones = Some(true);
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Audio));
+        assert!(out.iter().any(|e| matches!(e, Effect::StartAudio { .. })));
+
+        out.clear();
+        m.apply(
+            Msg::EnvRefreshed {
+                hw: mock_hw(true),
+                endpoints: eps,
+                tcp_proc_clients: 0,
+                passive: true, // Passive permits local wired-headphone RX, unplug stops it.
+                headphones: Some(false),
+                storage_mode: cz_cap::StorageMode::Local,
+                now_unix: 1_796_311_805,
+            },
+            &mut out,
+        );
+        assert!(out.contains(&Effect::StopJob));
+        assert_eq!(m.running, None);
+        assert_eq!(m.toast, PLUG_IN_WIRED);
     }
 }

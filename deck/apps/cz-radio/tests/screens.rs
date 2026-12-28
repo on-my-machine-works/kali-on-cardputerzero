@@ -161,9 +161,11 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         std::env::remove_var("CZ_LOOT_TMPFS_DIR");
         cz_radio::App::tick();
 
-        shot::press(w, DeckKey::Soft(0));
         std::env::set_var("CZ_MOCK_HEADPHONES", "0");
         cz_radio::App::tick();
+        shot::press(w, DeckKey::Soft(1)); // [5] Jump
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::SweepHandoff);
+        save("sweep_handoff");
         shot::press(w, DeckKey::Soft(1)); // [5] Audio
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Audio);
         assert_eq!(app.inspect(|m| m.running).unwrap(), None);

@@ -285,6 +285,17 @@ impl SweepAccumulator {
         Some(vals[vals.len() / 2])
     }
 
+    pub fn bar_center_hz(&self, bar_idx: usize) -> u64 {
+        let start = self.band.start_hz as f64;
+        let step = (self.band.stop_hz - self.band.start_hz) as f64 / HIST_BARS as f64;
+        (start + (bar_idx.min(HIST_BARS - 1) as f64 + 0.5) * step).round() as u64
+    }
+
+    pub fn bar_db(&self, bar_idx: usize) -> Option<f32> {
+        let i = bar_idx.min(HIST_BARS - 1);
+        self.live_bars[i].or(self.peak_hold_bars[i])
+    }
+
     pub fn snapshot(&self) -> SweepSnapshot {
         let has_bins = self.live_bars.iter().any(Option::is_some);
         if !has_bins {

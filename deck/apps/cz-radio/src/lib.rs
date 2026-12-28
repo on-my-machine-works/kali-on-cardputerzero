@@ -248,6 +248,9 @@ impl Inner {
                 Effect::StartIsm { dev_idx, freq } => {
                     self.spawn_stream(ism::ism_spec(dev_idx, freq), Preset::Ism);
                 }
+                Effect::StartIsmCustom { dev_idx, freq_hz } => {
+                    self.spawn_stream(ism::ism_spec_hz(dev_idx, freq_hz), Preset::Ism);
+                }
                 Effect::StartSweep { dev_idx, band } => {
                     self.spawn_stream(sweep::sweep_spec(dev_idx, band), Preset::Sweep);
                 }
