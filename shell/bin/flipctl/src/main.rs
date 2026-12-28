@@ -6179,6 +6179,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }};
     }
 
+    macro_rules! step_tunnel_storage {
+        () => {{
+            if dialog_soon.is_some() {
+                dialog = Some(busy_dialog());
+                false
+            } else {
+                if let Some(job) = cz::tunnel::step_storage() {
+                    run_job!(job);
+                }
+                true
+            }
+        }};
+    }
+
     // A Security change running as root: what came of it.
     let mut harden: Option<cz::security::Job> = None;
     // Show the dialog that $found makes, once it has: it may take seconds.
@@ -11025,7 +11039,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             flipper_ui::leds::cz::step_share(right);
                             true
                         }
-                        menus::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, right),
+                        menus::Act::TunnelRow(_) => step_tunnel_storage!(),
                         menus::Act::SearchEngine => cz::search_engine::step(right),
                         menus::Act::TimeFormat => {
                             flipper_ui::clock::toggle_format();
@@ -11098,7 +11112,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             flipper_ui::leds::cz::step_share(true);
                             true
                         }
-                        menus::Act::TunnelRow(trow) => cz::tunnel::step_row(trow, true),
+                        menus::Act::TunnelRow(_) => step_tunnel_storage!(),
                         menus::Act::SearchEngine => cz::search_engine::step(true),
                         menus::Act::TimeFormat => {
                             flipper_ui::clock::toggle_format();

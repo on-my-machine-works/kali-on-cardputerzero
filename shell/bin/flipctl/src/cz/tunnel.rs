@@ -107,6 +107,18 @@ pub struct LiveState {
     pub storage: Option<String>,
 }
 
+const STORAGE_PREF: &str = "tunnel_storage";
+
+/// Where new profiles and sessions go. The choice of the user counts more than the
+/// session that runs: that one can be from before the choice.
+fn is_ram_only(choice: Option<&str>, live: &LiveState) -> bool {
+    match choice.map(str::trim) {
+        Some("disk") => false,
+        Some("ram") => true,
+        _ => !live.active || live.storage.as_deref() != Some("persistent"),
+    }
+}
+
 struct UiDraft {
     synced_once: bool,
     profile: Option<String>,
@@ -421,10 +433,8 @@ pub fn sync_from_live() {
                 d.profile = Some(p.clone());
                 d.user_chose_auto = false;
             }
-            if let Some(st) = live.storage.as_deref() {
-                d.ram_only = st != "persistent";
-            }
         }
+        d.ram_only = is_ram_only(flipper_ui::xdg::read_pref(STORAGE_PREF).as_deref(), &live);
     }
     invalidate_profile_cache();
     let _ = profiles();
@@ -440,10 +450,8 @@ fn ensure_synced() {
                 if let Some(p) = &live.profile {
                     d.profile = Some(p.clone());
                 }
-                if let Some(st) = live.storage.as_deref() {
-                    d.ram_only = st != "persistent";
-                }
             }
+            d.ram_only = is_ram_only(flipper_ui::xdg::read_pref(STORAGE_PREF).as_deref(), &live);
         }
     }
 }
@@ -549,7 +557,7 @@ pub fn row_status(row: TunnelRow) -> String {
         TunnelRow::Storage => {
             let ram_only = draft().lock().map(|d| d.ram_only).unwrap_or(true);
             if ram_only {
-                "< RAM (wipe on off) >".into()
+                "< RAM until power-off >".into()
             } else {
                 "< Save to disk >".into()
             }
@@ -576,17 +584,43 @@ pub fn row_verb(row: TunnelRow) -> &'static str {
     }
 }
 
-/// Step `Left` / `Right` (or `Enter` cycle) on local instant rows (`Profile Storage`).
-pub fn step_row(row: TunnelRow, _right: bool) -> bool {
+/// Changes `Profile Storage`. With `Save to disk`, the job also saves the profile in use:
+/// without that, it would still go at power-off.
+pub fn step_storage() -> Option<TunnelJob> {
     ensure_synced();
-    if row != TunnelRow::Storage {
-        return false;
-    }
-    let Ok(mut d) = draft().lock() else {
-        return false;
+    let (ram_only, chosen) = {
+        let mut d = draft().lock().ok()?;
+        d.ram_only = !d.ram_only;
+        (d.ram_only, d.profile.clone())
     };
-    d.ram_only = !d.ram_only;
-    true
+    let word = if ram_only { "ram" } else { "disk" };
+    if let Err(e) = flipper_ui::xdg::write_pref(STORAGE_PREF, word) {
+        eprintln!("tunnel         storage choice not saved: {e}");
+    }
+    let name = profile_to_save(ram_only, &read_live_state(), chosen)?;
+    Some(Box::new(move || {
+        // The rules for sudo allow this folder only.
+        let path = format!("/run/cz-tunnel/profiles/{name}.json");
+        let args = ["import", "--from", "file", &path, "--storage", "persistent"];
+        saved_lines(&name, run_cz_tunnel_cmd(&args))
+    }))
+}
+
+fn profile_to_save(ram_only: bool, live: &LiveState, chosen: Option<String>) -> Option<String> {
+    let running = live.profile.clone().filter(|_| live.active);
+    running.or(chosen).filter(|name| !ram_only && is_valid_profile_stem(name))
+}
+
+fn saved_lines(name: &str, done: Result<String, String>) -> Option<Vec<String>> {
+    let name = elide_middle(name, 24);
+    match done {
+        Ok(_) => Some(vec![format!("Saved '{name}' to disk")]),
+        // It has no copy in RAM, so it is on the disk.
+        Err(why) if why.starts_with("File not found") => None,
+        Err(why) => {
+            Some(vec![format!("'{name}' is not on disk"), why, "It goes at power-off.".into()])
+        }
+    }
 }
 
 fn run_cz_tunnel_cmd(args: &[&str]) -> Result<String, String> {
@@ -724,7 +758,7 @@ pub fn qr_modal_copy(ram_only: bool) -> super::qr_scanner::QrModalCopy {
         busy_title: "Importing QR..",
         busy_lines: [
             "Validating profile".into(),
-            if ram_only { "RAM (wipe on off)" } else { "Saved on microSD" }.into(),
+            if ram_only { "RAM until power-off" } else { "Saved on microSD" }.into(),
         ],
         timeout_hint: "WireGuard / Proxy",
     }
@@ -794,16 +828,10 @@ pub fn import_qr_payload(payload: &str, ram_only: bool) -> Result<Vec<String>, S
     }
 }
 
-/// Action handler for non-dropdown `Tunnel / VPN` rows (`Storage`, `VerifyExit`, `PortalGrace`).
+/// Action handler for the `Tunnel / VPN` rows `VerifyExit` and `PortalGrace`.
 pub fn activate_row(row: TunnelRow) -> Option<TunnelJob> {
     ensure_synced();
     match row {
-        TunnelRow::Storage => {
-            if let Ok(mut d) = draft().lock() {
-                d.ram_only = !d.ram_only;
-            }
-            None
-        }
         TunnelRow::VerifyExit => Some(Box::new(move || Some(run_verify_dialog()))),
         TunnelRow::PortalGrace => Some(Box::new(move || {
             let res = run_cz_tunnel_cmd(&["portal-grace", "--seconds", "120"]);
@@ -817,7 +845,7 @@ pub fn activate_row(row: TunnelRow) -> Option<TunnelJob> {
                 Err(why) => Some(vec!["Portal Grace".into(), why]),
             }
         })),
-        TunnelRow::Scene | TunnelRow::Profile | TunnelRow::ScanQr => None,
+        TunnelRow::Scene | TunnelRow::Profile | TunnelRow::ScanQr | TunnelRow::Storage => None,
     }
 }
 
@@ -1079,6 +1107,33 @@ mod tests {
         assert!(hook.observe("VPN", false), "charging: arm it again");
         assert!(!hook.observe("VPN", false));
         assert!(hook.observe("VPN", true));
+    }
+
+    #[test]
+    fn save_to_disk_stays_chosen_and_saves_the_profile_of_a_ram_session() {
+        let live = parse_live_state(
+            r#"{"active":true,"scene":"shield","profile":"hotel-wg","storage":"ephemeral"}"#,
+        );
+        let off = LiveState::default();
+        assert!(is_ram_only(None, &live) && is_ram_only(None, &off));
+        assert!(is_ram_only(Some("ram\n"), &live));
+        assert!(!is_ram_only(Some("disk"), &live), "opening the menu again keeps the choice");
+        assert!(!is_ram_only(Some("disk"), &off));
+        let on_disk = LiveState { storage: Some("persistent".into()), ..live.clone() };
+        assert!(!is_ram_only(None, &on_disk) && is_ram_only(Some("ram"), &on_disk));
+
+        let other = || Some("other".to_string());
+        assert_eq!(profile_to_save(false, &live, other()).as_deref(), Some("hotel-wg"));
+        assert_eq!(profile_to_save(false, &off, other()).as_deref(), Some("other"));
+        assert_eq!(profile_to_save(true, &live, other()), None);
+        assert_eq!(profile_to_save(false, &off, None), None);
+        assert_eq!(profile_to_save(false, &off, Some("../x".into())), None);
+
+        assert_eq!(saved_lines("a", Ok("Imported".into())).unwrap(), ["Saved 'a' to disk"]);
+        assert_eq!(saved_lines("a", Err("File not found: /run/x.json".into())), None);
+        let lines = saved_lines("a", Err("a password is required".into())).unwrap();
+        assert_eq!(lines[0], "'a' is not on disk");
+        assert_eq!(lines[2], "It goes at power-off.");
     }
 
     #[test]

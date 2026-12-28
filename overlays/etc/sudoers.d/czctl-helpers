@@ -21,6 +21,8 @@ Cmnd_Alias CZ_NETWORK = \
     /usr/local/bin/cz-tunnel ^verify( --json)?$, \
     /usr/bin/cz-tunnel ^import --from (host-auto|qr|stdin)( --name [A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?( --storage (ephemeral|persistent))?( --json)?$, \
     /usr/local/bin/cz-tunnel ^import --from (host-auto|qr|stdin)( --name [A-Za-z0-9_][A-Za-z0-9_.-]{0,63})?( --storage (ephemeral|persistent))?( --json)?$, \
+    /usr/bin/cz-tunnel ^import --from file /run/cz-tunnel/profiles/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}[.]json --storage persistent$, \
+    /usr/local/bin/cz-tunnel ^import --from file /run/cz-tunnel/profiles/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}[.]json --storage persistent$, \
     /usr/bin/cz-tunnel list-profiles --json, \
     /usr/local/bin/cz-tunnel list-profiles --json, \
     /usr/bin/cz-tunnel _reconcile, \
