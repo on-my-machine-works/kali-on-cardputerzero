@@ -405,6 +405,26 @@ pub fn emergency_stop() {
     let _ = force_es8389_speaker_off();
 }
 
+const HIDDEN_POLL: Duration = Duration::from_millis(15);
+
+/// Nobody can see or stop the sound of a hidden app, so it ends there. The speaker goes off
+/// before the programs end, which can take a while.
+fn stop_when_hidden(
+    stop: &AtomicBool,
+    hidden: impl Fn() -> bool,
+    speaker_off: impl Fn(),
+    end: impl Fn(),
+) {
+    while !stop.load(Ordering::Acquire) {
+        if hidden() {
+            speaker_off();
+            end();
+            return;
+        }
+        thread::sleep(HIDDEN_POLL);
+    }
+}
+
 pub struct AudioWorker {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -430,6 +450,13 @@ impl AudioWorker {
                 done: done_pair.clone(),
             });
         }
+        let watched = stop.clone();
+        thread::spawn(move || {
+            let off = || {
+                let _ = force_es8389_speaker_off();
+            };
+            stop_when_hidden(&watched, cz_cap::app_hidden, off, emergency_stop);
+        });
         let join = thread::spawn(move || {
             struct DoneNotify(Arc<(Mutex<bool>, Condvar)>);
             impl Drop for DoneNotify {
@@ -732,6 +759,28 @@ pub fn launch_in_term(tpl: TermTemplate) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_hidden_app_mutes_the_speaker_first_and_then_ends_the_sound() {
+        use std::cell::{Cell, RefCell};
+        let stop = AtomicBool::new(false);
+        let looks = Cell::new(0);
+        let done = RefCell::new(Vec::new());
+        stop_when_hidden(
+            &stop,
+            || {
+                looks.set(looks.get() + 1);
+                looks.get() == 3
+            },
+            || done.borrow_mut().push("speaker off"),
+            || done.borrow_mut().push("end"),
+        );
+        assert_eq!(looks.get(), 3);
+        assert_eq!(*done.borrow(), ["speaker off", "end"]);
+
+        // Sound that ended by itself needs nothing.
+        stop.store(true, Ordering::Release);
+        stop_when_hidden(&stop, || true, || panic!("off"), || panic!("end"));
+    }
     #[test]
     fn auto_selects_demod_for_broadcast_airband_vhf_and_uhf() {
         assert_eq!(

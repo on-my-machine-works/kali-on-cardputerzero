@@ -197,6 +197,21 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         assert_eq!(app.inspect(|m| m.running).unwrap(), Some(Preset::Audio));
         save("audio_speaker_live");
 
+        // Nobody can see or stop the sound of a hidden app.
+        std::env::set_var("XDG_RUNTIME_DIR", &dir);
+        std::env::set_var("FLIPCTL_HOSTED", "1");
+        let hidden = dir.join(format!("hidden-{}", std::process::id()));
+        fs::write(&hidden, "").unwrap();
+        assert!(shot::pump_until(
+            || app.inspect(|m| m.running.is_none()).unwrap(),
+            Duration::from_millis(500)
+        ));
+        assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "Hidden: sound off");
+        fs::remove_file(&hidden).unwrap();
+        std::env::remove_var("FLIPCTL_HOSTED");
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(app.inspect(|m| m.running).unwrap(), Some(Preset::Audio));
+
         std::env::set_var("CZ_STEALTH", "stealth");
         assert!(shot::pump_until(
             || app.inspect(|m| m.running.is_none()).unwrap(),

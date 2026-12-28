@@ -1205,7 +1205,8 @@ impl Model {
                         StreamOutcome::RefusedHardware | StreamOutcome::Failed => {
                             self.toast = "Audio stream failed".into();
                         }
-                        StreamOutcome::Done | StreamOutcome::Stopped => {}
+                        StreamOutcome::Stopped => self.toast = "Hidden: sound off".into(),
+                        StreamOutcome::Done => {}
                     }
                 }
             }
