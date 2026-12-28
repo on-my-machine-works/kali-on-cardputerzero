@@ -24,6 +24,7 @@ pub const MAX_BLE: usize = 256;
 pub const MAX_LOG_LINES: usize = 200;
 pub const MAX_TRACK_POINTS: usize = 4096;
 
+const SURVEY_ROWS: usize = cz_kit::geometry::TABLE_ROWS;
 const LIST_COLS: &[Col] = &[("Nearby", 6, 236, false)];
 const CHANNEL_COLS: &[Col] = &[("Channel", 6, 110, false)];
 
@@ -401,6 +402,69 @@ impl Model {
         self.stack.push(View::Targets);
     }
 
+    /// What the cursors are on: a device of the survey and of the list, and a frequency. A cursor
+    /// at the top is on nothing: there it follows the newest or the strongest.
+    fn held(&self) -> (Option<String>, Option<String>, Option<u16>) {
+        let at = |nav: &ListNav, list: Vec<Sighting>| {
+            (nav.sel > 0)
+                .then(|| list.into_iter().nth(nav.sel).map(|s| s.mac))
+                .flatten()
+        };
+        (
+            at(&self.survey_nav, self.recent_entries(SURVEY_ROWS)),
+            at(&self.targets_nav, self.listed()),
+            self.channels().get(self.channels_nav.sel).map(|c| c.freq_mhz),
+        )
+    }
+
+    /// The lists changed: put each cursor back on what it was on.
+    fn hold(&mut self, (recent, target, freq): (Option<String>, Option<String>, Option<u16>)) {
+        fn put(nav: &mut ListNav, at: Option<usize>, len: usize) {
+            match at {
+                Some(at) => nav.moved(at, len),
+                None => nav.set_len(len),
+            }
+        }
+        let find = |list: &[Sighting], mac: Option<String>| {
+            mac.and_then(|mac| list.iter().position(|s| s.mac == mac))
+        };
+        let list = self.recent_entries(SURVEY_ROWS);
+        put(&mut self.survey_nav, find(&list, recent), list.len());
+        let list = self.listed();
+        put(&mut self.targets_nav, find(&list, target), list.len());
+        let list = self.channels();
+        let at = list.iter().position(|c| Some(c.freq_mhz) == freq);
+        put(&mut self.channels_nav, at, list.len());
+    }
+
+    /// An adapter came or went. True when the running capture lost its own.
+    pub fn set_ext_ifaces(&mut self, ifaces: Vec<String>) -> bool {
+        if ifaces == self.ext_ifaces {
+            return false;
+        }
+        let used = self.ext_ifaces.first().cloned();
+        self.toast = match ifaces.iter().find(|i| !self.ext_ifaces.contains(i)) {
+            Some(new) => format!("USB Wi-Fi: {new}"),
+            None => "USB Wi-Fi removed".into(),
+        };
+        self.push_log(self.toast.clone());
+        self.ext_ifaces = ifaces;
+        let lost = self.mode == CaptureMode::ExtMonitor
+            && !used.is_some_and(|i| self.ext_ifaces.contains(&i));
+        if lost {
+            self.mode = CaptureMode::Passive;
+        }
+        lost
+    }
+
+    fn save_csv(&mut self) -> Vec<Effect> {
+        if self.entries.is_empty() {
+            self.toast = "Nothing to save yet".into();
+            return Vec::new();
+        }
+        vec![Effect::SaveCsv]
+    }
+
     pub fn push_log(&mut self, line: impl Into<String>) {
         if self.logs.len() >= MAX_LOG_LINES {
             self.logs.pop_front();
@@ -434,6 +498,7 @@ impl Model {
 
     pub fn record_sightings(&mut self, items: Vec<Sighting>) -> usize {
         let mut new_watch_hits = 0usize;
+        let held = self.held();
         let here = self.position().cloned().unwrap_or_default();
         let now_ts = here
             .utc_time
@@ -500,9 +565,7 @@ impl Model {
                 );
             }
         }
-        self.targets_nav.set_len(self.listed().len());
-        self.channels_nav.set_len(self.channels().len());
-        self.survey_nav.set_len(self.entries.len().min(3));
+        self.hold(held);
         if self.selected_mac.is_none() {
             self.selected_mac = self.sorted_entries().first().map(|s| s.mac.clone());
         }
@@ -681,7 +744,7 @@ impl Model {
             },
             View::Survey => match key {
                 DeckKey::Enter => {
-                    let recent = self.recent_entries(3);
+                    let recent = self.recent_entries(SURVEY_ROWS);
                     if let Some(s) = recent.get(self.survey_nav.sel) {
                         self.open_detail(s.mac.clone());
                     }
@@ -744,15 +807,18 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(4) => vec![Effect::SaveCsv],
+                DeckKey::Soft(4) => self.save_csv(),
                 DeckKey::Soft(3) => {
+                    if let Some(s) = self.listed().get(self.targets_nav.sel) {
+                        self.selected_mac = Some(s.mac.clone());
+                    }
                     self.open_raw();
                     Vec::new()
                 }
                 _ => Vec::new(),
             },
             View::TargetDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveCsv],
+                DeckKey::Soft(4) => self.save_csv(),
                 DeckKey::Soft(2) => {
                     if let Some(mac) = &self.selected_mac {
                         if let Some(e) = self.entries.get(mac) {
@@ -776,7 +842,7 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Raw => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveCsv],
+                DeckKey::Soft(4) => self.save_csv(),
                 DeckKey::Soft(1) if self.gps == Gps::Off => vec![Effect::RetryGps],
                 DeckKey::Soft(2) if self.gps == Gps::On => vec![Effect::LaunchZmx],
                 DeckKey::Soft(3) => vec![Effect::SaveGpx],
@@ -827,6 +893,7 @@ impl Model {
     pub fn render(&self) -> Screen {
         let chips = self.chips();
         let close = Softkey::close(!self.stack.at_root());
+        let save = Softkey::new("Save").enabled(!self.entries.is_empty());
         match self.stack.current() {
             View::Preflight => {
                 let items = vec![
@@ -852,7 +919,7 @@ impl Model {
                 }
             }
             View::Survey => {
-                let recent = self.recent_entries(3);
+                let recent = self.recent_entries(SURVEY_ROWS);
                 let mut nav = self.survey_nav;
                 nav.set_len(recent.len());
                 let mut header = format!("Wi-Fi: {}   BLE: {}", self.wifi_count(), self.ble_text());
@@ -1014,7 +1081,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::new("Raw"),
-                        Softkey::new("Save"),
+                        save,
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -1073,7 +1140,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::new("ToHub"),
                         Softkey::new("Raw"),
-                        Softkey::new("Save"),
+                        save,
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -1153,7 +1220,7 @@ impl Model {
                         },
                         Softkey::new("zmx").enabled(self.gps == Gps::On),
                         Softkey::new("GPX"),
-                        Softkey::new("Save"),
+                        save,
                     ],
                     busy: self.running,
                     toast: self.toast.clone(),
@@ -1376,5 +1443,84 @@ mod tests {
         m.record_sightings(vec![mk_wifi(2, -70)]);
         assert!(m.all_entries().iter().any(|s| s.lat.is_none()));
         assert!(m.on_key(DeckKey::Soft(3)).is_empty());
+    }
+
+    #[test]
+    fn a_new_scan_leaves_the_cursors_on_their_items() {
+        let mut m = passive_model();
+        m.record_sightings((0..12).map(|i| mk_wifi(i, -60 - i as i32)).collect());
+        m.on_key(DeckKey::Soft(1));
+        for _ in 0..6 {
+            m.on_key(DeckKey::Down);
+        }
+        let held = mk_wifi(6, 0).mac;
+        let line = m.targets_nav.sel_in_window();
+
+        // The order turns around, and a new one comes first.
+        let mut next: Vec<_> = (0..12).map(|i| mk_wifi(i, -90 + i as i32)).collect();
+        next.push(mk_wifi(50, -30));
+        m.record_sightings(next);
+        assert_eq!(m.listed()[m.targets_nav.sel].mac, held);
+        assert_eq!(m.targets_nav.sel_in_window(), line);
+
+        // Raw shows the device under the cursor, not the last one that was open.
+        m.on_key(DeckKey::Soft(3));
+        assert!(m.render().text().contains(&held));
+        assert!(m.on_key(DeckKey::Enter).is_empty(), "Enter saves nothing by accident");
+        m.on_key(DeckKey::Back);
+        m.on_key(DeckKey::Home);
+        m.record_sightings(vec![mk_wifi(51, -20)]);
+        assert_eq!(m.targets_nav.sel, 0, "at the top it follows the strongest");
+
+        // A channel that appears above the cursor moves it down with its frequency.
+        m.on_key(DeckKey::Back);
+        m.on_key(DeckKey::Soft(2));
+        let five = |i, freq_mhz| Sighting {
+            freq_mhz,
+            ..mk_wifi(i, -50)
+        };
+        m.record_sightings(vec![five(60, 5500)]);
+        m.on_key(DeckKey::End);
+        m.record_sightings(vec![five(61, 5180)]);
+        assert_eq!(m.channels()[m.channels_nav.sel].freq_mhz, 5500);
+    }
+
+    #[test]
+    fn the_survey_fills_its_four_rows_and_saves_only_what_it_found() {
+        let mut m = passive_model();
+        m.on_key(DeckKey::Soft(1));
+        assert!(!m.render().softkeys[4].usable());
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(m.toast, "Nothing to save yet");
+        m.on_key(DeckKey::Back);
+
+        m.record_sightings((0..6).map(|i| mk_wifi(i, -60)).collect());
+        let Body::Table(t) = m.render().body else {
+            panic!("a table")
+        };
+        assert_eq!((t.rows.len(), m.survey_nav.len), (4, 4));
+        for _ in 0..3 {
+            m.on_key(DeckKey::Down);
+        }
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::TargetDetail);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::SaveCsv]);
+    }
+
+    #[test]
+    fn a_usb_adapter_can_come_and_go() {
+        let mut m = passive_model();
+        assert!(!m.set_ext_ifaces(vec!["wlan1".into()]));
+        assert_eq!(m.toast, "USB Wi-Fi: wlan1");
+        m.toast.clear();
+        assert!(!m.set_ext_ifaces(vec!["wlan1".into()]) && m.toast.is_empty());
+
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StartSurvey]);
+        assert!(!m.set_ext_ifaces(vec!["wlan1".into(), "wlan2".into()]));
+        assert_eq!(m.mode, CaptureMode::ExtMonitor);
+        assert!(m.set_ext_ifaces(vec!["wlan2".into()]), "its own adapter is gone");
+        assert_eq!((m.mode, m.toast.as_str()), (CaptureMode::Passive, "USB Wi-Fi removed"));
     }
 }

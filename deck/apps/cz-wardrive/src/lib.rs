@@ -551,6 +551,9 @@ impl Inner {
                 }
             }
         }
+        if self.model.set_ext_ifaces(parse::detect_external_wifi_ifaces()) {
+            self.start_survey();
+        }
         if self.model.gps == Gps::Off
             && self.ticks.is_multiple_of(3)
             && std::env::var_os("CZ_MOCK_PREFLIGHT").is_none()
@@ -590,6 +593,12 @@ impl Inner {
     /// Writes everything found so far. The last write also exports the track.
     fn save_recording(&mut self, last: bool) {
         let entries = self.model.all_entries();
+        if entries.is_empty() && self.model.track_points().is_empty() {
+            if last {
+                self.model.toast = "Nothing recorded".into();
+            }
+            return;
+        }
         let dir = match loot::resolve(APP) {
             Ok(dir) => dir,
             Err(e) => {
@@ -597,14 +606,14 @@ impl Inner {
                 return;
             }
         };
-        match wigle::write_wigle_csv(&dir.path, &self.record_stamp, &entries) {
-            Ok(path) => {
-                self.model.push_log(format!("wrote {}", path.display()));
-                if last {
-                    self.model.toast = format!("Recording saved ({})", entries.len());
-                }
+        if last {
+            self.model.toast = format!("Recording saved ({})", entries.len());
+        }
+        if !entries.is_empty() {
+            match wigle::write_wigle_csv(&dir.path, &self.record_stamp, &entries) {
+                Ok(path) => self.model.push_log(format!("wrote {}", path.display())),
+                Err(e) => self.model.toast = cz_kit::fit(&format!("Save: {e}"), 24),
             }
-            Err(e) => self.model.toast = cz_kit::fit(&format!("Save: {e}"), 24),
         }
         self.model.loot = Some(dir);
         if last {
