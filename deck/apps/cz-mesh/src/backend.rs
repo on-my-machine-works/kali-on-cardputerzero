@@ -1,30 +1,65 @@
-use std::io::{Read, Write};
+use std::collections::VecDeque;
+use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::history::{epoch_now, ChatMessage, MeshNode};
 use crate::proto::{
-    decode_from_radio, encode_text, encode_want_config, lora_region, FromRadioMsg, BROADCAST_ADDR,
+    encode_text, encode_want_config, lora_region, FromRadioMsg, BROADCAST_ADDR,
 };
-use crate::region;
-use crate::state::{ChatMessage, MeshNode};
+use crate::region::{self, Frames};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outgoing {
+    pub id: u32,
+    pub text: String,
+}
+
+/// The texts that wait for the connection of the listener. The service serves one client, so a
+/// second connection would end the first.
+#[derive(Default)]
+pub struct Outbox(Mutex<VecDeque<Outgoing>>);
+
+impl Outbox {
+    pub fn push(&self, out: Outgoing) {
+        self.queue().push_back(out);
+    }
+
+    fn pop(&self) -> Option<Outgoing> {
+        self.queue().pop_front()
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Outgoing>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn fail_all(&self, why: &str, on_event: &dyn Fn(MeshEvent)) {
+        while let Some(out) = self.pop() {
+            on_event(MeshEvent::Sent(out, Err(why.into())));
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum MeshEvent {
     Message(ChatMessage),
     Node(MeshNode),
+    MyNode(u32),
     Region(u32),
+    Sent(Outgoing, Result<(), String>),
 }
 
 pub trait MeshBackend: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn endpoint(&self) -> String;
-    fn send_broadcast_text(&self, text: &str, packet_id: u32) -> Result<(), String>;
     /// Changes the LoRa region and returns the one that the node has afterwards. `listen` must not
     /// run at that time: the service serves one client. Refused in Passive.
     fn set_region(&self, code: u32) -> Result<u32, String>;
-    fn listen(&self, stop: &AtomicBool, on_event: &dyn Fn(MeshEvent));
+    /// Reports what the mesh says, and sends what is in `outbox`, until `stop`.
+    fn listen(&self, stop: &AtomicBool, outbox: &Outbox, on_event: &dyn Fn(MeshEvent));
 }
 
 fn sleep_interruptible(flag: &AtomicBool, total_ms: u64) {
@@ -59,6 +94,106 @@ impl MeshtasticTcp {
     }
 }
 
+/// How long the listener waits for the service before it looks at the outbox again.
+const LISTEN_STEP: Duration = Duration::from_millis(200);
+const RETRY_MS: u64 = 1500;
+
+impl MeshtasticTcp {
+    fn serve(
+        &self,
+        stop: &AtomicBool,
+        outbox: &Outbox,
+        on_event: &dyn Fn(MeshEvent),
+    ) -> Result<(), String> {
+        let lost = |e: std::io::Error| format!("meshtasticd: {e}");
+        let mut stream =
+            TcpStream::connect_timeout(&self.addr, Duration::from_millis(800)).map_err(lost)?;
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+        stream.write_all(&encode_want_config(101)).map_err(lost)?;
+        let mut frames = Frames::new(stream);
+        while !stop.load(Ordering::Relaxed) {
+            while let Some(out) = outbox.pop() {
+                if cz_cap::passive_enabled() {
+                    on_event(MeshEvent::Sent(out, Err("Locked by Passive".into())));
+                    continue;
+                }
+                let frame = encode_text(&out.text, BROADCAST_ADDR, 0, out.id);
+                let sent = frames.stream.write_all(&frame).map_err(lost);
+                on_event(MeshEvent::Sent(out, sent.clone()));
+                sent?;
+            }
+            if let Some(ev) = frames
+                .next(Instant::now() + LISTEN_STEP)
+                .map_err(lost)?
+                .and_then(event_of)
+            {
+                on_event(ev);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn event_of(msg: FromRadioMsg) -> Option<MeshEvent> {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    Some(match msg {
+        FromRadioMsg::TextMessage {
+            id,
+            rx_time,
+            from,
+            text,
+            snr,
+            hop_limit,
+            hop_start,
+            ..
+        } => MeshEvent::Message(ChatMessage {
+            id,
+            from,
+            sender: String::new(),
+            body: text,
+            epoch_s: match rx_time {
+                0 => epoch_now(),
+                t => u64::from(t),
+            },
+            snr: Some(finite(snr)),
+            hops: (hop_start > 0).then(|| hop_start.saturating_sub(hop_limit)),
+            mine: false,
+        }),
+        FromRadioMsg::NodeInfo {
+            num,
+            long_name,
+            short_name,
+            snr,
+            last_heard,
+            hops_away,
+            lat,
+            lon,
+        } => MeshEvent::Node(MeshNode {
+            num,
+            // What the firmware shows for a node that has not said its name.
+            short_name: if short_name.is_empty() {
+                format!("{:04x}", num & 0xFFFF)
+            } else {
+                short_name
+            },
+            long_name: if long_name.is_empty() {
+                "Mesh Node".into()
+            } else {
+                long_name
+            },
+            snr: finite(snr),
+            rssi: 0,
+            hops: hops_away,
+            last_heard: u64::from(last_heard),
+            lat,
+            lon,
+        }),
+        FromRadioMsg::MyNodeNum(num) => MeshEvent::MyNode(num),
+        FromRadioMsg::LoraConfig(lora) => MeshEvent::Region(lora_region(&lora)?),
+        _ => return None,
+    })
+}
+
 impl MeshBackend for MeshtasticTcp {
     fn name(&self) -> &'static str {
         "Meshtastic TCP"
@@ -66,15 +201,6 @@ impl MeshBackend for MeshtasticTcp {
 
     fn endpoint(&self) -> String {
         self.addr.to_string()
-    }
-
-    fn send_broadcast_text(&self, text: &str, packet_id: u32) -> Result<(), String> {
-        let frame = encode_text(text, BROADCAST_ADDR, 0, packet_id);
-        let mut stream = TcpStream::connect_timeout(&self.addr, Duration::from_millis(600))
-            .map_err(|e| format!("meshtasticd: {e}"))?;
-        stream.write_all(&frame).map_err(|e| e.to_string())?;
-        let _ = stream.flush();
-        Ok(())
     }
 
     fn set_region(&self, code: u32) -> Result<u32, String> {
@@ -86,82 +212,12 @@ impl MeshBackend for MeshtasticTcp {
         )
     }
 
-    fn listen(&self, stop: &AtomicBool, on_event: &dyn Fn(MeshEvent)) {
-        let mut hdr = [0u8; 4];
+    fn listen(&self, stop: &AtomicBool, outbox: &Outbox, on_event: &dyn Fn(MeshEvent)) {
         while !stop.load(Ordering::Relaxed) {
-            let Ok(mut stream) = TcpStream::connect_timeout(&self.addr, Duration::from_millis(800))
-            else {
-                sleep_interruptible(stop, 1500);
-                continue;
-            };
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-            let _ = stream.write_all(&encode_want_config(101));
-            while !stop.load(Ordering::Relaxed) {
-                match stream.read_exact(&mut hdr) {
-                    Ok(()) if hdr[0] == 0x94 && hdr[1] == 0xC3 => {
-                        let len = ((hdr[2] as usize) << 8) | hdr[3] as usize;
-                        if len == 0 || len > 4096 {
-                            continue;
-                        }
-                        let mut body = vec![0u8; len];
-                        if stream.read_exact(&mut body).is_err() {
-                            break;
-                        }
-                        match decode_from_radio(&body) {
-                            FromRadioMsg::TextMessage { from, text, .. } => {
-                                on_event(MeshEvent::Message(ChatMessage {
-                                    sender: format!("!{from:04x}"),
-                                    body: text,
-                                    age: "now".into(),
-                                    mine: false,
-                                }));
-                            }
-                            FromRadioMsg::NodeInfo {
-                                num,
-                                long_name,
-                                short_name,
-                                snr,
-                                hops_away,
-                                lat,
-                                lon,
-                                ..
-                            } => {
-                                on_event(MeshEvent::Node(MeshNode {
-                                    num,
-                                    short_name: if short_name.is_empty() {
-                                        format!("{num:04X}")
-                                    } else {
-                                        short_name
-                                    },
-                                    long_name: if long_name.is_empty() {
-                                        "Mesh Node".into()
-                                    } else {
-                                        long_name
-                                    },
-                                    snr,
-                                    rssi: 0,
-                                    hops: hops_away,
-                                    age_label: "live".into(),
-                                    lat,
-                                    lon,
-                                }));
-                            }
-                            FromRadioMsg::LoraConfig(lora) => {
-                                if let Some(code) = lora_region(&lora) {
-                                    on_event(MeshEvent::Region(code));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    Ok(()) => {}
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::TimedOut => {}
-                    Err(_) => break,
-                }
+            if let Err(why) = self.serve(stop, outbox, on_event) {
+                outbox.fail_all(&why, on_event);
+                sleep_interruptible(stop, RETRY_MS);
             }
-            sleep_interruptible(stop, 1500);
         }
     }
 }
@@ -197,16 +253,13 @@ impl MeshBackend for MeshCoreCompanion {
         self.device_path.clone()
     }
 
-    fn send_broadcast_text(&self, _text: &str, _packet_id: u32) -> Result<(), String> {
-        Err("MeshCore Companion TX transport is scheduled for v1.1; use LoRa Inspector MeshCore presets for RF RX".into())
-    }
-
     fn set_region(&self, _code: u32) -> Result<u32, String> {
         Err("MeshCore Companion has no region setting".into())
     }
 
-    fn listen(&self, stop: &AtomicBool, _on_event: &dyn Fn(MeshEvent)) {
+    fn listen(&self, stop: &AtomicBool, outbox: &Outbox, on_event: &dyn Fn(MeshEvent)) {
         while !stop.load(Ordering::Relaxed) {
+            outbox.fail_all("MeshCore Companion cannot send yet", on_event);
             sleep_interruptible(stop, 1000);
         }
     }
@@ -215,6 +268,14 @@ impl MeshBackend for MeshCoreCompanion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto::tests::{
+        from_radio_config, from_radio_my_node, from_radio_text, sample_lora, text_in_packet,
+    };
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::{mpsc, Arc};
+
+    const LONG: Duration = Duration::from_secs(5);
 
     #[test]
     fn backends_report_distinct_names_and_endpoints() {
@@ -225,7 +286,114 @@ mod tests {
         let mc = MeshCoreCompanion::new("/dev/ttyACM0");
         assert_eq!(mc.name(), "MeshCore Companion (v1.1)");
         assert_eq!(mc.endpoint(), "/dev/ttyACM0");
-        assert!(mc.send_broadcast_text("ping", 1).is_err());
         assert!(mc.set_region(1).is_err());
+    }
+
+    fn read_frame(conn: &mut TcpStream) -> Vec<u8> {
+        let mut frame = vec![0u8; 4];
+        conn.read_exact(&mut frame).unwrap();
+        let len = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
+        frame.resize(4 + len, 0);
+        conn.read_exact(&mut frame[4..]).unwrap();
+        frame
+    }
+
+    struct Running {
+        events: mpsc::Receiver<MeshEvent>,
+        stop: Arc<AtomicBool>,
+        outbox: Arc<Outbox>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+
+    impl Running {
+        fn at(addr: SocketAddr) -> Self {
+            let (tx, events) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let outbox = Arc::new(Outbox::default());
+            let (s, o) = (Arc::clone(&stop), Arc::clone(&outbox));
+            let thread = thread::spawn(move || {
+                MeshtasticTcp::new(addr).listen(&s, &o, &|ev| {
+                    let _ = tx.send(ev);
+                });
+            });
+            Self {
+                events,
+                stop,
+                outbox,
+                thread: Some(thread),
+            }
+        }
+
+        fn next(&self) -> MeshEvent {
+            self.events.recv_timeout(LONG).unwrap()
+        }
+
+        fn send(&self, id: u32, text: &str) {
+            self.outbox.push(Outgoing {
+                id,
+                text: text.into(),
+            });
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = self.thread.take().unwrap().join();
+        }
+    }
+
+    #[test]
+    fn texts_go_out_on_the_connection_that_listens() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mesh = Running::at(listener.local_addr().unwrap());
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.set_read_timeout(Some(LONG)).unwrap();
+        assert_eq!(read_frame(&mut conn), encode_want_config(101));
+
+        // Boot text, and a frame in two pieces with a pause that is longer than one step.
+        conn.write_all(b"boot \x94\xC3\xFF\xFF text").unwrap();
+        conn.write_all(&from_radio_my_node(9)).unwrap();
+        let config = from_radio_config(&sample_lora(Some(3)));
+        conn.write_all(&config[..7]).unwrap();
+        thread::sleep(LISTEN_STEP + Duration::from_millis(100));
+        conn.write_all(&config[7..]).unwrap();
+        assert!(matches!(mesh.next(), MeshEvent::MyNode(9)));
+        assert!(matches!(mesh.next(), MeshEvent::Region(3)));
+
+        for (id, text) in [(71, "one"), (72, "two")] {
+            mesh.send(id, text);
+            let frame = read_frame(&mut conn);
+            assert_eq!(text_in_packet(&frame), Some((id, text.into())));
+            let MeshEvent::Sent(out, Ok(())) = mesh.next() else {
+                panic!("not sent");
+            };
+            assert_eq!((out.id, out.text.as_str()), (id, text));
+        }
+
+        conn.write_all(&from_radio_text(0x1122_3344, 5, 1_798_000_000, "hi"))
+            .unwrap();
+        let MeshEvent::Message(msg) = mesh.next() else {
+            panic!("not a message");
+        };
+        assert_eq!((msg.id, msg.from, msg.epoch_s), (5, 0x1122_3344, 1_798_000_000));
+        assert_eq!((msg.snr, msg.hops), (Some(6.5), Some(1)));
+
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "one connection for all");
+    }
+
+    #[test]
+    fn a_text_without_a_service_fails_and_does_not_wait_for_ever() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let mesh = Running::at(addr);
+        mesh.send(1, "lost");
+        let MeshEvent::Sent(out, Err(why)) = mesh.next() else {
+            panic!("not refused");
+        };
+        assert_eq!(out.text, "lost");
+        assert!(why.starts_with("meshtasticd: "), "{why}");
     }
 }

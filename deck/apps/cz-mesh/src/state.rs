@@ -10,10 +10,15 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use serde::Serialize;
 
+use crate::backend::Outgoing;
+use crate::history::{age_label, epoch_now, limit_nodes, MAX_MESSAGES};
+pub use crate::history::{ChatMessage, MeshNode};
 use crate::region::{self, Region, REGIONS};
 
 pub const APP: &str = "cz-mesh";
 pub const TITLE: &str = "Mesh";
+/// The longest text that fits in one packet.
+pub const MAX_TEXT_BYTES: usize = 230;
 
 const CHAT_COLS: &[Col] = &[("Chat", 6, 300, false)];
 const NODE_COLS: &[Col] = &[("Node", 6, 232, false)];
@@ -49,27 +54,6 @@ pub enum Effect {
     SendTestAlert,
     OpenInput,
     SaveLoot,
-}
-
-#[derive(Clone, Debug)]
-pub struct ChatMessage {
-    pub sender: String,
-    pub body: String,
-    pub age: String,
-    pub mine: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct MeshNode {
-    pub num: u32,
-    pub short_name: String,
-    pub long_name: String,
-    pub snr: f32,
-    pub rssi: i32,
-    pub hops: u8,
-    pub age_label: String,
-    pub lat: Option<f64>,
-    pub lon: Option<f64>,
 }
 
 impl MeshNode {
@@ -118,6 +102,10 @@ pub struct Model {
     pub region_busy: Option<&'static Region>,
     pub interlock: TxInterlock,
     pub loot: Option<LootDir>,
+    /// The number of the own node, once it said so.
+    pub my_num: u32,
+    /// The time that ages are counted from, in seconds of the epoch.
+    pub now_s: u64,
     pub selected_node: Option<MeshNode>,
     pub qr_frame_idx: usize,
     pub qr_for_chat: bool,
@@ -183,6 +171,8 @@ impl Model {
             region_busy: None,
             interlock: TxInterlock::new(),
             loot: cz_cap::loot::resolve(APP).ok(),
+            my_num: 0,
+            now_s: epoch_now(),
             selected_node: None,
             qr_frame_idx: 0,
             qr_for_chat: false,
@@ -248,7 +238,8 @@ impl Model {
             snr_db: f32,
             rssi_dbm: i32,
             hops: u8,
-            last_heard: &'a str,
+            last_heard: String,
+            last_heard_epoch: u64,
             #[serde(skip_serializing_if = "Option::is_none")]
             lat: Option<f64>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,9 +249,12 @@ impl Model {
         struct ChatRecord<'a> {
             #[serde(rename = "type")]
             kind: &'static str,
-            sender: &'a str,
+            id: u32,
+            from: String,
+            sender: String,
             body: &'a str,
-            age: &'a str,
+            age: String,
+            epoch_s: u64,
             mine: bool,
         }
 
@@ -297,7 +291,8 @@ impl Model {
                 snr_db: (n.snr * 10.0).round() / 10.0,
                 rssi_dbm: n.rssi,
                 hops: n.hops,
-                last_heard: &n.age_label,
+                last_heard: age_label(n.last_heard, self.now_s),
+                last_heard_epoch: n.last_heard,
                 lat: n.lat,
                 lon: n.lon,
             }) {
@@ -308,9 +303,12 @@ impl Model {
         for m in self.messages.iter().rev() {
             if let Ok(line) = serde_json::to_string(&ChatRecord {
                 kind: "chat",
-                sender: &m.sender,
+                id: m.id,
+                from: format!("!{:08x}", m.from),
+                sender: m.sender_label(),
                 body: &m.body,
-                age: &m.age,
+                age: age_label(m.epoch_s, self.now_s),
+                epoch_s: m.epoch_s,
                 mine: m.mine,
             }) {
                 out.push_str(&line);
@@ -326,11 +324,7 @@ impl Model {
             Some(c) => region::name(c),
         };
         if !self.qr_for_chat {
-            if let Some(n) = self
-                .selected_node
-                .as_ref()
-                .or_else(|| self.nodes.get(self.node_nav.sel))
-            {
+            if let Some(n) = &self.selected_node {
                 let id = format!("!{:08x}", n.num);
                 let json = serde_json::json!({
                     "type": "mesh_node",
@@ -341,7 +335,7 @@ impl Model {
                     "snr_db": (n.snr * 10.0).round() / 10.0,
                     "rssi_dbm": n.rssi,
                     "hops": n.hops,
-                    "last_heard": n.age_label,
+                    "last_heard": n.last_heard,
                     "lat": n.lat,
                     "lon": n.lon,
                 });
@@ -356,11 +350,12 @@ impl Model {
         let json = serde_json::json!({
             "type": "mesh_chat",
             "region": reg,
-            "sender": msg.sender,
+            "from": format!("!{:08x}", msg.from),
+            "sender": msg.sender_label(),
             "body": msg.body,
-            "age": msg.age,
+            "epoch_s": msg.epoch_s,
         });
-        let preview = format!("{}: {}", msg.sender, msg.body);
+        let preview = format!("{}: {}", msg.sender_label(), msg.body);
         Some(("Mesh Chat".into(), preview, serde_json::to_vec(&json).ok()?))
     }
 
@@ -452,17 +447,70 @@ impl Model {
         vec![Effect::OpenSetup]
     }
 
-    pub fn push_message(&mut self, msg: ChatMessage) {
-        if self.messages.len() >= 64 {
-            self.messages.pop_back();
+    pub fn push_message(&mut self, mut msg: ChatMessage) {
+        if self.messages.iter().any(|m| m.is_same(&msg)) {
+            return;
+        }
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.num == msg.from) {
+            if msg.sender.is_empty() {
+                msg.sender.clone_from(&n.short_name);
+            }
+            n.last_heard = n.last_heard.max(msg.epoch_s);
         }
         self.messages.push_front(msg);
-        self.chat_nav.set_len(self.messages.len());
+        self.messages.truncate(MAX_MESSAGES);
+        self.chat_nav.pushed_front(self.messages.len());
     }
 
-    pub fn set_nodes(&mut self, nodes: Vec<MeshNode>) {
-        self.nodes = nodes;
+    pub fn put_node(&mut self, node: MeshNode) {
+        for m in &mut self.messages {
+            if m.from == node.num && !m.mine {
+                m.sender.clone_from(&node.short_name);
+            }
+        }
+        match self.nodes.iter_mut().find(|n| n.num == node.num) {
+            Some(known) => {
+                let heard = known.last_heard.max(node.last_heard);
+                *known = MeshNode {
+                    last_heard: heard,
+                    ..node
+                };
+            }
+            None => self.nodes.push(node),
+        }
+        self.keep_node_cursor(limit_nodes);
+    }
+
+    fn keep_node_cursor(&mut self, change: impl FnOnce(&mut Vec<MeshNode>)) {
+        let held = self.nodes.get(self.node_nav.sel).map(|n| n.num);
+        change(&mut self.nodes);
         self.node_nav.set_len(self.nodes.len());
+        if let Some(at) = self.nodes.iter().position(|n| Some(n.num) == held) {
+            self.node_nav.select(at);
+        }
+    }
+
+    /// The service took the text, or did not. Only a sent text belongs in the chat.
+    pub fn text_sent(&mut self, out: Outgoing, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.push_message(ChatMessage {
+                    id: out.id,
+                    from: self.my_num,
+                    sender: "You".into(),
+                    body: out.text,
+                    epoch_s: self.now_s,
+                    snr: None,
+                    hops: None,
+                    mine: true,
+                });
+                self.toast = "Sent!".into();
+            }
+            Err(why) => {
+                self.toast = "Not sent: see Adv".into();
+                self.logs.push_back(why);
+            }
+        }
     }
 
     fn cycle_tab(&mut self, forward: bool) {
@@ -490,17 +538,15 @@ impl Model {
             self.toast = "Locked by Passive".into();
             return Vec::new();
         }
+        if text.len() > MAX_TEXT_BYTES {
+            self.toast = format!("Too long: {}/{MAX_TEXT_BYTES}", text.len());
+            return Vec::new();
+        }
         if !self.tx_armed() {
             self.pending_tx = Some(PendingTx::Text(text));
             self.stack.push(View::TxConfirm);
             return Vec::new();
         }
-        self.push_message(ChatMessage {
-            sender: "You".into(),
-            body: text.clone(),
-            age: "now".into(),
-            mine: true,
-        });
         self.stack.reset(View::Chat);
         vec![Effect::SendText(text)]
     }
@@ -919,7 +965,7 @@ impl Model {
             View::Chat => {
                 let table = Table::windowed(CHAT_COLS, &self.chat_nav, |i| {
                     let m = &self.messages[i];
-                    let head = format!("{} · {}", m.sender, m.age);
+                    let head = format!("{} · {}", m.sender_label(), age_label(m.epoch_s, self.now_s));
                     Row::new([fit_px(&head, 290)])
                         .sub(fit_px(&m.body, 290))
                         .tone(if m.mine { Tone::Accent } else { Tone::Fg })
@@ -949,7 +995,8 @@ impl Model {
                 let table = Table::windowed(NODE_COLS, &self.node_nav, |i| {
                     let n = &self.nodes[i];
                     let (badge, tone) = n.signal_badge();
-                    let sub = format!("Seen {} · {}", n.age_label, self.node_distance(n));
+                    let age = age_label(n.last_heard, self.now_s);
+                    let sub = format!("Seen {age} · {}", self.node_distance(n));
                     Row::new([format!("{} · {}", n.short_name, n.long_name)])
                         .sub(sub)
                         .badge(badge, tone)
@@ -1057,7 +1104,7 @@ impl Model {
                             Kv::new("Signal", format!("{sig} (SNR {:+.1} dB)", n.snr)).tone(tone),
                             Kv::new("Distance", self.node_distance(n)),
                             Kv::new("Hops", format!("{} hop(s) away", n.hops)),
-                            Kv::new("Last Seen", n.age_label.clone()),
+                            Kv::new("Last Seen", age_label(n.last_heard, self.now_s)),
                         ]
                     })
                     .unwrap_or_default();
@@ -1406,6 +1453,64 @@ mod tests {
         m.on_key(DeckKey::Enter);
         m.region_done(Err("no answer".into()));
         assert_eq!((m.region, m.region_busy.is_none()), (None, true));
+    }
+
+    fn online() -> Model {
+        let ready = PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon);
+        let mut m = Model::new(false, false, ready);
+        m.now_s = 10_000;
+        m
+    }
+
+    fn heard(id: u32, from: u32, body: &str) -> ChatMessage {
+        ChatMessage {
+            id,
+            from,
+            body: body.into(),
+            epoch_s: 9_880,
+            snr: Some(4.5),
+            hops: Some(2),
+            ..ChatMessage::default()
+        }
+    }
+
+    #[test]
+    fn a_text_is_in_the_chat_only_after_the_service_took_it() {
+        let mut m = online();
+        m.interlock.confirm_antenna("868/915 MHz");
+        assert!(m.request_send("x".repeat(231)).is_empty());
+        assert_eq!(m.toast, "Too long: 231/230");
+        assert_eq!(m.request_send("hi".into()), vec![Effect::SendText("hi".into())]);
+        assert!(m.messages.is_empty());
+
+        let out = Outgoing {
+            id: 5,
+            text: "hi".into(),
+        };
+        m.text_sent(out.clone(), Err("meshtasticd: refused".into()));
+        assert!(m.messages.is_empty() && m.toast.starts_with("Not sent"));
+        m.text_sent(out, Ok(()));
+        assert_eq!((m.messages[0].sender_label(), m.messages[0].mine), ("You".into(), true));
+    }
+
+    #[test]
+    fn names_come_from_the_nodes_and_ages_go_on() {
+        let mut m = online();
+        m.push_message(heard(1, 0xAB, "first"));
+        assert!(m.render().text().contains("!000000ab · 2m"), "{}", m.render().text());
+        m.put_node(MeshNode {
+            num: 0xAB,
+            short_name: "RDG".into(),
+            ..MeshNode::default()
+        });
+        assert!(m.render().text().contains("RDG · 2m"));
+        m.push_message(heard(2, 0xAB, "second"));
+        assert_eq!(m.messages[0].sender, "RDG");
+        m.push_message(heard(2, 0xAB, "second"));
+        assert_eq!(m.messages.len(), 2, "the same packet again");
+        assert_eq!(m.nodes[0].last_heard, 9_880, "a text is a sign of life");
+        m.now_s += 3_600;
+        assert!(m.render().text().contains("RDG · 1h"));
     }
 
     #[test]

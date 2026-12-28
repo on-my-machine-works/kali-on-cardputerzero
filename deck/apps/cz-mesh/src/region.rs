@@ -129,14 +129,24 @@ fn unreachable(addr: SocketAddr, why: impl std::fmt::Display) -> String {
     format!("meshtasticd ({addr}) unreachable: {why}")
 }
 
-struct Frames {
-    stream: TcpStream,
+/// More than any frame of the protocol. A longer one is boot text that looks like a start.
+const MAX_FRAME: usize = 4096;
+
+pub(crate) struct Frames {
+    pub(crate) stream: TcpStream,
     pending: Vec<u8>,
 }
 
 impl Frames {
+    pub(crate) fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            pending: Vec::new(),
+        }
+    }
+
     /// The next message, or `None` at the deadline. An error means that the connection ended.
-    fn next(&mut self, deadline: Instant) -> io::Result<Option<FromRadioMsg>> {
+    pub(crate) fn next(&mut self, deadline: Instant) -> io::Result<Option<FromRadioMsg>> {
         let mut chunk = [0u8; 2048];
         loop {
             if let Some(body) = self.take() {
@@ -162,16 +172,22 @@ impl Frames {
 
     /// Takes the first complete frame. The service may print text between two frames.
     fn take(&mut self) -> Option<Vec<u8>> {
-        let start = self
-            .pending
-            .windows(2)
-            .position(|w| w == [FRAME_START_1, FRAME_START_2])
-            .unwrap_or_else(|| self.pending.len().saturating_sub(1));
-        self.pending.drain(..start);
-        let len = usize::from(u16::from_be_bytes([
-            *self.pending.get(2)?,
-            *self.pending.get(3)?,
-        ]));
+        let len = loop {
+            let start = self
+                .pending
+                .windows(2)
+                .position(|w| w == [FRAME_START_1, FRAME_START_2])
+                .unwrap_or_else(|| self.pending.len().saturating_sub(1));
+            self.pending.drain(..start);
+            let len = usize::from(u16::from_be_bytes([
+                *self.pending.get(2)?,
+                *self.pending.get(3)?,
+            ]));
+            if len <= MAX_FRAME {
+                break len;
+            }
+            self.pending.drain(..2);
+        };
         if self.pending.len() < 4 + len {
             return None;
         }
@@ -195,10 +211,7 @@ fn connect(addr: SocketAddr, t: &Timing) -> Result<Node, String> {
     stream
         .write_all(&encode_want_config(NONCE_ONLY_CONFIG))
         .map_err(|e| unreachable(addr, e))?;
-    let mut frames = Frames {
-        stream,
-        pending: Vec::new(),
-    };
+    let mut frames = Frames::new(stream);
     let (mut num, mut lora) = (None, None);
     while let Some(msg) = frames.next(deadline).map_err(|e| unreachable(addr, e))? {
         match msg {

@@ -14,6 +14,9 @@ const LORA_REGION: u64 = 7;
 #[derive(Clone, Debug, PartialEq)]
 pub enum FromRadioMsg {
     TextMessage {
+        id: u32,
+        /// When the node heard it, in seconds of the epoch. 0 when it has no clock.
+        rx_time: u32,
         from: u32,
         to: u32,
         text: String,
@@ -362,6 +365,8 @@ fn parse_node_info(buf: &[u8]) -> Option<FromRadioMsg> {
 
 fn parse_packet(buf: &[u8]) -> Option<FromRadioMsg> {
     let mut pos = 0;
+    let mut id = 0u32;
+    let mut rx_time = 0u32;
     let mut from = 0u32;
     let mut to = BROADCAST_ADDR;
     let mut decoded: Option<(u64, &[u8])> = None;
@@ -380,6 +385,8 @@ fn parse_packet(buf: &[u8]) -> Option<FromRadioMsg> {
                 let slice = take_slice(buf, &mut pos, l)?;
                 decoded = Some(parse_data(slice));
             }
+            (6, 5) => id = u32::from_le_bytes(take_fixed4(buf, &mut pos)?),
+            (7, 5) => rx_time = u32::from_le_bytes(take_fixed4(buf, &mut pos)?),
             (8, 5) => snr = f32::from_le_bytes(take_fixed4(buf, &mut pos)?),
             (9, 0) => hop_limit = read_varint(buf, &mut pos)? as u8,
             (12, 0) => rssi = read_varint(buf, &mut pos)? as i32,
@@ -390,6 +397,8 @@ fn parse_packet(buf: &[u8]) -> Option<FromRadioMsg> {
     let (port, payload) = decoded?;
     if port == PORT_TEXT_MESSAGE_APP {
         return Some(FromRadioMsg::TextMessage {
+            id,
+            rx_time,
             from,
             to,
             text: String::from_utf8_lossy(payload).into_owned(),
@@ -533,6 +542,32 @@ pub(crate) mod tests {
         frame_tcp(&fr)
     }
 
+    pub(crate) fn from_radio_text(from: u32, id: u32, rx_time: u32, text: &str) -> Vec<u8> {
+        let mut data = Vec::new();
+        push_varint_field(&mut data, 1, PORT_TEXT_MESSAGE_APP);
+        push_bytes(&mut data, 2, text.as_bytes());
+        let mut pkt = Vec::new();
+        push_fixed32(&mut pkt, 1, from);
+        push_fixed32(&mut pkt, 2, BROADCAST_ADDR);
+        push_bytes(&mut pkt, 4, &data);
+        push_fixed32(&mut pkt, 6, id);
+        push_fixed32(&mut pkt, 7, rx_time);
+        push_fixed32(&mut pkt, 8, 6.5f32.to_bits());
+        push_varint_field(&mut pkt, 9, 2);
+        push_varint_field(&mut pkt, 15, 3);
+        let mut fr = Vec::new();
+        push_bytes(&mut fr, 2, &pkt);
+        frame_tcp(&fr)
+    }
+
+    /// The id and text of a framed `ToRadio` text packet.
+    pub(crate) fn text_in_packet(frame: &[u8]) -> Option<(u32, String)> {
+        match parse_packet(sub_message(frame.get(4..)?, 1)?)? {
+            FromRadioMsg::TextMessage { id, text, .. } => Some((id, text)),
+            _ => None,
+        }
+    }
+
     /// The `LoRaConfig` in a framed `ToRadio` admin packet for `node`, or `None` for any other.
     pub(crate) fn lora_in_admin(frame: &[u8], node: u32) -> Option<Vec<u8>> {
         let packet = sub_message(frame.get(4..)?, 1)?;
@@ -611,22 +646,19 @@ pub(crate) mod tests {
         let framed = encode_text("Hello mesh", BROADCAST_ADDR, 0, 77);
         assert_eq!(&framed[..2], &[0x94, 0xC3]);
 
-        // Decode packet embedded in FromRadio field 2 (change field 1 -> 2 and inject `from`).
-        let mut data = Vec::new();
-        push_varint_field(&mut data, 1, PORT_TEXT_MESSAGE_APP);
-        push_bytes(&mut data, 2, b"Hello mesh");
-        let mut pkt = Vec::new();
-        push_fixed32(&mut pkt, 1, 0x1122_3344);
-        push_fixed32(&mut pkt, 2, BROADCAST_ADDR);
-        push_bytes(&mut pkt, 4, &data);
-        push_fixed32(&mut pkt, 8, 6.5f32.to_bits());
-        let mut fr = Vec::new();
-        push_bytes(&mut fr, 2, &pkt);
+        assert_eq!(text_in_packet(&framed), Some((77, "Hello mesh".into())));
 
-        match decode_from_radio(&fr) {
+        let framed = from_radio_text(0x1122_3344, 77, 1_798_000_000, "Hello mesh");
+        match decode_from_radio(&framed[4..]) {
             FromRadioMsg::TextMessage {
-                from, text, snr, ..
+                id,
+                rx_time,
+                from,
+                text,
+                snr,
+                ..
             } => {
+                assert_eq!((id, rx_time), (77, 1_798_000_000));
                 assert_eq!(from, 0x1122_3344);
                 assert_eq!(text, "Hello mesh");
                 assert!((snr - 6.5).abs() < 0.01);

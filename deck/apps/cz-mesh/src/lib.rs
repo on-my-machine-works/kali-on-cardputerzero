@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod history;
 pub mod proto;
 pub mod region;
 pub mod state;
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use backend::{MeshBackend, MeshEvent, MeshtasticTcp};
+use backend::{MeshBackend, MeshEvent, MeshtasticTcp, Outbox, Outgoing};
 use cz_cap::gpsd::{ConstellationSummary, FixMode, GnssFix};
 use cz_cap::{
     app_hidden, atomic_write_private, check_preflight, finish_links, hardware_key, loot,
@@ -17,6 +18,7 @@ use cz_cap::{
 };
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::handoff::{self, find_executable, TermJob};
+use history::epoch_now;
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 
@@ -108,25 +110,26 @@ fn seed_demo(model: &mut Model) {
         constellations: ConstellationSummary::default(),
     });
     model.messages.clear();
-    model.push_message(ChatMessage {
-        sender: "KALI-2".into(),
-        body: "Ridge relay online, battery 88%".into(),
-        age: "2m".into(),
-        mine: false,
-    });
-    model.push_message(ChatMessage {
-        sender: "OPS-1".into(),
-        body: "Copy that, standing by on LongFast".into(),
-        age: "5m".into(),
-        mine: false,
-    });
-    model.push_message(ChatMessage {
-        sender: "You".into(),
-        body: "Check-in: Field deck ready".into(),
-        age: "9m".into(),
-        mine: true,
-    });
-    model.set_nodes(vec![
+    model.nodes.clear();
+    let now = model.now_s;
+    let ago = |minutes: u64| now.saturating_sub(minutes * 60);
+    for (id, from, minutes, body) in [
+        (1, 0, 9, "Check-in: Field deck ready"),
+        (2, 0x5566_7788, 5, "Copy that, standing by on LongFast"),
+        (3, 0x1122_3344, 2, "Ridge relay online, battery 88%"),
+    ] {
+        model.push_message(ChatMessage {
+            id,
+            from,
+            sender: String::new(),
+            body: body.into(),
+            epoch_s: ago(minutes),
+            snr: (from != 0).then_some(5.5),
+            hops: (from != 0).then_some(1),
+            mine: from == 0,
+        });
+    }
+    for node in [
         MeshNode {
             num: 0x1122_3344,
             short_name: "KALI-2".into(),
@@ -134,7 +137,7 @@ fn seed_demo(model: &mut Model) {
             snr: 7.5,
             rssi: -76,
             hops: 0,
-            age_label: "1m ago".into(),
+            last_heard: ago(1),
             lat: Some(37.7839),
             lon: Some(-122.4094),
         },
@@ -145,7 +148,7 @@ fn seed_demo(model: &mut Model) {
             snr: 1.5,
             rssi: -94,
             hops: 1,
-            age_label: "4m ago".into(),
+            last_heard: ago(4),
             lat: Some(37.7680),
             lon: Some(-122.4290),
         },
@@ -156,11 +159,13 @@ fn seed_demo(model: &mut Model) {
             snr: -4.5,
             rssi: -112,
             hops: 2,
-            age_label: "12m ago".into(),
+            last_heard: ago(12),
             lat: None,
             lon: None,
         },
-    ]);
+    ] {
+        model.put_node(node);
+    }
     model.pipe.forwarded = 2;
     model.pipe.rate_limited = 1;
 }
@@ -178,6 +183,13 @@ pub fn save_mesh_loot(model: &Model) -> Result<(std::path::PathBuf, LootDir), St
 /// The one connection to the service, which serves one client.
 static WORKER: Worker = Worker::new();
 static PIPE: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Two texts in one second need two numbers: the mesh drops a packet that it saw already.
+fn packet_id() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| (d.as_millis() as u32).max(1))
+}
 
 /// The position stream. It is separate from the mesh worker, because it stops while nobody looks
 /// and the chat does not.
@@ -234,6 +246,7 @@ struct Inner {
     ui: slint::Weak<AppWindow>,
     model: Model,
     backend: Arc<dyn MeshBackend>,
+    outbox: Arc<Outbox>,
     tick: slint::Timer,
     hide_timer: slint::Timer,
     ticks: u32,
@@ -264,6 +277,7 @@ impl Inner {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
+        self.model.now_s = epoch_now();
         let screen = self.model.render();
         cz_kit::apply_screen!(&ui, &screen);
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
@@ -276,6 +290,22 @@ impl Inner {
                 });
         }
         self.shown_toast = screen.toast;
+    }
+
+    fn on_mesh(&mut self, ev: MeshEvent) {
+        match ev {
+            MeshEvent::Message(msg) => {
+                self.model.push_message(msg);
+            }
+            MeshEvent::Node(node) => {
+                self.model.put_node(node);
+            }
+            MeshEvent::MyNode(num) => self.model.my_num = num,
+            MeshEvent::Region(code) => self.model.region = Some(code),
+            MeshEvent::Sent(out, result) => {
+                self.model.text_sent(out, result);
+            }
+        }
     }
 
     fn stop_worker(&mut self) {
@@ -396,24 +426,12 @@ impl Inner {
         }
         self.listening = true;
         let backend = Arc::clone(&self.backend);
+        let outbox = Arc::clone(&self.outbox);
         WORKER.start(move |stop| {
-            backend.listen(stop, &|ev| {
+            backend.listen(stop, &outbox, &|ev| {
                 let _ = slint::invoke_from_event_loop(move || {
                     with(|i| {
-                        match ev {
-                            MeshEvent::Message(msg) => i.model.push_message(msg),
-                            MeshEvent::Region(code) => i.model.region = Some(code),
-                            MeshEvent::Node(node) => {
-                                if let Some(pos) =
-                                    i.model.nodes.iter().position(|n| n.num == node.num)
-                                {
-                                    i.model.nodes[pos] = node;
-                                } else {
-                                    i.model.nodes.push(node);
-                                    i.model.node_nav.set_len(i.model.nodes.len());
-                                }
-                            }
-                        }
+                        i.on_mesh(ev);
                         i.render();
                     });
                 });
@@ -536,33 +554,21 @@ impl Inner {
                     self.start_listener();
                 }
                 Effect::SendText(text) => {
+                    let out = Outgoing {
+                        id: packet_id(),
+                        text,
+                    };
                     if self.model.demo {
+                        self.model.text_sent(out, Ok(()));
                         self.model.toast = "Sent (demo)".into();
                     } else if cz_kit::system::passive_enabled() {
                         self.model.passive = true;
                         self.model.toast = "Locked by Passive".into();
-                    } else {
+                    } else if self.listening {
                         self.model.toast = "Sending..".into();
-                        let id = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_secs() as u32)
-                            .unwrap_or(1);
-                        let backend = Arc::clone(&self.backend);
-                        thread::spawn(move || {
-                            let res = backend.send_broadcast_text(&text, id);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                with(|i| {
-                                    match res {
-                                        Ok(()) => i.model.toast = "Sent!".into(),
-                                        Err(e) => {
-                                            i.model.toast = "Send failed".into();
-                                            i.model.logs.push_back(e);
-                                        }
-                                    }
-                                    i.render();
-                                });
-                            });
-                        });
+                        self.outbox.push(out);
+                    } else {
+                        self.model.text_sent(out, Err("Not connected to the mesh".into()));
                     }
                 }
                 Effect::SetRegion(to) => {
@@ -729,6 +735,7 @@ impl App {
                 ui: ui.as_weak(),
                 model,
                 backend,
+                outbox: Arc::default(),
                 tick: slint::Timer::default(),
                 hide_timer: slint::Timer::default(),
                 ticks: 0,
