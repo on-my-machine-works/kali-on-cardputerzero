@@ -2,14 +2,19 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cz_cap::io::{release_as_input, GpioLine, LineMode, Spi};
-use cz_cap::pins::{GPIO_CC1101_RF_SW0, SPI_CAP_PRIMARY};
-use cz_cap::{antenna_path, read_uart, CapSession, TxInterlock};
+use cz_cap::io::{
+    monotonic_ns, release_as_input, GpioLine, GpioV2LineEvent, LineMode, Spi, GPIO_EVENT_RISING,
+};
+use cz_cap::pins::{GPIO_CC1101_GDO0, GPIO_CC1101_RF_SW0, SPI_CAP_PRIMARY};
+use cz_cap::{
+    antenna_path, is_cap_uart_enabled, passive_enabled, read_uart, CapSession, TxInterlock,
+};
 
 use crate::bands::{
     encode_hex, freq_to_regs, rssi_byte_to_dbm, BandPreset, FifoPacket, FifoPreset, SweepSample,
     CC1101_NREGS, SWEEP_BINS,
 };
+use crate::ook::{OokBurst, OokSegmenter};
 
 const MARC_IDLE: u8 = 0x01;
 const MARC_RX: u8 = 0x0D;
@@ -24,6 +29,8 @@ const SFTX: u8 = 0x3B;
 const SNOP: u8 = 0x3D;
 
 const REG_IOCFG2: u8 = 0x00;
+const REG_IOCFG0: u8 = 0x02;
+const IOCFG_HIZ: u8 = 0x2E;
 const REG_FREQ2: u8 = 0x0D;
 const REG_FIFO: u8 = 0x3F;
 const STATUS_PARTNUM: u8 = 0x30;
@@ -34,11 +41,37 @@ const STATUS_RXBYTES: u8 = 0x3B;
 const STATUS_TXBYTES: u8 = 0x3A;
 
 const PA_MODERATE: [u8; 8] = [0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+const PA_SILENT: [u8; 8] = [0u8; 8];
+
+trait Cc1101TeardownBus {
+    fn write_cc_reg(&mut self, addr: u8, val: u8);
+    fn strobe_cc(&mut self, cmd: u8);
+    fn wait_cc_idle(&mut self);
+    fn release_gdo0_line(&mut self);
+}
+
+fn quiet_gdo0_teardown(bus: &mut impl Cc1101TeardownBus) {
+    // Before GPIO15 is given back: it is also RXD0, which must not see the edges of the slicer.
+    bus.write_cc_reg(REG_IOCFG0, IOCFG_HIZ);
+    bus.strobe_cc(SIDLE);
+    bus.wait_cc_idle();
+    bus.release_gdo0_line();
+}
+
+pub fn check_ook_uart_preflight(uart_active: bool) -> Result<(), String> {
+    if uart_active {
+        Err("OOK RX blocked: disable 14P Cap UART (GPIO15 GDO0 / RXD0 conflict)".into())
+    } else {
+        Ok(())
+    }
+}
 
 pub struct Cc1101Radio {
     _session: CapSession,
     spi: Spi,
     rf_sw0: Option<GpioLine>,
+    gdo0: Option<GpioLine>,
+    ook_active: bool,
     pub version: u8,
     pub uart_conflict: bool,
 }
@@ -75,6 +108,8 @@ impl Cc1101Radio {
             _session: session,
             spi,
             rf_sw0: None,
+            gdo0: None,
+            ook_active: false,
             version: ver,
             uart_conflict,
         };
@@ -153,10 +188,14 @@ impl Cc1101Radio {
     }
 
     fn apply_regs(&self, regs: &[u8; CC1101_NREGS]) {
+        self.apply_regs_with_pa(regs, &PA_MODERATE);
+    }
+
+    fn apply_regs_with_pa(&self, regs: &[u8; CC1101_NREGS], pa: &[u8; 8]) {
         // Skip 0x29..=0x2B (FSTEST/PTEST/AGCTEST).
         self.write_burst(0x00, &regs[..0x29]);
         self.write_burst(0x2C, &regs[0x2C..CC1101_NREGS]);
-        self.write_burst(0x3E, &PA_MODERATE);
+        self.write_burst(0x3E, pa);
     }
 
     fn apply_rf_switch(&mut self, freq_hz: u32) -> cz_cap::RfSwitchPath {
@@ -181,7 +220,18 @@ impl Cc1101Radio {
         let _ = self.wait_state(MARC_IDLE, Duration::from_millis(5));
     }
 
+    pub fn leave_ook_rx(&mut self) {
+        if self.ook_active || self.gdo0.is_some() {
+            quiet_gdo0_teardown(self);
+            self.ook_active = false;
+        }
+    }
+
     pub fn sweep_band(&mut self, band: BandPreset) -> Result<SweepSample, String> {
+        self.leave_ook_rx();
+        if passive_enabled() {
+            return Err("Sweep stopped: Passive mode is active".into());
+        }
         self.wait_ready();
         self.idle();
         let regs = FifoPreset::sweep_registers(band);
@@ -229,6 +279,13 @@ impl Cc1101Radio {
     }
 
     pub fn enter_fifo_rx(&mut self, band: BandPreset, preset: FifoPreset) -> Result<(), String> {
+        if preset.is_ook() {
+            return self.enter_ook_rx(band);
+        }
+        self.leave_ook_rx();
+        if passive_enabled() {
+            return Err("FIFO RX stopped: Passive mode is active".into());
+        }
         self.wait_ready();
         self.idle();
         let regs = preset.registers(band);
@@ -242,6 +299,119 @@ impl Cc1101Radio {
             return Err("CC1101 did not enter FIFO RX".into());
         }
         Ok(())
+    }
+
+    pub fn enter_ook_rx(&mut self, band: BandPreset) -> Result<(), String> {
+        self.leave_ook_rx();
+        if passive_enabled() {
+            return Err("OOK RX stopped: Passive mode is active".into());
+        }
+        check_ook_uart_preflight(self.uart_conflict || is_cap_uart_enabled())?;
+
+        self.wait_ready();
+        self.idle();
+        let regs = FifoPreset::ook_async_registers(band);
+        self.apply_regs_with_pa(&regs, &PA_SILENT);
+        let _ = self.apply_rf_switch(band.center_hz());
+        self.strobe(SFRX);
+        self.strobe(SCAL);
+        let _ = self.wait_state(MARC_IDLE, Duration::from_millis(5));
+
+        let gdo0 = GpioLine::request(GPIO_CC1101_GDO0, LineMode::InputBothEdges, "cz-subghz-gdo0")
+            .map_err(|e| format!("claim GPIO15 (CC1101 GDO0): {e}"))?;
+        if let Err(e) = gdo0.set_nonblocking() {
+            drop(gdo0);
+            quiet_gdo0_teardown(self);
+            return Err(format!("GPIO15 non-blocking setup failed: {e}"));
+        }
+        self.gdo0 = Some(gdo0);
+        self.ook_active = true;
+
+        self.strobe(SRX);
+        if !self.wait_state(MARC_RX, Duration::from_millis(5)) {
+            self.leave_ook_rx();
+            return Err("CC1101 did not enter OOK async RX".into());
+        }
+        Ok(())
+    }
+
+    pub fn poll_ook_bursts(
+        &mut self,
+        band: BandPreset,
+        squelch_dbm: i16,
+        seg: &mut OokSegmenter,
+        ev_buf: &mut Vec<GpioV2LineEvent>,
+    ) -> Result<Vec<OokBurst>, String> {
+        if passive_enabled() {
+            self.leave_ook_rx();
+            seg.reset();
+            return Err("OOK RX stopped: Passive mode is active".into());
+        }
+        check_ook_uart_preflight(self.uart_conflict || is_cap_uart_enabled()).inspect_err(
+            |_| {
+                self.leave_ook_rx();
+                seg.reset();
+            },
+        )?;
+        if self.marcstate() == MARC_IDLE {
+            self.strobe(SRX);
+        }
+        let has_edges = match self.gdo0.as_ref() {
+            Some(line) => line
+                .poll_readable(12)
+                .map_err(|e| format!("poll GPIO15 (GDO0): {e}"))?,
+            None => return Err("CC1101 GDO0 edge line is not open".into()),
+        };
+
+        let rssi_dbm = rssi_byte_to_dbm(self.read_status(STATUS_RSSI));
+        let mut out = Vec::new();
+        if has_edges {
+            for _ in 0..32 {
+                ev_buf.clear();
+                let res = match self.gdo0.as_mut() {
+                    Some(line) => line.read_events(ev_buf),
+                    None => break,
+                };
+                match res {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        for ev in ev_buf.iter() {
+                            let rising = ev.id == GPIO_EVENT_RISING;
+                            if let Some(pulses) =
+                                seg.push_edge(rising, ev.timestamp_ns, rssi_dbm, squelch_dbm)
+                            {
+                                let peak = seg.peak_rssi_dbm().max(rssi_dbm);
+                                out.push(OokBurst::from_pulses(
+                                    band,
+                                    band.center_hz(),
+                                    peak,
+                                    pulses,
+                                    utc_hms(),
+                                ));
+                            }
+                        }
+                        if ev_buf.len() < 64 {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        self.leave_ook_rx();
+                        return Err(format!("read GPIO15 (GDO0): {e}"));
+                    }
+                }
+            }
+        }
+        if let Some(pulses) = seg.flush_idle(monotonic_ns()) {
+            out.push(OokBurst::from_pulses(
+                band,
+                band.center_hz(),
+                seg.peak_rssi_dbm(),
+                pulses,
+                utc_hms(),
+            ));
+        }
+        Ok(out)
     }
 
     pub fn poll_fifo_packet(&mut self, band: BandPreset, preset: FifoPreset) -> Option<FifoPacket> {
@@ -299,12 +469,18 @@ impl Cc1101Radio {
         interlock
             .check_tx(band.antenna_label(), passive)
             .map_err(|e| e.to_string())?;
-        if self.uart_conflict {
+        if self.uart_conflict || is_cap_uart_enabled() {
             return Err("TX blocked: disable 14P Cap UART (GPIO14 RF_SW0 conflict)".into());
         }
+        self.leave_ook_rx();
+        let tx_preset = if preset.is_ook() {
+            FifoPreset::Gfsk38k4
+        } else {
+            preset
+        };
         self.wait_ready();
         self.idle();
-        let regs = preset.registers(band);
+        let regs = tx_preset.registers(band);
         self.apply_regs(&regs);
         let _ = self.apply_rf_switch(band.center_hz());
         if self.rf_sw0.is_none() {
@@ -332,9 +508,28 @@ impl Cc1101Radio {
     }
 }
 
+impl Cc1101TeardownBus for Cc1101Radio {
+    fn write_cc_reg(&mut self, addr: u8, val: u8) {
+        self.write_reg(addr, val);
+    }
+
+    fn strobe_cc(&mut self, cmd: u8) {
+        self.strobe(cmd);
+    }
+
+    fn wait_cc_idle(&mut self) {
+        let _ = self.wait_state(MARC_IDLE, Duration::from_millis(5));
+    }
+
+    fn release_gdo0_line(&mut self) {
+        self.gdo0 = None;
+    }
+}
+
 impl Drop for Cc1101Radio {
     fn drop(&mut self) {
-        self.idle();
+        quiet_gdo0_teardown(self);
+        self.ook_active = false;
         self.strobe(SPWD);
         // The session ends after this: the rail goes off, and then GPIO26.
         if self.rf_sw0.take().is_some() {
@@ -360,4 +555,74 @@ fn probe_version(spi: &Spi) -> u8 {
 
 pub fn utc_hms() -> String {
     format!("{}Z", cz_cap::gpsd::utc_hms_now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum TeardownOp {
+        WriteReg(u8, u8),
+        Strobe(u8),
+        WaitIdle,
+        ReleaseGdo0,
+    }
+
+    struct MockTeardownBus {
+        ops: Vec<TeardownOp>,
+    }
+
+    impl Cc1101TeardownBus for MockTeardownBus {
+        fn write_cc_reg(&mut self, addr: u8, val: u8) {
+            self.ops.push(TeardownOp::WriteReg(addr, val));
+        }
+
+        fn strobe_cc(&mut self, cmd: u8) {
+            self.ops.push(TeardownOp::Strobe(cmd));
+        }
+
+        fn wait_cc_idle(&mut self) {
+            self.ops.push(TeardownOp::WaitIdle);
+        }
+
+        fn release_gdo0_line(&mut self) {
+            self.ops.push(TeardownOp::ReleaseGdo0);
+        }
+    }
+
+    #[test]
+    fn quiet_gdo0_teardown_tristates_iocfg0_before_sidle_and_gpio15_release() {
+        let mut bus = MockTeardownBus { ops: Vec::new() };
+        quiet_gdo0_teardown(&mut bus);
+        assert_eq!(
+            bus.ops,
+            vec![
+                TeardownOp::WriteReg(REG_IOCFG0, IOCFG_HIZ),
+                TeardownOp::Strobe(SIDLE),
+                TeardownOp::WaitIdle,
+                TeardownOp::ReleaseGdo0,
+            ]
+        );
+    }
+
+    #[test]
+    fn ook_uart_preflight_blocks_gpio15_when_14p_uart_active() {
+        assert!(check_ook_uart_preflight(false).is_ok());
+        let err = check_ook_uart_preflight(true).unwrap_err();
+        assert!(err.contains("GPIO15"), "{err}");
+    }
+
+    #[test]
+    fn ook_async_registers_configure_ask_ook_gdo0_and_all_four_band_switches() {
+        for band in BandPreset::ALL {
+            let r = FifoPreset::ook_async_registers(band);
+            assert_eq!(r[0x00], band.switch_path().iocfg2_gdo2);
+            assert_eq!(r[0x02], 0x0D);
+            assert_eq!(r[0x08], 0x32);
+            assert_eq!(r[0x12], 0x30);
+            assert_eq!(r[0x1B], 0x07);
+            assert_eq!(r[0x1D], 0x92);
+        }
+    }
 }

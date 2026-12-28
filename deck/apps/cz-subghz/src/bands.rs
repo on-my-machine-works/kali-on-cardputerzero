@@ -115,6 +115,7 @@ pub enum FifoPreset {
     #[default]
     Gfsk38k4,
     Fsk2_100k,
+    OokAsync,
 }
 
 impl FifoPreset {
@@ -123,7 +124,12 @@ impl FifoPreset {
             Self::Fsk2_4k8 => "2FSK 4.8k",
             Self::Gfsk38k4 => "GFSK 38k",
             Self::Fsk2_100k => "2FSK 100k",
+            Self::OokAsync => "OOK Async",
         }
+    }
+
+    pub fn is_ook(self) -> bool {
+        matches!(self, Self::OokAsync)
     }
 
     pub fn next(self) -> Self {
@@ -131,18 +137,24 @@ impl FifoPreset {
             Self::Fsk2_4k8 => Self::Gfsk38k4,
             Self::Gfsk38k4 => Self::Fsk2_100k,
             Self::Fsk2_100k => Self::Fsk2_4k8,
+            Self::OokAsync => Self::Fsk2_4k8,
         }
     }
 
     /// CC1101 register table (0x00..0x2F) configured for variable-length 64B hardware FIFO,
-    /// APPEND_STATUS=1 (RSSI + CRC/LQI), sync 0xD391, 26 MHz crystal.
+    /// APPEND_STATUS=1 (RSSI + CRC/LQI), sync 0xD391, 26 MHz crystal, or async ASK/OOK RX.
     pub fn registers(self, band: BandPreset) -> [u8; CC1101_NREGS] {
+        if self.is_ook() {
+            return Self::ook_async_registers(band);
+        }
         let freq = freq_to_regs(band.center_hz());
         let sw = band.switch_path();
         let (fsctrl1, mdmcfg4, mdmcfg3, mdmcfg2, deviatn, fscal3, fscal2, fscal1, test2, test1) =
             match self {
                 Self::Fsk2_4k8 => (0x06, 0xC7, 0x83, 0x03, 0x40, 0xE9, 0x2A, 0x00, 0x81, 0x35),
-                Self::Gfsk38k4 => (0x06, 0xCA, 0x83, 0x13, 0x35, 0xE9, 0x2A, 0x00, 0x81, 0x35),
+                Self::Gfsk38k4 | Self::OokAsync => {
+                    (0x06, 0xCA, 0x83, 0x13, 0x35, 0xE9, 0x2A, 0x00, 0x81, 0x35)
+                }
                 Self::Fsk2_100k => (0x08, 0x5B, 0xF8, 0x03, 0x47, 0xEA, 0x2A, 0x00, 0x88, 0x31),
             };
         [
@@ -194,6 +206,30 @@ impl FifoPreset {
             test1,          // 0x2D TEST1
             0x09,           // 0x2E TEST0
         ]
+    }
+
+    /// Asynchronous OOK receive with the gain settings of TI DN022, on 270 kHz: cheap transmitters
+    /// are not exactly on their frequency.
+    pub fn ook_async_registers(band: BandPreset) -> [u8; CC1101_NREGS] {
+        let mut r = Self::Gfsk38k4.registers(band);
+        r[0x02] = 0x0D; // IOCFG0: asynchronous serial data output on GDO0 (GPIO15)
+        r[0x03] = 0x07; // FIFOTHR: RX filter BW > 101 kHz
+        r[0x08] = 0x32; // PKTCTRL0: async serial mode, CRC off, infinite length
+        r[0x10] = 0x6A; // MDMCFG4: ~270.8 kHz RX BW, DRATE_E=10 (~3.25 us slicer step)
+        r[0x11] = 0x83; // MDMCFG3: DRATE_M=131 (38.38 kBaud nominal)
+        r[0x12] = 0x30; // MDMCFG2: ASK/OOK, no sync word
+        r[0x15] = 0x00; // DEVIATN: unused in ASK/OOK
+        r[0x17] = 0x30; // MCSM1: stay in RX during async stream
+        r[0x18] = 0x18; // MCSM0: auto-cal on IDLE->RX
+        r[0x19] = 0x14; // FOCCFG: disable FOC per TI DN022 for ASK/OOK
+        r[0x1B] = 0x07; // AGCCTRL2: 42 dB target amplitude
+        r[0x1C] = 0x00; // AGCCTRL1: LNA2 first, relative CS disabled
+        r[0x1D] = 0x92; // AGCCTRL0: medium hysteresis, 12 dB OOK decision boundary
+        r[0x21] = 0xB6; // FREND1: RX front-end current for BW > 101 kHz
+        r[0x22] = 0x11; // FREND0: OOK PA index 1 (PATABLE zeroed in RX)
+        r[0x2C] = 0x88; // TEST2: RX BW > 101 kHz
+        r[0x2D] = 0x31; // TEST1: RX BW > 101 kHz
+        r
     }
 
     pub fn sweep_registers(band: BandPreset) -> [u8; CC1101_NREGS] {
