@@ -213,7 +213,7 @@ If the board uses another speed, run `tio -b <speed> <port>` in a terminal, for 
 
 - `Enter` opens a device. There, `6` (`Pair`) pairs it, `8` (`Connect` or `Disconn`) connects it or closes the connection, and `7` (`Remove`) deletes the pairing.
 - `6` (`PwrOn` or `PwrOff`) turns Bluetooth on or off.
-- `7` (`SaveLog`) writes the list to `~/captures/bt_devices_<number>.txt`.
+- `7` (`SaveLog`) writes the list to `~/captures/cz-bt/bt_devices_<number>.txt` (or `/run/user/1000/cz-loot/cz-bt` while the storage vault is locked, and the active session folder during an engagement session).
 
 `Passive` locks `PwrOn`, `Scan`, `Pair`, and `Connect`. The app is also in `Menu -> Network -> Links & Radios -> Bluetooth`.
 
@@ -222,7 +222,7 @@ If the board uses another speed, run `tio -b <speed> <port>` in a terminal, for 
 `IR Arsenal` sends the signals in `.ir` files through the built-in infrared transmitter. The files are in `~/ir`. `tv-universal.ir` is there from the start.
 
 - `6` (`Next.ir`) changes the file. `Enter` or `8` (`Send`) sends the selected signal.
-- `5` (`Learn`) waits six seconds for a signal. Point the remote at the device, and press a key. The app adds the signal to `~/ir/learned.ir`, with the newest one first.
+- `5` (`Learn`) waits six seconds for a signal. Point the remote at the device, and press a key. The app adds the signal to `~/ir/learned.ir` (`0600`), with the newest one first. While the [storage vault](vault.md) is locked, learned signals go to `/run/user/1000/cz-loot/ir` (`TMP`), and the app lists and transmits both saved and RAM-staged signals until you unlock the vault to adopt them into `~/ir`.
 - `7` (`Reload`) reads the files again.
 
 `Passive` locks `Send`. `Learn` only receives.
@@ -265,7 +265,7 @@ The folder is `~/captures/sessions/<name>`:
 | :--- | :--- |
 | `commands.jsonl` | Each finished command in `cz-term`: the time, folder, exit code, duration, and the first 512 bytes of the output |
 | `artifacts/` | The files from the apps, and the blocks that you save with `S` in [`DECK` mode](terminal.md#review-command-output) |
-| `REPORT.md` | The commands in order, and a list of the files with their size and SHA-256 checksum |
+| `REPORT.md` | The commands in order, and a list of the files with their size, a bounded one-line summary for RF and NFC captures, and their SHA-256 checksum |
 
 > [!WARNING]
 > The log contains your commands exactly as you typed them, and the start of their output. If you type a password in a command, it is in the log and in the report. Read `REPORT.md` before you share it.

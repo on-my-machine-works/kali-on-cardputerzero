@@ -101,11 +101,13 @@ The camera scanner (`cz-qr-scan`) has these modes and limits:
 
 ## QR Ferry
 
-`QR Ferry` shows a small file from `~/captures` as QR codes. A phone can then read the file with no network and no cable.
+`QR Ferry` shows a small file from `~/captures` (or staged RAM files in `/run/user/1000/cz-loot`, marked `[TMP]`, while the [storage vault](vault.md) is locked) as QR codes. A phone can then read the file with no network and no cable.
 
 1. Open `Menu -> Kali Arsenal -> CLI Toolsets -> QR Ferry`. In an active [session](field-tools.md#engagement-sessions), you can also press `5` (`Ferry`).
 2. Select a file. The limit is 4 KB, and larger files show `[>4KB]`.
 3. Press `8` (`Export`), and scan the screen with a phone.
+
+For single decoded records or radio events inside larger captures, `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, `Mesh`, and `Radio SDR` also have an in-app `QR` key on their detail screens.
 
 <p align="center">
   <img src="media/screen-qr-ferry.png" width="380" alt="QR Ferry showing a small configuration file as one QR code" /><br />

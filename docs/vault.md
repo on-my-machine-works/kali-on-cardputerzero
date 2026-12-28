@@ -39,11 +39,12 @@ Field Camera shows `Local` for unencrypted storage and `Vault` for the open vaul
 
 While the vault is locked, no program can write to `~/captures`. Most apps, such as `Terminal`, `Packet Lens`, and `Field Camera`, show `Unlock Storage Vault first` and do not save the file. `Net Map` can scan, but it does not save the scan or show older ones.
 
-Four apps save to RAM instead: `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, and `Wardrive`. Their files go to `/run/user/1000/cz-loot`. They are not encrypted, and are gone after a restart.
+Eight apps save to RAM instead: `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, `Mesh`, `Wardrive`, `Radio SDR`, `Bluetooth & BLE`, and `IR Arsenal`. Their files go to `/run/user/1000/cz-loot` with `0700` folder and `0600` file permissions. They are not encrypted, and are gone after a restart. While locked, [`QR Ferry`](camera.md#qr-ferry) can still browse and export small staged files from `/run/user/1000/cz-loot` (marked `[TMP]`).
 
-When you unlock the vault, the device moves these files into `~/captures`:
+When you unlock the vault, the device moves these files into persistent storage:
 
-- Each file keeps its app folder. For example, `cz-loot/cz-nfc` goes to `~/captures/cz-nfc`.
+- Each capture app keeps its app folder. For example, `cz-loot/cz-nfc` goes to `~/captures/cz-nfc`, and `cz-loot/cz-radio` goes to `~/captures/cz-radio`.
+- Learned infrared files in `cz-loot/ir` move into `~/ir` using collision-safe names so an existing `~/ir/learned.ir` is never overwritten.
 - A file never replaces a file in the vault. If the name is in use, the new file gets a suffix.
 - A file that a program still writes stays in RAM. To move it later, stop the program, and run `sudo cz-vault adopt-loot`.
 - Links and other special files stay in RAM. So do files that do not fit in the vault, or that take longer than four seconds in total.
