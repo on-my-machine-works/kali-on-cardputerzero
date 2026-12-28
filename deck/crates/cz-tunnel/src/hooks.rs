@@ -47,34 +47,10 @@ impl Device {
         let news = self.news.take();
         signals::uninterrupted(|| {
             if news.changed && !self.sandbox {
-                self.tell_panels();
+                cz_os::panel::reload();
             }
             news.events.iter().for_each(|event| self.run_hooks(event));
         });
-    }
-
-    /// Each user has their own panel.
-    fn tell_panels(&self) {
-        for folder in names_in(Path::new("/run/user")) {
-            let name = folder.file_name().unwrap_or_default().to_string_lossy();
-            if !folder.join("flipctl.sock").exists() || name.parse::<u32>().is_err() {
-                continue;
-            }
-            let user = format!("#{name}");
-            let runtime = format!("XDG_RUNTIME_DIR={}", folder.display());
-            let _ = self.run(&Program {
-                argv: &[
-                    "/usr/bin/sudo",
-                    "-u",
-                    &user,
-                    &runtime,
-                    "/usr/bin/czctl",
-                    "reload",
-                ],
-                limit: Some(Duration::from_millis(1500)),
-                ..Program::default()
-            });
-        }
     }
 
     fn run_hooks(&self, event: &Event) {

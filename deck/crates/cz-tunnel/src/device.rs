@@ -119,7 +119,7 @@ impl Device {
     }
 
     pub fn is_root(&self) -> bool {
-        !faults::is_unprivileged(self) && (self.sandbox || super::users::euid() == 0)
+        !faults::is_unprivileged(self) && (self.sandbox || cz_os::users::euid() == 0)
     }
 
     pub fn program_in_path(&self, name: &str) -> Option<String> {

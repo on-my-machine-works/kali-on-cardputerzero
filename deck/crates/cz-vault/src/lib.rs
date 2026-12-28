@@ -3,7 +3,6 @@
 //! No daemon: each command runs, and ends. `cryptsetup` does the encryption.
 
 mod adopt;
-mod conf;
 mod config;
 mod error;
 mod kdf;

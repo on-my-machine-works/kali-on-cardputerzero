@@ -38,7 +38,6 @@ mod text;
 mod units;
 mod uri;
 mod usb;
-mod users;
 mod verify;
 mod wireguard;
 mod workers;

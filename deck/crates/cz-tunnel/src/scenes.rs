@@ -5,6 +5,7 @@ use std::os::unix::fs::chown;
 use std::time::Duration;
 
 use cz_os::signals::{self, uninterrupted};
+use cz_os::users;
 
 use super::cli::Up;
 use super::device::Device;
@@ -28,7 +29,7 @@ use super::workers::{
     apt_conf, dnsmasq_conf, hev_yaml, ligolo_script, proxy_env, proxychains_conf, redsocks_conf,
     torrc, SshConfig, TailscaleScript, DROPBOX_FORWARDS,
 };
-use super::{endpoint, out, singbox, users};
+use super::{endpoint, out, singbox};
 
 /// The files for programs of the user.
 pub const PROXY_ENV: &str = "proxy.env";

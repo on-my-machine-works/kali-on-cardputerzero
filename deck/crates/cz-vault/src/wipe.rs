@@ -5,9 +5,8 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::time::Duration;
 
-use cz_os::signals;
+use cz_os::{conf, signals};
 
-use super::conf;
 use super::config::{self, owner, Container, Env, HUB_PATH, RAM_CAPTURES, REBOOT_CMD, STEALTH_CMD};
 use super::error::{refused, Result};
 use super::kdf;

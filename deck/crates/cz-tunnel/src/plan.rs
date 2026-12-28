@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use cz_os::users;
+
 use super::cli::Up;
 use super::device::Device;
 use super::endpoint::{Ligolo, Proxy, Ssh, Tailscale};
@@ -12,12 +14,12 @@ use super::json::{parse, Map, Value};
 use super::network::LAN;
 use super::profile::{is_known_hosts, is_private_key, Kind, Profile};
 use super::routes::{Wanted, TAP_LINK};
+use super::singbox;
 use super::state::State;
 use super::store::PERSISTENT;
 use super::switches::{engines_of, is_device_tunnel, Switches, SCENES};
 use super::text::strip;
 use super::wireguard::{self, Wg};
-use super::{singbox, users};
 
 pub struct Plan {
     pub scene: String,

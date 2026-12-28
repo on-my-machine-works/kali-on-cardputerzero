@@ -1,73 +1,49 @@
 //! Files that are always whole, also after a power cut or on a full disk.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use cz_os::signals;
+pub use cz_os::files::{first_line, is_program, names_in, sync_dir};
+use cz_os::{files, signals, users};
 
 use super::device::Device;
 use super::error::{on, refused, Result};
-use super::{faults, users};
+use super::faults;
 
 /// Longer input is not a profile or a key.
 const LONGEST_INPUT: u64 = 1 << 20;
 
 pub fn make_dir(path: &Path, mode: u32) -> Result<()> {
-    let mut dir = DirBuilder::new();
-    dir.recursive(true)
-        .mode(mode)
-        .create(path)
-        .map_err(on(path))?;
-    // A folder that belongs to somebody else keeps its mode.
-    let _ = fs::set_permissions(path, Permissions::from_mode(mode));
-    Ok(())
+    files::make_dir(path, mode).map_err(on(path))
 }
 
-fn make_parent(path: &Path, mode: u32) -> Result<PathBuf> {
-    let parent = path.parent().unwrap_or(Path::new("/"));
-    if !parent.is_dir() {
-        make_dir(parent, if mode & 0o077 == 0 { 0o700 } else { 0o755 })?;
+fn make_parent(path: &Path, mode: u32) -> Result<()> {
+    match path.parent() {
+        Some(parent) if !parent.is_dir() => {
+            make_dir(parent, if mode & 0o077 == 0 { 0o700 } else { 0o755 })
+        }
+        _ => Ok(()),
     }
-    Ok(parent.into())
 }
 
 /// Writes a new file next to the old one, and then takes its place.
 pub fn replace(path: &Path, content: &[u8], mode: u32, group: Option<&str>) -> Result<()> {
-    let parent = make_parent(path, mode)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut turn = 0;
-    let (mut file, temp) = loop {
-        let temp = parent.join(format!(".{name}.{}.{turn}", std::process::id()));
-        let mut new = OpenOptions::new();
-        new.write(true).create_new(true).mode(0o600);
-        match new.open(&temp) {
-            Ok(file) => break (file, temp),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists && turn < 100 => turn += 1,
-            Err(e) => return Err(on(path)(e)),
-        }
-    };
-    let mut write = || {
-        file.write_all(content)?;
+    make_parent(path, mode)?;
+    let finish = |file: &File| {
         let mut mode = mode;
         if let Some(group) = group.filter(|_| users::euid() == 0) {
             let gid = users::group(group);
-            if gid.is_none() || fchown(&file, Some(0), gid).is_err() {
+            if gid.is_none() || fchown(file, Some(0), gid).is_err() {
                 mode = 0o600;
             }
         }
-        file.set_permissions(Permissions::from_mode(mode))?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
+        file.set_permissions(Permissions::from_mode(mode))
     };
-    let done = write();
-    if done.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    done.map_err(on(path))
+    files::replace(path, content, finish).map_err(on(path))
 }
 
 /// Needs no free block and no new inode when the file is there and is long enough.
@@ -88,33 +64,8 @@ fn write_in_place(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     write().map_err(on(path))
 }
 
-pub fn sync_dir(path: &Path) {
-    let _ = File::open(path).and_then(|dir| dir.sync_all());
-}
-
 pub fn remove(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(on(path)(e)),
-        _ => Ok(()),
-    }
-}
-
-/// The entries of a folder, sorted by name. Empty when there is no folder.
-pub fn names_in(folder: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut paths: Vec<_> = entries.map(|entry| entry.path()).collect();
-    paths.sort();
-    paths
-}
-
-pub fn is_program(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-}
-
-pub fn first_line(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let line = text.lines().next()?.trim();
-    (!line.is_empty()).then(|| line.to_string())
+    files::remove(path).map_err(on(path))
 }
 
 /// All of the input as text, when it is not too long.
