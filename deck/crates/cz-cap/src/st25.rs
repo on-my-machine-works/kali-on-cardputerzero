@@ -233,6 +233,8 @@ pub struct NfcTag {
     pub signature: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ats: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ndef_raw: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -264,6 +266,7 @@ impl Default for NfcTag {
             security: None,
             signature: None,
             counter: None,
+            ats: None,
             ndef_raw: Vec::new(),
             mfc_blocks: Vec::new(),
             sectors_read: 0,
@@ -1648,6 +1651,9 @@ impl St25 {
     }
 
     pub fn poll_nfc_b(&mut self) -> Option<NfcTag> {
+        if let Some(tag) = crate::nfc_deep::poll_nfc_b_isodep_on(self) {
+            return Some(tag);
+        }
         self.configure_nfc_b();
         if !self.field_on() {
             return None;

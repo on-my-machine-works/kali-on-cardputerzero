@@ -1,15 +1,16 @@
-//! Reads whole tags: Type 2 (NTAG, Ultralight), and MIFARE Classic with the well-known keys. Also
-//! decodes Wi-Fi credentials (WSC) in NDEF.
+//! Reads whole tags: Type 2 (NTAG, Ultralight), MIFARE Classic with the well-known keys, and the
+//! NDEF files of Type 4. Also decodes Wi-Fi credentials (WSC) in NDEF.
 
 use crate::mfc::{suc_n, MfcCipher};
 use crate::passive_enabled;
 use crate::pn532::cascade_uid;
 use crate::st25::{
     classify_nfc_a, crc_a, extract_ndef_from_pages, extract_ndef_from_tlv_stream, ntag_page_count,
-    parse_ndef_from_pages, parse_ndef_records, MfcBlock, NdefRecord, NfcBackend,
+    parse_ndef_from_pages, parse_ndef_records, IsoDepState, MfcBlock, NdefRecord, NfcBackend,
     NfcProtocol, NfcTag, RawNfcAFrame, SelectedNfcA,
 };
 
+pub const MAX_TYPE4_NDEF_BYTES: usize = 4096;
 const FAST_READ_CHUNK_PAGES: usize = 32;
 
 pub const DEFAULT_MFC_KEYS: [[u8; 6]; 10] = [
@@ -717,6 +718,133 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
     }
 }
 
+fn apdu_ok(resp: &[u8]) -> Option<&[u8]> {
+    if resp.len() >= 2 && resp[resp.len() - 2..] == [0x90, 0x00] {
+        Some(&resp[..resp.len() - 2])
+    } else {
+        None
+    }
+}
+
+pub fn read_type4_ndef_on<B: NfcBackend>(
+    backend: &mut B,
+    proto: NfcProtocol,
+    iso: &mut IsoDepState,
+) -> Option<(Vec<u8>, bool)> {
+    if passive_enabled() {
+        backend.set_field(false);
+        return None;
+    }
+
+    // Select NDEF Tag Application v2.0 (D2760000850101) or v1.0 (D2760000850100).
+    let aid_v2 = [
+        0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01, 0x00,
+    ];
+    let aid_v1 = [
+        0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x00, 0x00,
+    ];
+    let selected = backend
+        .isodep_transceive(proto, iso, &aid_v2)
+        .ok()
+        .filter(|r| apdu_ok(r).is_some())
+        .or_else(|| {
+            backend
+                .isodep_transceive(proto, iso, &aid_v1)
+                .ok()
+                .filter(|r| apdu_ok(r).is_some())
+        });
+    selected?;
+
+    let sel_cc_v2 = [0x00, 0xA4, 0x00, 0x0C, 0x02, 0xE1, 0x03];
+    let sel_cc_v1 = [0x00, 0xA4, 0x00, 0x00, 0x02, 0xE1, 0x03];
+    let cc_ok = backend
+        .isodep_transceive(proto, iso, &sel_cc_v2)
+        .ok()
+        .filter(|r| apdu_ok(r).is_some())
+        .or_else(|| {
+            backend
+                .isodep_transceive(proto, iso, &sel_cc_v1)
+                .ok()
+                .filter(|r| apdu_ok(r).is_some())
+        });
+    cc_ok?;
+
+    let cc_resp = backend
+        .isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, 0x0F])
+        .ok()?;
+    let cc = apdu_ok(&cc_resp).filter(|b| b.len() >= 15)?;
+    let mle = usize::from(u16::from_be_bytes([cc[3], cc[4]])).clamp(16, 240);
+
+    let (fid, max_ndef, write_acc, len_bytes) = match (cc[7], cc[8]) {
+        (0x04, 0x06) => (
+            [cc[9], cc[10]],
+            usize::from(u16::from_be_bytes([cc[11], cc[12]])),
+            cc[14],
+            2usize,
+        ),
+        (0x06, 0x08) => {
+            let ext_resp = backend
+                .isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, 0x11])
+                .ok()?;
+            let ext = apdu_ok(&ext_resp).filter(|b| b.len() >= 17)?;
+            (
+                [ext[9], ext[10]],
+                u32::from_be_bytes([ext[11], ext[12], ext[13], ext[14]]) as usize,
+                ext[16],
+                4usize,
+            )
+        }
+        _ => return None,
+    };
+    if fid == [0x00, 0x00] || fid == [0xFF, 0xFF] || max_ndef == 0 {
+        return None;
+    }
+
+    let sel_ndef_v2 = [0x00, 0xA4, 0x00, 0x0C, 0x02, fid[0], fid[1]];
+    let sel_ndef_v1 = [0x00, 0xA4, 0x00, 0x00, 0x02, fid[0], fid[1]];
+    let ndef_sel = backend
+        .isodep_transceive(proto, iso, &sel_ndef_v2)
+        .ok()
+        .filter(|r| apdu_ok(r).is_some())
+        .or_else(|| {
+            backend
+                .isodep_transceive(proto, iso, &sel_ndef_v1)
+                .ok()
+                .filter(|r| apdu_ok(r).is_some())
+        });
+    ndef_sel?;
+
+    let hdr_resp = backend
+        .isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, len_bytes as u8])
+        .ok()?;
+    let hdr = apdu_ok(&hdr_resp).filter(|b| b.len() == len_bytes)?;
+    let raw_nlen = if len_bytes == 2 {
+        usize::from(u16::from_be_bytes([hdr[0], hdr[1]]))
+    } else {
+        u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize
+    };
+    let nlen = raw_nlen.min(max_ndef).min(MAX_TYPE4_NDEF_BYTES);
+    let mut ndef_bytes = Vec::with_capacity(nlen);
+    let mut offset = len_bytes;
+    while ndef_bytes.len() < nlen {
+        if passive_enabled() {
+            backend.set_field(false);
+            return None;
+        }
+        let ask = (nlen - ndef_bytes.len()).min(mle);
+        let [off_hi, off_lo] = (offset as u16).to_be_bytes();
+        let chunk_resp = backend
+            .isodep_transceive(proto, iso, &[0x00, 0xB0, off_hi, off_lo, ask as u8])
+            .ok()?;
+        let chunk = apdu_ok(&chunk_resp).filter(|b| !b.is_empty())?;
+        let take = chunk.len().min(nlen - ndef_bytes.len());
+        ndef_bytes.extend_from_slice(&chunk[..take]);
+        offset += take;
+    }
+
+    Some((ndef_bytes, write_acc != 0x00))
+}
+
 pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
     if passive_enabled() {
         backend.set_field(false);
@@ -729,6 +857,52 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
 
     if sel.sak == 0x00 {
         return Some(read_type2_tag(backend, sel));
+    }
+
+    if (sel.sak & 0x20) != 0 {
+        if let Ok((ats, mut iso)) = backend.rats() {
+            if let Some((ndef_raw, ro)) = read_type4_ndef_on(backend, NfcProtocol::NfcA, &mut iso) {
+                backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
+                backend.halt_nfc_a();
+                backend.set_field(false);
+                let ndef = parse_ndef_records(&ndef_raw);
+                let security = Some(if ro {
+                    "Type 4 Read-Only".into()
+                } else {
+                    "Type 4 R/W".into()
+                });
+                return Some(NfcTag {
+                    protocol: NfcProtocol::NfcA,
+                    card_type: classify_nfc_a(sel.atqa, sel.sak, None),
+                    uid: sel.uid,
+                    atqa: Some(sel.atqa),
+                    sak: Some(sel.sak),
+                    ndef,
+                    ndef_raw,
+                    ats: Some(ats),
+                    security,
+                    ..Default::default()
+                });
+            }
+            backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
+            if matches!(sel.sak, 0x28 | 0x38) && reselect_a(backend, &sel.uid) {
+                let mut mfc_tag = triage_mifare_classic(backend, sel);
+                mfc_tag.ats = Some(ats);
+                return Some(mfc_tag);
+            }
+            backend.halt_nfc_a();
+            backend.set_field(false);
+            return Some(NfcTag {
+                protocol: NfcProtocol::NfcA,
+                card_type: classify_nfc_a(sel.atqa, sel.sak, None),
+                uid: sel.uid,
+                atqa: Some(sel.atqa),
+                sak: Some(sel.sak),
+                ats: Some(ats),
+                security: Some("ISO-DEP (no NDEF app)".into()),
+                ..Default::default()
+            });
+        }
     }
 
     if mfc_geometry_for_sak(sel.sak).is_some() {
@@ -748,11 +922,56 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
     })
 }
 
+pub fn poll_nfc_b_isodep_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
+    if passive_enabled() {
+        backend.set_field(false);
+        return None;
+    }
+    let Some(mut sel_b) = backend.select_nfc_b(0x00) else {
+        backend.set_field(false);
+        return None;
+    };
+    let pupi = [sel_b.atqb[1], sel_b.atqb[2], sel_b.atqb[3], sel_b.atqb[4]];
+    let app_data = [sel_b.atqb[5], sel_b.atqb[6], sel_b.atqb[7], sel_b.atqb[8]];
+    let prot_info = [sel_b.atqb[9], sel_b.atqb[10], sel_b.atqb[11]];
+
+    let (ndef_raw, security) =
+        if let Some((raw, ro)) = read_type4_ndef_on(backend, NfcProtocol::NfcB, &mut sel_b.isodep) {
+            (
+                raw,
+                Some(if ro {
+                    "Type 4B Read-Only".into()
+                } else {
+                    "Type 4B R/W".into()
+                }),
+            )
+        } else {
+            (Vec::new(), Some("ISO-DEP 4B (no NDEF app)".into()))
+        };
+    backend.isodep_deselect_cid(NfcProtocol::NfcB, sel_b.isodep.cid);
+    backend.set_field(false);
+    let ndef = parse_ndef_records(&ndef_raw);
+
+    Some(NfcTag {
+        protocol: NfcProtocol::NfcB,
+        card_type: "ISO14443-4B".into(),
+        uid: pupi.to_vec(),
+        pupi: Some(pupi),
+        app_data: Some(app_data),
+        prot_info: Some(prot_info),
+        ndef,
+        ndef_raw,
+        ats: (!sel_b.attrib_res.is_empty()).then_some(sel_b.attrib_res),
+        security,
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pn532::{MockNfcBackend, VirtualMfcCard};
-    use crate::st25::{IsoDepState, Pn532Status};
+    use crate::st25::Pn532Status;
     use std::os::unix::io::RawFd;
 
     #[test]
@@ -980,4 +1199,144 @@ mod tests {
         assert!(tag.mfc_blocks[24].is_fully_known());
     }
 
+    struct MockType4Backend {
+        inner: MockNfcBackend,
+        has_ndef_app: bool,
+        ndef_msg: Vec<u8>,
+        sel_file: u16,
+    }
+
+    impl NfcBackend for MockType4Backend {
+        fn set_field(&mut self, on: bool) -> bool {
+            self.inner.set_field(on)
+        }
+        fn field_active(&self) -> bool {
+            self.inner.field_active()
+        }
+        fn power_down(&mut self) {
+            self.inner.power_down()
+        }
+        fn select_nfc_a(
+            &mut self,
+            w: bool,
+            c: Option<&[u8]>,
+            r: bool,
+        ) -> Option<SelectedNfcA> {
+            self.inner.select_nfc_a(w, c, r)
+        }
+        fn select_nfc_b(&mut self, afi: u8) -> Option<crate::st25::SelectedNfcB> {
+            self.inner.select_nfc_b(afi)
+        }
+        fn select_nfc_f(&mut self, b: bool, p: &[u8]) -> Option<crate::st25::SelectedNfcF> {
+            self.inner.select_nfc_f(b, p)
+        }
+        fn halt_nfc_a(&mut self) {
+            self.inner.halt_nfc_a()
+        }
+        fn rats(&mut self) -> Result<(Vec<u8>, IsoDepState), Pn532Status> {
+            self.inner.rats()
+        }
+        fn type2_transceive(&mut self, cmd: &[u8]) -> Result<Vec<u8>, Pn532Status> {
+            self.inner.type2_transceive(cmd)
+        }
+        fn raw_crc_a_transceive(&mut self, cmd: &[u8], _t: u64) -> Result<Vec<u8>, Pn532Status> {
+            if cmd == [0x50, 0x00] || cmd == [0xC2] {
+                return Err(Pn532Status::Timeout);
+            }
+            let pcb = cmd[0];
+            let apdu = &cmd[1..];
+            let mut reply = match apdu {
+                [0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01, 0x00] => {
+                    if self.has_ndef_app {
+                        vec![0x90, 0x00]
+                    } else {
+                        vec![0x6A, 0x82]
+                    }
+                }
+                [0x00, 0xA4, 0x00, 0x0C, 0x02, hi, lo] => {
+                    self.sel_file = u16::from_be_bytes([*hi, *lo]);
+                    vec![0x90, 0x00]
+                }
+                [0x00, 0xB0, off_hi, off_lo, le] => {
+                    let off = usize::from(u16::from_be_bytes([*off_hi, *off_lo]));
+                    let ask = usize::from(*le);
+                    let file_data = if self.sel_file == 0xE103 {
+                        vec![
+                            0x00, 0x0F, 0x20, 0x00, 0x3B, 0x00, 0x34, 0x04, 0x06, 0xE1, 0x04, 0x10,
+                            0x00, 0x00, 0xFF,
+                        ]
+                    } else {
+                        let mut f = (self.ndef_msg.len() as u16).to_be_bytes().to_vec();
+                        f.extend_from_slice(&self.ndef_msg);
+                        f
+                    };
+                    let end = (off + ask).min(file_data.len());
+                    let mut out = file_data[off.min(end)..end].to_vec();
+                    out.extend_from_slice(&[0x90, 0x00]);
+                    out
+                }
+                _ => vec![0x6A, 0x82],
+            };
+            let mut tcl = vec![0x02 | (pcb & 1)];
+            tcl.append(&mut reply);
+            Ok(tcl)
+        }
+        fn raw_nfc_a_bits_transceive(
+            &mut self,
+            req: RawNfcAFrame<'_>,
+        ) -> Result<(Vec<u8>, u8), Pn532Status> {
+            self.inner.raw_nfc_a_bits_transceive(req)
+        }
+        fn raw_nfc_b_transceive(&mut self, c: &[u8], t: u64) -> Result<Vec<u8>, Pn532Status> {
+            self.inner.raw_nfc_b_transceive(c, t)
+        }
+        fn raw_nfc_f_transceive(
+            &mut self,
+            b: bool,
+            c: &[u8],
+            t: u64,
+        ) -> Result<Vec<u8>, Pn532Status> {
+            self.inner.raw_nfc_f_transceive(b, c, t)
+        }
+    }
+
+    #[test]
+    fn reads_type4_isodep_cc_and_chunked_ndef_and_degrades_when_absent() {
+        let _g = crate::ENV_LOCK.lock().unwrap();
+        std::env::remove_var("CZ_STEALTH");
+
+        let mut msg = vec![0xD1, 0x01, 130, b'T', 0x02, b'e', b'n'];
+        msg.extend_from_slice(&[b'Z'; 127]);
+
+        let mut backend = MockType4Backend {
+            inner: MockNfcBackend {
+                nfc_a: Some(SelectedNfcA {
+                    atqa: [0x44, 0x03],
+                    sak: 0x20,
+                    uid: vec![0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44],
+                }),
+                ats: Some(vec![0x06, 0x75, 0x77, 0x81, 0x02, 0x80]),
+                ..Default::default()
+            },
+            has_ndef_app: true,
+            ndef_msg: msg.clone(),
+            sel_file: 0,
+        };
+
+        let tag = poll_nfc_a_on(&mut backend).unwrap();
+        assert_eq!(tag.card_type, "MIFARE DESFire");
+        assert_eq!(tag.security.as_deref(), Some("Type 4 Read-Only"));
+        assert_eq!(tag.ndef_raw, msg);
+        assert_eq!(tag.ndef.len(), 1);
+        assert_eq!(tag.ndef[0].summary.len(), 127);
+
+        backend.has_ndef_app = false;
+        let smartcard = poll_nfc_a_on(&mut backend).unwrap();
+        assert!(smartcard.ndef.is_empty());
+        assert_eq!(smartcard.security.as_deref(), Some("ISO-DEP (no NDEF app)"));
+        assert_eq!(
+            smartcard.ats.as_deref(),
+            Some(&[0x06, 0x75, 0x77, 0x81, 0x02, 0x80][..])
+        );
+    }
 }

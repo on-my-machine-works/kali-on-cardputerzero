@@ -358,6 +358,9 @@ impl Model {
                 ));
             }
             items.push(Kv::new("UID Hex", t.uid_hex()));
+            if let Some(ats) = &t.ats {
+                items.push(Kv::new("ATS", format_hex_spaced(ats)));
+            }
             if let Some(cnt) = t.counter {
                 items.push(Kv::new("Counter", cnt.to_string()));
             }
@@ -382,6 +385,14 @@ impl Model {
                     format!("Blk {idx:03}"),
                     fit_px(&hex, 246),
                 ));
+            }
+            if t.pages.is_empty() && t.mfc_blocks.is_empty() && !t.ndef_raw.is_empty() {
+                for (ci, chunk) in t.ndef_raw.chunks(8).enumerate() {
+                    items.push(Kv::new(
+                        format!("NDEF+{:03X}", ci * 8),
+                        format_hex_spaced(chunk),
+                    ));
+                }
             }
         }
         for (i, line) in self.logs.iter().rev().take(6).enumerate() {
