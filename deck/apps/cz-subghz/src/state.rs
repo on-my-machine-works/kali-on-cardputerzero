@@ -91,6 +91,8 @@ pub struct Model {
     /// A `Retry` is in flight. More presses do nothing until its answer is here.
     pub probing: bool,
     pub running: bool,
+    /// Whether the spectrum was live before the packet list took over the radio.
+    sweep_was_live: bool,
     pub passive: bool,
     pub band: BandPreset,
     pub preset: FifoPreset,
@@ -148,6 +150,7 @@ impl Model {
             preflight,
             probing: false,
             running: false,
+            sweep_was_live: false,
             passive,
             band,
             preset: FifoPreset::default(),
@@ -287,7 +290,7 @@ impl Model {
         if self.packets.len() > MAX_PACKETS {
             self.packets.pop();
         }
-        self.pkt_nav.set_len(self.packets.len());
+        self.pkt_nav.pushed_front(self.packets.len());
     }
 
     /// Whether the burst belongs in the list. Counts those that do not.
@@ -297,6 +300,14 @@ impl Model {
             self.ook_noise_count = self.ook_noise_count.saturating_add(1);
         }
         coherent || self.ook_raw_all
+    }
+
+    fn nothing_to_save(&self) -> bool {
+        if self.preset.is_ook() {
+            self.ook_bursts.is_empty()
+        } else {
+            self.packets.is_empty()
+        }
     }
 
     pub fn record_ook_burst(&mut self, burst: OokBurst) {
@@ -311,7 +322,7 @@ impl Model {
         if self.ook_bursts.len() > MAX_OOK_BURSTS {
             self.ook_bursts.pop();
         }
-        self.ook_nav.set_len(self.ook_bursts.len());
+        self.ook_nav.pushed_front(self.ook_bursts.len());
     }
 
     pub fn apply_ook_decode(&mut self, burst_id: u64, decoded: Option<Rtl433Decode>) {
@@ -402,8 +413,12 @@ impl Model {
         let leaving = self.stack.current();
         if self.stack.pop() {
             if leaving == View::Packets {
-                self.running = true;
-                return vec![Effect::StartWorker];
+                self.running = self.sweep_was_live;
+                return vec![if self.running {
+                    Effect::StartWorker
+                } else {
+                    Effect::StopWorker
+                }];
             }
             Vec::new()
         } else if quit_at_root {
@@ -451,6 +466,7 @@ impl Model {
                 }
                 DeckKey::Enter | DeckKey::Soft(1) => {
                     self.stack.push(View::Packets);
+                    self.sweep_was_live = self.running;
                     self.running = true;
                     vec![Effect::StartWorker]
                 }
@@ -491,6 +507,10 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Soft(2) => self.set_band(self.band.next()),
+                DeckKey::Soft(4) if self.nothing_to_save() => {
+                    self.toast = "Nothing to save yet".into();
+                    Vec::new()
+                }
                 DeckKey::Soft(4) => {
                     if self.preset.is_ook() {
                         if let Some(b) = self.ook_bursts.get(self.ook_nav.sel).cloned() {
@@ -826,7 +846,7 @@ impl Model {
                         mode_key,
                         Softkey::new("Band"),
                         Softkey::new("Adv"),
-                        Softkey::new("Save"),
+                        Softkey::new("Save").enabled(!self.nothing_to_save()),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
@@ -1275,10 +1295,42 @@ mod tests {
         assert_eq!(eff, vec![Effect::StartWorker]);
         let eff = m.on_key(DeckKey::Soft(0));
         assert_eq!(m.view(), View::BandActivity);
-        assert_eq!(eff, vec![Effect::StartWorker]);
+        assert_eq!(eff, vec![Effect::StopWorker], "it was paused before");
+        assert!(!m.running);
+
+        m.on_key(DeckKey::Soft(4));
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.on_key(DeckKey::Soft(0)), vec![Effect::StartWorker]);
+        assert!(m.running);
         assert_eq!(m.on_key(DeckKey::Soft(0)), vec![Effect::Quit]);
     }
 
+    #[test]
+    fn an_empty_list_has_nothing_to_save_and_new_items_keep_the_cursor() {
+        let ready = PreflightCheck::ok(ExpectedHardware::Cc1101Subghz);
+        let mut m = Model::new(false, ready, false, None);
+        m.on_key(DeckKey::Soft(1));
+        for _ in 0..2 {
+            assert!(!m.render().softkeys[4].enabled);
+            assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+            assert_eq!(m.toast, "Nothing to save yet");
+            m.on_key(DeckKey::Soft(1));
+        }
+        for p in crate::mock_packets(m.band, m.preset) {
+            m.record_packet(p);
+        }
+        assert!(m.render().softkeys[4].enabled);
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::SaveSnapshot]);
+
+        m.on_key(DeckKey::Down);
+        let held = m.packets[m.pkt_nav.sel].payload_hex.clone();
+        let more = crate::mock_packets(m.band, m.preset).remove(1);
+        m.record_packet(more.clone());
+        assert_eq!(m.packets[m.pkt_nav.sel].payload_hex, held);
+        m.pkt_nav.select(0);
+        m.record_packet(more);
+        assert_eq!(m.pkt_nav.sel, 0);
+    }
 
     #[test]
     fn noise_bursts_are_listed_only_on_request() {
