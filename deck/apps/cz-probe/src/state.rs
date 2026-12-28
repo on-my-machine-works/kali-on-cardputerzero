@@ -638,7 +638,7 @@ impl Model {
             DeckKey::Soft(1) => self.cycle_baud(out),
             DeckKey::Soft(2) => self.publish_uart_target(out),
             DeckKey::Soft(3) => self.save_uart_report(out),
-            DeckKey::Soft(4) => self.trigger_open_tio(out),
+            DeckKey::Soft(4) => self.toggle_uart_scan(out),
             _ => return false,
         }
         true
@@ -993,9 +993,7 @@ impl Model {
                     Softkey::new("Port").enabled(has_port),
                     Softkey::new("Rails"),
                     Softkey::new("Open tio").enabled(has_port),
-                    Softkey::new(if self.uart_scanning { "Stop" } else { "Scan" })
-                        .active(self.uart_scanning)
-                        .enabled(has_port),
+                    self.scan_key(),
                 ]
             }
             View::UartDetail => {
@@ -1005,7 +1003,7 @@ impl Model {
                     Softkey::new("Baud"),
                     Softkey::new("ToHub").enabled(has_port),
                     Softkey::new("Save").enabled(has_port),
-                    Softkey::new("Open tio").enabled(has_port),
+                    self.scan_key(),
                 ]
             }
             View::Rails => {
@@ -1025,6 +1023,12 @@ impl Model {
                 ]
             }
         }
+    }
+
+    fn scan_key(&self) -> Softkey {
+        Softkey::new(if self.uart_scanning { "Stop" } else { "Scan" })
+            .active(self.uart_scanning)
+            .enabled(self.current_uart().is_some())
     }
 
     /// Where the Grove pins go and whether the port has power, for the bus that `want_i2c` names.
@@ -1527,6 +1531,24 @@ mod tests {
         assert!(s.busy, "it goes on");
         assert_eq!(speeds(&mut m), [57_600; 3]);
         assert!(m.render().text().contains("Idle, best 57600 (72%)"));
+    }
+
+    #[test]
+    fn the_detail_starts_and_stops_and_never_opens_a_terminal() {
+        let mut m = sample_model(false, None);
+        m.view = View::UartDetail;
+        assert_eq!(m.softkeys()[4].label, "Scan");
+        let out = press(&mut m, DeckKey::Soft(4));
+        assert!(matches!(&out[..], [Effect::StartUart { .. }]), "{out:?}");
+        m.apply(locked(115_200), &mut Vec::new());
+        assert_eq!(m.softkeys()[4].label, "Stop");
+        assert_eq!(press(&mut m, DeckKey::Soft(4)), [Effect::StopUart]);
+        assert_eq!(m.view, View::UartDetail);
+        assert!(
+            m.render().text().contains("U-Boot 2025.01"),
+            "the text stays"
+        );
+        assert!(m.softkeys().iter().all(|k| k.label != "Open tio"));
     }
 
     #[test]
