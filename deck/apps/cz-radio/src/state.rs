@@ -85,6 +85,7 @@ pub enum Msg {
         endpoints: NetEndpoints,
         tcp_proc_clients: u32,
         passive: bool,
+        storage_mode: cz_cap::StorageMode,
         now_unix: u64,
     },
     IsmBatch(Vec<String>),
@@ -92,7 +93,7 @@ pub enum Msg {
     TcpLine(String),
     StderrLine(String),
     JobExited(Option<i32>),
-    Saved(Result<String, String>),
+    Saved(Result<(String, cz_cap::StorageMode), String>),
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +121,7 @@ pub struct Model {
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
     pub passive: bool,
+    pub storage_mode: cz_cap::StorageMode,
     pub now_unix: u64,
     pub toast: String,
     pub running: Option<Preset>,
@@ -168,6 +170,7 @@ impl Model {
             hw,
             endpoints,
             passive,
+            storage_mode: cz_cap::loot::current_mode(),
             now_unix,
             toast: String::new(),
             running: None,
@@ -538,6 +541,7 @@ impl Model {
                 endpoints,
                 tcp_proc_clients,
                 passive,
+                storage_mode,
                 now_unix,
             } => {
                 let became_passive = passive && !self.passive;
@@ -545,6 +549,7 @@ impl Model {
                 self.endpoints = endpoints;
                 self.tcp_proc_clients = tcp_proc_clients;
                 self.passive = passive;
+                self.storage_mode = storage_mode;
                 self.now_unix = now_unix;
                 if let TcpBind::Lan(i) = self.tcp_bind {
                     if i >= self.endpoints.lan_ifaces.len() && self.running != Some(Preset::Tcp) {
@@ -616,9 +621,14 @@ impl Model {
             }
             Msg::Saved(res) => {
                 self.toast = match res {
-                    Ok(path) => {
+                    Ok((path, mode)) => {
+                        self.storage_mode = mode;
                         let name = path.rsplit('/').next().unwrap_or(&path);
-                        format!("Saved {}", cz_kit::fit(name, 11))
+                        if mode == cz_cap::StorageMode::TmpfsFallback {
+                            format!("TMP {}", cz_kit::fit(name, 13))
+                        } else {
+                            format!("Saved {}", cz_kit::fit(name, 11))
+                        }
                     }
                     Err(msg) => cz_kit::system::save_error("Save", &msg, 24),
                 };
@@ -734,6 +744,12 @@ impl Model {
         } else {
             chips.push(Chip::new("[IDLE]", Tone::Ok));
         }
+        let storage_tone = match self.storage_mode {
+            cz_cap::StorageMode::Vault => Tone::Ok,
+            cz_cap::StorageMode::TmpfsFallback => Tone::Warn,
+            cz_cap::StorageMode::Local => Tone::Dim,
+        };
+        chips.push(Chip::new(self.storage_mode.label(), storage_tone));
         chips
     }
 
@@ -1093,6 +1109,7 @@ mod tests {
                 endpoints: eps,
                 tcp_proc_clients: 0,
                 passive: true,
+                storage_mode: cz_cap::StorageMode::Local,
                 now_unix: 1_796_311_801,
             },
             &mut out,

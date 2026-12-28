@@ -16,6 +16,8 @@ fn clear_env() {
         "CZ_FIXTURE_PACE_MS",
         "CZ_HUB_PATH",
         "CZ_CAPTURES_DIR",
+        "CZ_LOOT_TMPFS_DIR",
+        "CZ_MOCK_VAULT",
         "CZ_STEALTH",
         "CZ_THEME",
         "CZ_CAP_SYSFS_ROOT",
@@ -98,12 +100,12 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         save("ism_detail");
 
         shot::press(w, DeckKey::Soft(3));
-        let radio_dir = dir.join("captures/radio");
+        let radio_dir = dir.join("captures/cz-radio");
         let saved_jsonl = fs::read_dir(&radio_dir)
             .unwrap()
             .flatten()
             .find(|e| e.file_name().to_string_lossy().ends_with(".jsonl"));
-        assert!(saved_jsonl.is_some(), "expected JSONL capture in captures/radio");
+        assert!(saved_jsonl.is_some(), "expected JSONL capture in captures/cz-radio");
 
         shot::press(w, DeckKey::Soft(0));
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Ism);
@@ -132,8 +134,25 @@ fn renders_all_three_presets_and_missing_hardware_state() {
             .unwrap()
             .flatten()
             .find(|e| e.file_name().to_string_lossy().ends_with(".csv"));
-        assert!(saved_csv.is_some(), "expected CSV snapshot in captures/radio");
+        assert!(saved_csv.is_some(), "expected CSV snapshot in captures/cz-radio");
         save("sweep_detail");
+
+        std::env::set_var("CZ_LOOT_TMPFS_DIR", dir.join("tmp-loot"));
+        std::env::set_var("CZ_MOCK_VAULT", "locked");
+        cz_radio::App::tick();
+        assert!(app
+            .inspect(|m| m.render().chips.iter().any(|c| c.text == "TMP"))
+            .unwrap());
+        shot::press(w, DeckKey::Soft(3));
+        let ram_radio_dir = dir.join("tmp-loot/cz-radio");
+        let ram_csv = fs::read_dir(&ram_radio_dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with(".csv"));
+        assert!(ram_csv.is_some(), "expected locked CSV snapshot in tmp-loot/cz-radio");
+        std::env::remove_var("CZ_MOCK_VAULT");
+        std::env::remove_var("CZ_LOOT_TMPFS_DIR");
+        cz_radio::App::tick();
 
         shot::press(w, DeckKey::Soft(0));
         shot::press(w, DeckKey::Soft(1));

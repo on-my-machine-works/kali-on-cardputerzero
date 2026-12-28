@@ -222,6 +222,7 @@ impl Inner {
                             endpoints: tcp::discover_endpoints(),
                             tcp_proc_clients: tcp::count_established_clients(),
                             passive: cz_kit::system::passive_enabled(),
+                            storage_mode: cz_cap::loot::current_mode(),
                             now_unix: cz_hub::time::now_unix(),
                         },
                         &mut out,
@@ -250,14 +251,14 @@ impl Inner {
                 }
                 Effect::SaveIsm { freq_slug, lines } => {
                     let res = save::save_ism_jsonl(&freq_slug, self.model.now_unix, &lines)
-                        .map(|p| p.display().to_string())
+                        .map(|(p, d)| (p.display().to_string(), d.mode))
                         .map_err(|e| e.user_message());
                     let mut out = Vec::new();
                     self.model.apply(Msg::Saved(res), &mut out);
                 }
                 Effect::SaveSweep { band_slug, csv } => {
                     let res = save::save_sweep_csv(&band_slug, self.model.now_unix, &csv)
-                        .map(|p| p.display().to_string())
+                        .map(|(p, d)| (p.display().to_string(), d.mode))
                         .map_err(|e| e.user_message());
                     let mut out = Vec::new();
                     self.model.apply(Msg::Saved(res), &mut out);
@@ -348,6 +349,7 @@ impl App {
                     endpoints: tcp::discover_endpoints(),
                     tcp_proc_clients: tcp::count_established_clients(),
                     passive: cz_kit::system::passive_enabled(),
+                    storage_mode: cz_cap::loot::current_mode(),
                     now_unix: cz_hub::time::now_unix(),
                 },
                 &mut out,
