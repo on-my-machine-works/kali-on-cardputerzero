@@ -165,6 +165,51 @@ pub struct NdefRecord {
     pub qr_payload: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MfcBlock {
+    pub data: [u8; 16],
+    /// Bit `i` (0..16) is 1 when `data[i]` was read or authenticated, 0 when unknown (`??`).
+    pub known_mask: u16,
+}
+
+impl MfcBlock {
+    pub const UNKNOWN: Self = Self {
+        data: [0u8; 16],
+        known_mask: 0,
+    };
+
+    pub const fn known(data: [u8; 16]) -> Self {
+        Self {
+            data,
+            known_mask: 0xFFFF,
+        }
+    }
+
+    pub const fn is_fully_known(&self) -> bool {
+        self.known_mask == 0xFFFF
+    }
+
+    pub const fn is_any_known(&self) -> bool {
+        self.known_mask != 0
+    }
+
+    pub fn format_hex(&self) -> String {
+        let mut out = String::with_capacity(47);
+        for i in 0..16 {
+            if i > 0 {
+                out.push(' ');
+            }
+            if (self.known_mask & (1u16 << i)) != 0 {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{:02X}", self.data[i]);
+            } else {
+                out.push_str("??");
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NfcTag {
     pub protocol: NfcProtocol,
@@ -190,6 +235,12 @@ pub struct NfcTag {
     pub counter: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ndef_raw: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mfc_blocks: Vec<MfcBlock>,
+    #[serde(default)]
+    pub sectors_read: usize,
+    #[serde(default)]
+    pub sectors_total: usize,
 }
 
 impl Default for NfcTag {
@@ -214,6 +265,9 @@ impl Default for NfcTag {
             signature: None,
             counter: None,
             ndef_raw: Vec::new(),
+            mfc_blocks: Vec::new(),
+            sectors_read: 0,
+            sectors_total: 0,
         }
     }
 }

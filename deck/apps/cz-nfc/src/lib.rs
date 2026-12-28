@@ -114,6 +114,9 @@ pub fn mock_tags() -> Vec<NfcTag> {
             uid: vec![0xDE, 0xAD, 0xBE, 0xEF],
             atqa: Some([0x04, 0x00]),
             sak: Some(0x08),
+            security: Some("16/16 sectors (open)".into()),
+            sectors_read: 16,
+            sectors_total: 16,
             ..Default::default()
         },
         NfcTag {

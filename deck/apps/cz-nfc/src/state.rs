@@ -346,10 +346,17 @@ impl Model {
             if let Some(sec) = &t.security {
                 items.push(Kv::new("Security", sec.clone()).tone(Tone::Accent));
             }
-            items.push(Kv::new(
-                "Pages",
-                format!("{} read / {} total", t.pages.len(), t.pages_total),
-            ));
+            if !t.mfc_blocks.is_empty() {
+                items.push(Kv::new(
+                    "Sectors",
+                    format!("{}/{} readable ({} blks)", t.sectors_read, t.sectors_total, t.mfc_blocks.len()),
+                ));
+            } else {
+                items.push(Kv::new(
+                    "Pages",
+                    format!("{} read / {} total", t.pages.len(), t.pages_total),
+                ));
+            }
             items.push(Kv::new("UID Hex", t.uid_hex()));
             if let Some(cnt) = t.counter {
                 items.push(Kv::new("Counter", cnt.to_string()));
@@ -368,6 +375,13 @@ impl Model {
             }
             for (idx, page) in t.pages.iter().enumerate() {
                 items.push(Kv::new(format!("Page {idx:03}"), format_hex_spaced(page)));
+            }
+            for (idx, blk) in t.mfc_blocks.iter().enumerate() {
+                let hex = blk.format_hex();
+                items.push(Kv::new(
+                    format!("Blk {idx:03}"),
+                    fit_px(&hex, 246),
+                ));
             }
         }
         for (i, line) in self.logs.iter().rev().take(6).enumerate() {

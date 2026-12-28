@@ -1,13 +1,29 @@
-//! Reads whole Type 2 tags (NTAG, Ultralight), and decodes Wi-Fi credentials (WSC) in NDEF.
+//! Reads whole tags: Type 2 (NTAG, Ultralight), and MIFARE Classic with the well-known keys. Also
+//! decodes Wi-Fi credentials (WSC) in NDEF.
 
+use crate::mfc::{suc_n, MfcCipher};
 use crate::passive_enabled;
 use crate::pn532::cascade_uid;
 use crate::st25::{
-    classify_nfc_a, extract_ndef_from_pages, ntag_page_count, parse_ndef_from_pages, NdefRecord,
-    NfcBackend, NfcProtocol, NfcTag, SelectedNfcA,
+    classify_nfc_a, crc_a, extract_ndef_from_pages, extract_ndef_from_tlv_stream, ntag_page_count,
+    parse_ndef_from_pages, parse_ndef_records, MfcBlock, NdefRecord, NfcBackend,
+    NfcProtocol, NfcTag, RawNfcAFrame, SelectedNfcA,
 };
 
 const FAST_READ_CHUNK_PAGES: usize = 32;
+
+pub const DEFAULT_MFC_KEYS: [[u8; 6]; 10] = [
+    [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+    [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5],
+    [0xD3, 0xF7, 0xD3, 0xF7, 0xD3, 0xF7],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5],
+    [0x4D, 0x3A, 0x99, 0xC3, 0x51, 0xDD],
+    [0x1A, 0x98, 0x2C, 0x7E, 0x45, 0x9A],
+    [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+    [0x71, 0x4C, 0x5C, 0x88, 0x6E, 0x97],
+    [0x58, 0x7E, 0xE5, 0xF9, 0x35, 0x0F],
+];
 
 fn escape_wifi_qr(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -319,6 +335,388 @@ fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
     }
 }
 
+pub fn mfc_geometry_for_sak(sak: u8) -> Option<(usize, usize)> {
+    match sak {
+        0x09 => Some((5, 20)),
+        0x08 | 0x88 | 0x28 => Some((16, 64)),
+        0x18 | 0x38 => Some((40, 256)),
+        _ => None,
+    }
+}
+
+pub fn mfc_sector_range(sector: usize) -> (usize, usize) {
+    if sector < 32 {
+        (sector * 4, 4)
+    } else {
+        (128 + (sector - 32) * 16, 16)
+    }
+}
+
+fn mfc_auth_uid(uid: &[u8]) -> [u8; 4] {
+    if uid.len() >= 4 {
+        let s = uid.len() - 4;
+        [uid[s], uid[s + 1], uid[s + 2], uid[s + 3]]
+    } else {
+        [0u8; 4]
+    }
+}
+
+fn mfc_try_auth<B: NfcBackend>(
+    backend: &mut B,
+    uid: &[u8],
+    cmd: u8,
+    block: u8,
+    key: [u8; 6],
+    active: &mut Option<MfcCipher>,
+    seq: u32,
+) -> Option<MfcCipher> {
+    let uid4 = mfc_auth_uid(uid);
+    let mut next_cipher = MfcCipher::new(key);
+
+    let nt = if let Some(mut cur) = active.take() {
+        let crc = crc_a(&[cmd, block]);
+        let (air_cmd, bits) = cur.encrypt_bytes(&[cmd, block, crc[0], crc[1]]);
+        let Ok((rx, last_bits)) = backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+            data: &air_cmd,
+            tx_bits: bits,
+            tx_crc: false,
+            rx_crc: false,
+            raw_parity: true,
+            nrt_us: 10_000,
+        }) else {
+            return None;
+        };
+        let rx_bits = if last_bits == 0 {
+            rx.len() * 8
+        } else {
+            (rx.len() - 1) * 8 + usize::from(last_bits)
+        };
+        next_cipher.decrypt_nested_nt(uid4, &rx, rx_bits)?
+    } else {
+        let Ok((rx, last_bits)) = backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+            data: &[cmd, block],
+            tx_bits: 16,
+            tx_crc: true,
+            rx_crc: false,
+            raw_parity: false,
+            nrt_us: 10_000,
+        }) else {
+            return None;
+        };
+        if last_bits != 0 || rx.len() != 4 {
+            return None;
+        }
+        let nt = [rx[0], rx[1], rx[2], rx[3]];
+        next_cipher.init_uid_nt(uid4, nt);
+        nt
+    };
+
+    let nr = (0x5A3C_91E7u32.wrapping_add(seq.wrapping_mul(0x9E37_79B9))).to_le_bytes();
+    let (auth_air, auth_bits) = next_cipher.build_reader_auth(nt, nr);
+    let Ok((rx, last_bits)) = backend.raw_nfc_a_bits_transceive(RawNfcAFrame {
+        data: &auth_air,
+        tx_bits: auth_bits,
+        tx_crc: false,
+        rx_crc: false,
+        raw_parity: true,
+        nrt_us: 12_000,
+    }) else {
+        return None;
+    };
+    let rx_bits = if last_bits == 0 {
+        rx.len() * 8
+    } else {
+        (rx.len() - 1) * 8 + usize::from(last_bits)
+    };
+    let at = next_cipher.decrypt_bytes(&rx, rx_bits, 4, 0)?;
+    if at.as_slice() != suc_n(nt, 96) {
+        return None;
+    }
+    Some(next_cipher)
+}
+
+fn mfc_read_block<B: NfcBackend>(
+    backend: &mut B,
+    cipher: &mut MfcCipher,
+    block: u8,
+) -> Option<[u8; 16]> {
+    let crc = crc_a(&[0x30, block]);
+    let (air_cmd, bits) = cipher.encrypt_bytes(&[0x30, block, crc[0], crc[1]]);
+    let (rx, last_bits) = backend
+        .raw_nfc_a_bits_transceive(RawNfcAFrame {
+            data: &air_cmd,
+            tx_bits: bits,
+            tx_crc: false,
+            rx_crc: false,
+            raw_parity: true,
+            nrt_us: 15_000,
+        })
+        .ok()?;
+    let rx_bits = if last_bits == 0 {
+        rx.len() * 8
+    } else {
+        (rx.len() - 1) * 8 + usize::from(last_bits)
+    };
+    let plain = cipher.decrypt_bytes(&rx, rx_bits, 18, 0)?;
+    if crc_a(&plain[..16]) != [plain[16], plain[17]] {
+        return None;
+    }
+    plain[..16].try_into().ok()
+}
+
+/// Finds the NDEF sectors in the MAD, or takes the first TLV without one.
+pub fn extract_ndef_from_classic_blocks(blocks: &[MfcBlock]) -> Vec<u8> {
+    if blocks.len() < 8 {
+        return Vec::new();
+    }
+    let num_sectors = if blocks.len() >= 256 {
+        40
+    } else if blocks.len() >= 64 {
+        16
+    } else {
+        blocks.len() / 4
+    };
+
+    let mut mad_sectors = Vec::new();
+    if blocks[1].is_fully_known() && blocks[2].is_fully_known() {
+        let mut mad1 = [0u8; 32];
+        mad1[..16].copy_from_slice(&blocks[1].data);
+        mad1[16..].copy_from_slice(&blocks[2].data);
+        for s in 1..16.min(num_sectors) {
+            if mad1[s * 2..s * 2 + 2] == [0x03, 0xE1] {
+                mad_sectors.push(s);
+            }
+        }
+    }
+    if num_sectors > 16
+        && blocks[65].is_fully_known()
+        && blocks[66].is_fully_known()
+    {
+        let mut mad2 = [0u8; 48];
+        if blocks[64].is_fully_known() {
+            mad2[..16].copy_from_slice(&blocks[64].data);
+        }
+        mad2[16..32].copy_from_slice(&blocks[65].data);
+        mad2[32..48].copy_from_slice(&blocks[66].data);
+        for s in 17..num_sectors {
+            let off = (s - 16) * 2;
+            if off + 2 <= mad2.len() && mad2[off..off + 2] == [0x03, 0xE1] {
+                mad_sectors.push(s);
+            }
+        }
+    }
+
+    let collect_sectors = |secs: &[usize]| -> Vec<u8> {
+        let mut stream = Vec::new();
+        for &sec in secs {
+            let (first, count) = mfc_sector_range(sec);
+            for b in first..(first + count - 1) {
+                if b == 0 || b == 64 {
+                    continue;
+                }
+                if let Some(blk) = blocks.get(b) {
+                    if blk.is_fully_known() {
+                        stream.extend_from_slice(&blk.data);
+                    } else {
+                        return stream;
+                    }
+                }
+            }
+        }
+        stream
+    };
+
+    if !mad_sectors.is_empty() {
+        let raw = extract_ndef_from_tlv_stream(&collect_sectors(&mad_sectors));
+        if !raw.is_empty() {
+            return raw;
+        }
+    }
+
+    let all_user: Vec<usize> = (1..num_sectors).filter(|&s| s != 16).collect();
+    extract_ndef_from_tlv_stream(&collect_sectors(&all_user))
+}
+
+fn push_unique_key(list: &mut Vec<[u8; 6]>, key: [u8; 6]) {
+    if !list.contains(&key) {
+        list.push(key);
+    }
+}
+
+pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
+    let (sectors_total, blocks_total) = mfc_geometry_for_sak(sel.sak).unwrap_or((16, 64));
+    let mut blocks = vec![MfcBlock::UNKNOWN; blocks_total];
+    let mut sectors_read = 0usize;
+    let mut active_cipher: Option<MfcCipher> = None;
+    let mut last_key_a: Option<[u8; 6]> = None;
+    let mut last_key_b: Option<[u8; 6]> = None;
+    let mut saw_mad_key = false;
+    let mut auth_seq = 0u32;
+    let mut card_lost = false;
+
+    for sec in 0..sectors_total {
+        if passive_enabled() || card_lost {
+            backend.set_field(false);
+            break;
+        }
+        let (first_blk, count) = mfc_sector_range(sec);
+        let trailer_blk = (first_blk + count - 1) as u8;
+
+        let mut cand_a = Vec::with_capacity(DEFAULT_MFC_KEYS.len() + 2);
+        if sec > 0 && saw_mad_key && sec != 16 {
+            push_unique_key(&mut cand_a, [0xD3, 0xF7, 0xD3, 0xF7, 0xD3, 0xF7]);
+        }
+        if let Some(k) = last_key_a {
+            push_unique_key(&mut cand_a, k);
+        }
+        for k in DEFAULT_MFC_KEYS {
+            push_unique_key(&mut cand_a, k);
+        }
+
+        let mut matched: Option<(u8, [u8; 6], MfcCipher)> = None;
+        for &key in &cand_a {
+            if passive_enabled() {
+                break;
+            }
+            auth_seq = auth_seq.wrapping_add(1);
+            if let Some(c) = mfc_try_auth(
+                backend,
+                &sel.uid,
+                0x60,
+                trailer_blk,
+                key,
+                &mut active_cipher,
+                auth_seq,
+            ) {
+                if sec == 0 && key == [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5] {
+                    saw_mad_key = true;
+                }
+                last_key_a = Some(key);
+                matched = Some((0x60, key, c));
+                break;
+            }
+            if !reselect_a(backend, &sel.uid) {
+                card_lost = true;
+                break;
+            }
+        }
+
+        if matched.is_none() && !card_lost && !passive_enabled() {
+            let mut cand_b = Vec::with_capacity(5);
+            if let Some(k) = last_key_b {
+                push_unique_key(&mut cand_b, k);
+            }
+            for k in [
+                [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+                [0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5],
+                [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            ] {
+                push_unique_key(&mut cand_b, k);
+            }
+            for &key in &cand_b {
+                if passive_enabled() {
+                    break;
+                }
+                auth_seq = auth_seq.wrapping_add(1);
+                if let Some(c) = mfc_try_auth(
+                    backend,
+                    &sel.uid,
+                    0x61,
+                    trailer_blk,
+                    key,
+                    &mut active_cipher,
+                    auth_seq,
+                ) {
+                    last_key_b = Some(key);
+                    matched = Some((0x61, key, c));
+                    break;
+                }
+                if !reselect_a(backend, &sel.uid) {
+                    card_lost = true;
+                    break;
+                }
+            }
+        }
+
+        let Some((cmd, key, mut cipher)) = matched else {
+            continue;
+        };
+
+        let mut sec_ok = false;
+        for off in 0..count {
+            let blk_idx = first_blk + off;
+            let Some(mut data) = mfc_read_block(backend, &mut cipher, blk_idx as u8) else {
+                active_cipher = None;
+                if !reselect_a(backend, &sel.uid) {
+                    card_lost = true;
+                }
+                break;
+            };
+            sec_ok = true;
+            if off + 1 == count {
+                // Sector trailer: Key A reads back as 00..00 on hardware.
+                let mask = if cmd == 0x60 {
+                    data[..6].copy_from_slice(&key);
+                    if data[10..16] == [0u8; 6] && key == [0xFF; 6] {
+                        data[10..16].copy_from_slice(&[0xFF; 6]);
+                        0xFFFF
+                    } else if data[10..16] != [0u8; 6] {
+                        0xFFFF
+                    } else {
+                        0x03FF
+                    }
+                } else {
+                    data[10..16].copy_from_slice(&key);
+                    0xFFC0
+                };
+                blocks[blk_idx] = MfcBlock {
+                    data,
+                    known_mask: mask,
+                };
+            } else {
+                blocks[blk_idx] = MfcBlock::known(data);
+            }
+            if off + 1 == count {
+                active_cipher = Some(cipher);
+            }
+        }
+        if sec_ok {
+            sectors_read += 1;
+        }
+    }
+
+    backend.halt_nfc_a();
+    backend.set_field(false);
+
+    let ndef_raw = extract_ndef_from_classic_blocks(&blocks);
+    let ndef = parse_ndef_records(&ndef_raw);
+    let security = Some(if sectors_read == sectors_total {
+        format!("{sectors_read}/{sectors_total} sectors (open)")
+    } else if sectors_read == 0 {
+        format!("0/{sectors_total} sectors (custom keys)")
+    } else {
+        format!(
+            "{sectors_read}/{sectors_total} sectors ({} locked)",
+            sectors_total - sectors_read
+        )
+    });
+
+    NfcTag {
+        protocol: NfcProtocol::NfcA,
+        card_type: classify_nfc_a(sel.atqa, sel.sak, None),
+        uid: sel.uid,
+        atqa: Some(sel.atqa),
+        sak: Some(sel.sak),
+        ndef,
+        ndef_raw,
+        security,
+        mfc_blocks: blocks,
+        sectors_read,
+        sectors_total,
+        ..Default::default()
+    }
+}
+
 pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
     if passive_enabled() {
         backend.set_field(false);
@@ -331,6 +729,10 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
 
     if sel.sak == 0x00 {
         return Some(read_type2_tag(backend, sel));
+    }
+
+    if mfc_geometry_for_sak(sel.sak).is_some() {
+        return Some(triage_mifare_classic(backend, sel));
     }
 
     backend.halt_nfc_a();
@@ -349,8 +751,8 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pn532::MockNfcBackend;
-    use crate::st25::{IsoDepState, Pn532Status, RawNfcAFrame};
+    use crate::pn532::{MockNfcBackend, VirtualMfcCard};
+    use crate::st25::{IsoDepState, Pn532Status};
     use std::os::unix::io::RawFd;
 
     #[test]
@@ -536,6 +938,46 @@ mod tests {
         assert_eq!(tag_fb.pages.len(), 231);
         assert_eq!(tag_fb.ndef[0].summary.len(), 350);
         assert_eq!(tag_fb.security.as_deref(), Some("R+W-Pwd p20 +Locked"));
+    }
+
+    #[test]
+    fn triages_mifare_classic_with_mad_ndef_reselect_and_partial_locked_sectors() {
+        let _g = crate::ENV_LOCK.lock().unwrap();
+        std::env::remove_var("CZ_STEALTH");
+
+        let uid = vec![0xC2, 0xA8, 0x2D, 0xF4];
+        let mut vcard = VirtualMfcCard::new_1k(&uid);
+        // The MAD in sector 0 says that sector 1 has NDEF.
+        vcard.set_sector_keys(0, [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5], [0xFF; 6]);
+        vcard.blocks[1][2] = 0x03;
+        vcard.blocks[1][3] = 0xE1;
+        vcard.set_sector_keys(1, [0xD3, 0xF7, 0xD3, 0xF7, 0xD3, 0xF7], [0xFF; 6]);
+        let ndef_tlv = [
+            0x03, 0x0D, 0xD1, 0x01, 0x09, b'U', 0x04, b'k', b'a', b'l', b'i', b'.', b'o', b'r',
+            b'g', 0xFE,
+        ];
+        vcard.blocks[4] = ndef_tlv;
+        // An unknown key for sector 5 does not end the read.
+        vcard.set_sector_keys(5, [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC], [0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
+
+        let mut backend = MockNfcBackend {
+            nfc_a: Some(SelectedNfcA {
+                atqa: [0x04, 0x00],
+                sak: 0x08,
+                uid,
+            }),
+            mfc: Some(vcard),
+            ..Default::default()
+        };
+
+        let tag = poll_nfc_a_on(&mut backend).unwrap();
+        assert_eq!(tag.card_type, "MIFARE Classic 1K");
+        assert_eq!((tag.sectors_read, tag.sectors_total), (15, 16));
+        assert_eq!(tag.security.as_deref(), Some("15/16 sectors (1 locked)"));
+        assert_eq!(tag.ndef.len(), 1);
+        assert_eq!(tag.ndef[0].summary, "https://kali.org");
+        assert!(!tag.mfc_blocks[20].is_any_known());
+        assert!(tag.mfc_blocks[24].is_fully_known());
     }
 
 }
