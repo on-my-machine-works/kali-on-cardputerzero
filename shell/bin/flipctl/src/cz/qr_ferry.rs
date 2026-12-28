@@ -633,7 +633,6 @@ struct ExportState {
     raw_bytes: Vec<u8>,
     plan: TransferPlan,
     frame_idx: usize,
-    fps: u8,
     playing: bool,
     last_tick: std::time::Instant,
     cached_image: Option<slint::Image>,
@@ -647,10 +646,15 @@ pub enum FerryKeyResult {
 }
 
 #[cfg(feature = "slint")]
+const DEFAULT_FPS: u8 = 2;
+
+#[cfg(feature = "slint")]
 pub struct QrFerryScreen {
     entries: Vec<FerryFileEntry>,
     selected: usize,
     density: Density,
+    /// Codes each second.
+    fps: u8,
     vault_locked: bool,
     notice: Option<String>,
     export: std::cell::RefCell<Option<ExportState>>,
@@ -664,6 +668,7 @@ impl QrFerryScreen {
             entries: Vec::new(),
             selected: 0,
             density: Density::Safe3px,
+            fps: DEFAULT_FPS,
             vault_locked: false,
             notice: None,
             export: std::cell::RefCell::new(None),
@@ -678,6 +683,7 @@ impl QrFerryScreen {
             entries: Vec::new(),
             selected: 0,
             density: Density::Dense2px,
+            fps: DEFAULT_FPS,
             vault_locked: false,
             notice: None,
             export: std::cell::RefCell::new(None),
@@ -750,7 +756,7 @@ impl QrFerryScreen {
         if let Some(ex) = self.export.borrow_mut().as_mut() {
             let total = ex.plan.frames.len();
             if ex.playing && total > 1 {
-                let period = std::time::Duration::from_millis(1000 / u64::from(ex.fps.max(1)));
+                let period = std::time::Duration::from_millis(1000 / u64::from(self.fps.max(1)));
                 if ex.last_tick.elapsed() >= period {
                     ex.last_tick = std::time::Instant::now();
                     ex.frame_idx = (ex.frame_idx + 1) % total;
@@ -772,7 +778,7 @@ impl QrFerryScreen {
                 &ex.source_tag,
                 &ex.plan,
                 ex.frame_idx,
-                ex.fps,
+                self.fps,
                 ex.playing,
                 density,
             ));
@@ -880,7 +886,6 @@ impl QrFerryScreen {
             raw_bytes: bytes,
             plan,
             frame_idx: 0,
-            fps: 2,
             playing,
             last_tick: std::time::Instant::now(),
             cached_image: None,
@@ -980,8 +985,8 @@ impl QrFerryScreen {
                             self.dirty.set(true);
                         }
                     }
-                    FlipperKey::View | FlipperKey::Up => {
-                        ex.fps = match ex.fps {
+                    FlipperKey::View => {
+                        self.fps = match self.fps {
                             1 => 2,
                             2 => 4,
                             _ => 1,
@@ -990,7 +995,7 @@ impl QrFerryScreen {
                         ex.cached_image = None;
                         self.dirty.set(true);
                     }
-                    FlipperKey::Edit | FlipperKey::Down => {
+                    FlipperKey::Edit => {
                         let next_density = self.density.toggle();
                         if let Ok(new_plan) =
                             plan_transfer(&ex.file_name, &ex.raw_bytes, next_density)
@@ -998,7 +1003,8 @@ impl QrFerryScreen {
                             self.density = next_density;
                             ex.plan = new_plan;
                             ex.frame_idx = 0;
-                            ex.playing = ex.plan.frames.len() > 1;
+                            let was_one = total == 1;
+                            ex.playing = ex.plan.frames.len() > 1 && (ex.playing || was_one);
                             ex.last_tick = std::time::Instant::now();
                             ex.cached_image = None;
                             self.dirty.set(true);
@@ -1200,27 +1206,63 @@ mod tests {
             assert_eq!(a[margin..], b[margin..], "row {y}");
         }
 
-        let mut screen = QrFerryScreen::open();
-        screen.vault_locked = false;
-        screen.entries = vec![FerryFileEntry {
-            path: PathBuf::from("/nonexistent"),
-            rel_display: name.clone(),
-            file_name: name,
-            size: 5000,
-            oversized: true,
-            active_session_item: false,
-            is_note: false,
-            in_ram: false,
-            modified_unix: 0,
-        }];
-        screen.selected = 0;
-        screen.open_selected();
+        let long_folder = format!("sessions/{}/{name}", "ops-2026_".repeat(9));
+        let screen = browser(&[(&name, 5000), (&long_folder, 5000)]);
         let rows = screen.rows();
         assert_eq!(rows.len(), 3);
         for row in rows {
             let width = i32::from(ROW.text_width(&row.label));
             assert!(width <= i32::from(flipper_ui::PANEL_W) - 16, "{}: {width}", row.label);
         }
+    }
+
+    /// The browser with these files, by their path and size.
+    fn browser(files: &[(&str, u64)]) -> QrFerryScreen {
+        let mut screen = QrFerryScreen::open();
+        screen.vault_locked = false;
+        let entries = files.iter().map(|(path, size)| FerryFileEntry {
+            path: PathBuf::from("/nonexistent").join(path),
+            rel_display: path.to_string(),
+            file_name: path.rsplit('/').next().unwrap().into(),
+            size: *size,
+            oversized: *size > MAX_FERRY_BYTES as u64,
+            active_session_item: false,
+            is_note: false,
+            in_ram: false,
+            modified_unix: 0,
+        });
+        screen.entries = entries.collect();
+        screen.selected = 0;
+        screen
+    }
+
+    #[test]
+    fn arrows_up_and_down_leave_a_running_code_alone() {
+        use flipper_ui::FlipperKey;
+        let mut screen = browser(&[]);
+        let data: Vec<u8> = (0..1500u32).map(|i| (i * 7 % 251) as u8).collect();
+        screen.start_export_bytes("a.bin", "captures", data.clone()).unwrap();
+        let state = |screen: &QrFerryScreen| {
+            let export = screen.export.borrow();
+            let ex = export.as_ref().unwrap();
+            (screen.fps, screen.density, ex.frame_idx, ex.playing)
+        };
+        screen.handle_key(FlipperKey::Right);
+        let before = state(&screen);
+        assert_eq!((before.2, before.3), (1, false));
+        for key in [FlipperKey::Up, FlipperKey::Down] {
+            screen.handle_key(key);
+            assert_eq!(state(&screen), before, "{key:?}");
+        }
+        screen.handle_key(FlipperKey::View);
+        assert_eq!(screen.fps, 4);
+        screen.handle_key(FlipperKey::Edit);
+        let now = state(&screen);
+        assert!(now.1 != before.1 && !now.3, "a new size does not start a paused code");
+        // The next file has the same speed.
+        screen.handle_key(FlipperKey::Escape);
+        screen.start_export_bytes("b.bin", "captures", data).unwrap();
+        assert_eq!(screen.fps, 4);
     }
 
     #[test]
