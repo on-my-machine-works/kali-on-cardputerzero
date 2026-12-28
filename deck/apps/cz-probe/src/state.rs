@@ -243,14 +243,20 @@ impl Model {
         self.uart_disc.usable.get(self.uart_idx)
     }
 
+    fn manual_baud(&self) -> Option<u32> {
+        self.uart_manual_baud_idx.map(|i| uart::BAUDS[i])
+    }
+
+    fn known_uart_baud(&self) -> Option<u32> {
+        self.manual_baud()
+            .or(self.uart_locked_baud)
+            .or(self.uart_best.map(|b| b.0))
+    }
+
     pub fn effective_uart_baud(&self) -> u32 {
-        if let Some(b) = self.uart_locked_baud {
-            return b;
-        }
-        if let Some(idx) = self.uart_manual_baud_idx {
-            return uart::BAUDS[idx % uart::BAUDS.len()];
-        }
-        self.uart_testing_baud.unwrap_or(uart::BAUDS[0])
+        self.known_uart_baud()
+            .or(self.uart_testing_baud)
+            .unwrap_or(uart::BAUDS[0])
     }
 
     fn reset_uart_session_state(&mut self) {
@@ -411,9 +417,7 @@ impl Model {
             timestamp_utc: cz_kit::system::rfc3339(self.now_unix),
             kind: "uart",
             dev: &port.path,
-            baud: self
-                .uart_locked_baud
-                .or(self.uart_manual_baud_idx.map(|i| uart::BAUDS[i])),
+            baud: self.known_uart_baud(),
             rx_only: true,
             score: self.uart_locked_score.or(self.uart_best.map(|b| b.1)),
             rx_bytes: self.uart_rx_bytes,
@@ -443,6 +447,50 @@ impl Model {
         self.i2c_busy = true;
         self.i2c_error = None;
         out.push(Effect::StartI2cScan { bus });
+    }
+
+    fn toggle_uart_scan(&mut self, out: &mut Vec<Effect>) {
+        if self.uart_scanning {
+            self.uart_scanning = false;
+            self.uart_testing_baud = None;
+            out.push(Effect::StopUart);
+            self.toast = "UART stopped".into();
+        } else {
+            self.start_uart(out);
+        }
+    }
+
+    /// Listen from the start, at the speed that the user set or at each in turn.
+    fn start_uart(&mut self, out: &mut Vec<Effect>) {
+        let Some(port) = self.current_uart() else {
+            self.toast = "No free UART".into();
+            return;
+        };
+        let dev = port.path.clone();
+        self.reset_uart_session_state();
+        let fixed_baud = self.manual_baud();
+        self.uart_scanning = true;
+        self.uart_testing_baud = Some(fixed_baud.unwrap_or(uart::BAUDS[0]));
+        out.push(Effect::StartUart { dev, fixed_baud });
+    }
+
+    fn cycle_baud(&mut self, out: &mut Vec<Effect>) {
+        self.uart_manual_baud_idx = match self.uart_manual_baud_idx {
+            None => Some(0),
+            Some(i) if i + 1 < uart::BAUDS.len() => Some(i + 1),
+            Some(_) => None,
+        };
+        // The speed that was found and its text are not of this one.
+        let scanning = self.uart_scanning;
+        self.reset_uart_session_state();
+        if scanning {
+            out.push(Effect::StopUart);
+            self.start_uart(out);
+        }
+        self.toast = match self.manual_baud() {
+            Some(baud) => format!("Baud {baud}"),
+            None => "Baud Auto".into(),
+        };
     }
 
     fn trigger_open_tio(&mut self, out: &mut Vec<Effect>) {
@@ -575,28 +623,7 @@ impl Model {
             }
             DeckKey::Soft(1) => self.cycle_uart_port(out),
             DeckKey::Soft(3) => self.trigger_open_tio(out),
-            DeckKey::Soft(4) => {
-                if self.uart_scanning {
-                    self.uart_scanning = false;
-                    self.uart_testing_baud = None;
-                    out.push(Effect::StopUart);
-                    self.toast = "UART stopped".into();
-                } else if let Some(port) = self.current_uart() {
-                    let dev = port.path.clone();
-                    let fixed_baud = self.uart_manual_baud_idx.map(|i| uart::BAUDS[i]);
-                    self.uart_blocked = None;
-                    self.uart_error = None;
-                    self.uart_locked_baud = None;
-                    self.uart_locked_score = None;
-                    self.uart_preview.clear();
-                    self.uart_rx_bytes = 0;
-                    self.uart_scanning = true;
-                    self.uart_testing_baud = Some(fixed_baud.unwrap_or(uart::BAUDS[0]));
-                    out.push(Effect::StartUart { dev, fixed_baud });
-                } else {
-                    self.toast = "No free UART".into();
-                }
-            }
+            DeckKey::Soft(4) => self.toggle_uart_scan(out),
             _ => return false,
         }
         true
@@ -608,26 +635,7 @@ impl Model {
                 self.view = View::Uart;
             }
             k if self.uart_detail_nav.key(k) => {}
-            DeckKey::Soft(1) => {
-                let next = match self.uart_manual_baud_idx {
-                    None => Some(0),
-                    Some(i) if i + 1 < uart::BAUDS.len() => Some(i + 1),
-                    Some(_) => None,
-                };
-                self.uart_manual_baud_idx = next;
-                self.toast = match next {
-                    Some(i) => format!("Baud {}", uart::BAUDS[i]),
-                    None => "Baud Auto".into(),
-                };
-                if self.uart_scanning {
-                    if let Some(port) = self.current_uart() {
-                        let dev = port.path.clone();
-                        let fixed_baud = next.map(|i| uart::BAUDS[i]);
-                        out.push(Effect::StopUart);
-                        out.push(Effect::StartUart { dev, fixed_baud });
-                    }
-                }
-            }
+            DeckKey::Soft(1) => self.cycle_baud(out),
             DeckKey::Soft(2) => self.publish_uart_target(out),
             DeckKey::Soft(3) => self.save_uart_report(out),
             DeckKey::Soft(4) => self.trigger_open_tio(out),
@@ -872,8 +880,8 @@ impl Model {
         } else if self.uart_scanning {
             let b = self.uart_testing_baud.unwrap_or(uart::BAUDS[0]);
             (format!("RX scan @ {b} bps..."), Tone::Accent)
-        } else if let Some(i) = self.uart_manual_baud_idx {
-            (format!("Passive (manual {})", uart::BAUDS[i]), Tone::Dim)
+        } else if let Some(baud) = self.manual_baud() {
+            (format!("Idle (manual {baud})"), Tone::Dim)
         } else {
             ("Idle".into(), Tone::Dim)
         };
@@ -916,9 +924,11 @@ impl Model {
 
     fn uart_detail_items(&self) -> Vec<Kv> {
         let mut items = Vec::new();
-        let mode = match self.uart_manual_baud_idx {
-            Some(i) => format!("Manual {} bps", uart::BAUDS[i]),
-            None => "Auto (115200..9600)".into(),
+        let mode = match (self.manual_baud(), self.uart_locked_baud, self.uart_best) {
+            (Some(baud), ..) => format!("Manual {baud} bps"),
+            (None, Some(baud), _) => format!("Auto, found {baud} bps"),
+            (None, None, Some((baud, score))) => format!("Auto, best {baud} bps ({score}%)"),
+            _ => "Auto (9600 to 921600)".into(),
         };
         items.push(Kv::new("Baud", mode).tone(Tone::Accent));
         items.push(Kv::new("Bytes", format!("{} RX / 0 TX", self.uart_rx_bytes)).tone(Tone::Ok));
@@ -1399,6 +1409,124 @@ mod tests {
                 }
             ]
         );
+    }
+
+    fn locked(baud: u32) -> Msg {
+        Msg::Uart(UartEvent::Locked {
+            dev: "/dev/ttyUSB0".into(),
+            baud,
+            score: 96,
+            preview: vec!["U-Boot 2025.01".into()],
+            rx_bytes: 64,
+        })
+    }
+
+    fn press(m: &mut Model, k: DeckKey) -> Vec<Effect> {
+        let mut out = Vec::new();
+        m.key(k, &mut out);
+        out
+    }
+
+    /// The effects of `ToHub`, `Save` and `Open tio`: all of them name a speed.
+    fn speeds(m: &mut Model) -> [u32; 3] {
+        m.view = View::UartDetail;
+        let hub = match &press(m, DeckKey::Soft(2))[..] {
+            [Effect::Publish(t)] => t.value.rsplit('@').next().unwrap().parse().unwrap(),
+            out => panic!("{out:?}"),
+        };
+        let saved = match &press(m, DeckKey::Soft(3))[..] {
+            [Effect::SaveReport { json, .. }] => {
+                let v: serde_json::Value = serde_json::from_str(json).unwrap();
+                v["baud"].as_u64().unwrap() as u32
+            }
+            out => panic!("{out:?}"),
+        };
+        m.view = View::Uart;
+        let tio = match &press(m, DeckKey::Soft(3))[..] {
+            [Effect::StopUart, Effect::LaunchTio { baud, .. }] => *baud,
+            out => panic!("{out:?}"),
+        };
+        [hub, saved, tio]
+    }
+
+    #[test]
+    fn a_speed_set_by_hand_wins_over_the_one_that_was_found() {
+        let mut m = sample_model(false, None);
+        m.view = View::Uart;
+        press(&mut m, DeckKey::Soft(4));
+        m.apply(locked(115_200), &mut Vec::new());
+        assert_eq!(speeds(&mut m), [115_200; 3]);
+        assert!(!m.uart_scanning);
+
+        // Stopped. The next speeds are 115200 and 57600.
+        m.view = View::UartDetail;
+        press(&mut m, DeckKey::Soft(1));
+        press(&mut m, DeckKey::Soft(1));
+        assert_eq!(m.toast, "Baud 57600");
+        assert_eq!((m.uart_locked_baud, m.uart_locked_score), (None, None));
+        assert!(m.uart_preview.is_empty() && m.uart_hub_published.is_none());
+        assert!(m.render().text().contains("Manual 57600 bps"));
+        assert_eq!(speeds(&mut m), [57_600; 3]);
+        assert!(!m.render().chips.iter().any(|c| c.text == "[115200]"));
+
+        // While it listens, each change starts it again.
+        press(&mut m, DeckKey::Soft(4));
+        m.apply(locked(57_600), &mut Vec::new());
+        m.view = View::UartDetail;
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(
+            matches!(
+                &out[..],
+                [
+                    Effect::StopUart,
+                    Effect::StartUart {
+                        fixed_baud: Some(38_400),
+                        ..
+                    }
+                ]
+            ),
+            "{out:?}"
+        );
+        assert_eq!((m.uart_locked_baud, m.toast.as_str()), (None, "Baud 38400"));
+        assert_eq!(speeds(&mut m), [38_400; 3]);
+
+        // Past the last speed it finds one by itself again.
+        m.view = View::UartDetail;
+        for _ in 0..uart::BAUDS.len() - 2 {
+            press(&mut m, DeckKey::Soft(1));
+        }
+        assert_eq!(
+            (m.uart_manual_baud_idx, m.toast.as_str()),
+            (None, "Baud Auto")
+        );
+        assert_eq!(m.effective_uart_baud(), 115_200);
+    }
+
+    #[test]
+    fn the_best_speed_so_far_is_a_hint() {
+        let mut m = sample_model(false, None);
+        m.view = View::Uart;
+        press(&mut m, DeckKey::Soft(4));
+        let testing = |baud, best| {
+            Msg::Uart(UartEvent::TestingBaud {
+                dev: "/dev/ttyUSB0".into(),
+                baud,
+                best,
+                rx_bytes: 40,
+            })
+        };
+        m.apply(testing(9_600, None), &mut Vec::new());
+        assert!(m.render().text().contains("RX scan @ 9600 bps"));
+        m.apply(testing(9_600, Some((57_600, 72))), &mut Vec::new());
+        let s = m.render();
+        assert!(
+            s.text().contains("RX scan, best 57600 (72%)"),
+            "{}",
+            s.text()
+        );
+        assert!(s.busy, "it goes on");
+        assert_eq!(speeds(&mut m), [57_600; 3]);
+        assert!(m.render().text().contains("Idle, best 57600 (72%)"));
     }
 
     #[test]
