@@ -139,7 +139,7 @@ impl Default for Body {
 /// Everything the window shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Screen {
-    /// Breadcrumb view title (fitted by `apply_screen!`).
+    /// Breadcrumb view title, cut by the scaffold where the chips start.
     pub title: String,
     pub chips: Vec<Chip>,
     pub softkeys: Vec<Softkey>,
@@ -233,7 +233,8 @@ macro_rules! apply_screen {
         use $crate::slint::ComponentHandle as _;
         let s: &$crate::screen::Screen = $screen;
         let chrome = $ui.global::<DeckChrome>();
-        chrome.set_view_title($crate::geometry::fit_title_px(&s.title, 130).as_str().into());
+        // The scaffold knows where the chips start, so it cuts the title there.
+        chrome.set_view_title(s.title.replace(char::is_control, " ").as_str().into());
         chrome.set_chips($crate::slint_chips!(DeckChip, &s.chips));
         chrome.set_softkeys($crate::slint_softkeys!(DeckSoftkey, &s.softkeys));
         chrome.set_busy(s.busy);
