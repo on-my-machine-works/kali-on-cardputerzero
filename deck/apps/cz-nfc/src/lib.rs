@@ -105,6 +105,7 @@ pub fn mock_tags() -> Vec<NfcTag> {
             pages,
             pages_total: 135,
             ndef,
+            security: Some("Open".into()),
             ..Default::default()
         },
         NfcTag {

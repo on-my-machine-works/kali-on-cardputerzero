@@ -308,7 +308,7 @@ impl Model {
             self.polling = false;
             self.selected_tag = Some(tag);
             self.record_idx = 0;
-            self.summary_nav.set_len(5);
+            self.summary_nav.set_len(6);
             self.summary_nav.select(0);
             self.stack
                 .replace_in_place(View::ReadWait, View::TagSummary);
@@ -327,10 +327,59 @@ impl Model {
         self.stack.toggle(View::Help);
     }
 
+    fn raw_items(&self) -> Vec<Kv> {
+        let mut items = Vec::new();
+        if let Some(t) = &self.selected_tag {
+            items.push(Kv::new("Protocol", t.protocol.label()));
+            items.push(Kv::new(
+                "ATQA",
+                t.atqa
+                    .map(|a| format_hex_spaced(&a))
+                    .unwrap_or_else(|| "-".into()),
+            ));
+            items.push(Kv::new(
+                "SAK",
+                t.sak
+                    .map(|s| format!("0x{s:02X}"))
+                    .unwrap_or_else(|| "-".into()),
+            ));
+            if let Some(sec) = &t.security {
+                items.push(Kv::new("Security", sec.clone()).tone(Tone::Accent));
+            }
+            items.push(Kv::new(
+                "Pages",
+                format!("{} read / {} total", t.pages.len(), t.pages_total),
+            ));
+            items.push(Kv::new("UID Hex", t.uid_hex()));
+            if let Some(cnt) = t.counter {
+                items.push(Kv::new("Counter", cnt.to_string()));
+            }
+            if let Some(sig) = &t.signature {
+                items.push(Kv::new("Sig 0..15", format_hex_spaced(&sig[..sig.len().min(16)])));
+                if sig.len() > 16 {
+                    items.push(Kv::new("Sig 16..31", format_hex_spaced(&sig[16..])));
+                }
+            }
+            for (ridx, rec) in t.ndef.iter().enumerate() {
+                items.push(
+                    Kv::new(format!("NDEF {ridx:02}"), format!("{}: {}", rec.kind, rec.summary))
+                        .tone(Tone::Ok),
+                );
+            }
+            for (idx, page) in t.pages.iter().enumerate() {
+                items.push(Kv::new(format!("Page {idx:03}"), format_hex_spaced(page)));
+            }
+        }
+        for (i, line) in self.logs.iter().rev().take(6).enumerate() {
+            items.push(Kv::new(format!("Log {i}"), line.clone()).tone(Tone::Dim));
+        }
+        items
+    }
+
     fn open_raw(&mut self, tag: NfcTag) {
-        self.selected_tag = Some(tag.clone());
-        let extra = tag.pages.len().min(8);
-        self.raw_nav.set_len(5 + extra + self.logs.len().min(6));
+        self.selected_tag = Some(tag);
+        let len = self.raw_items().len();
+        self.raw_nav.set_len(len);
         self.raw_nav.select(0);
         self.stack.push(View::Raw);
     }
@@ -524,7 +573,7 @@ impl Model {
                     if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
                         self.selected_tag = Some(tag);
                         self.record_idx = 0;
-                        self.summary_nav.set_len(5);
+                        self.summary_nav.set_len(6);
                         self.summary_nav.select(0);
                         self.stack.push(View::TagSummary);
                     }
@@ -804,6 +853,16 @@ impl Model {
                         } else {
                             "Content".into()
                         };
+                        let security = t
+                            .security
+                            .clone()
+                            .unwrap_or_else(|| {
+                                if !t.pages.is_empty() {
+                                    format!("{}/{} pages", t.pages.len(), t.pages_total)
+                                } else {
+                                    "UID / Header".into()
+                                }
+                            });
                         vec![
                             Kv::new("Card", plain_card_title(t)).tone(Tone::Accent),
                             Kv::new("UID", plain_uid(t)),
@@ -812,6 +871,7 @@ impl Model {
                                 fit_px(&plain_record_summary(t, self.record_idx), 232),
                             )
                             .tone(Tone::Ok),
+                            Kv::new("Security", fit_px(&security, 232)).tone(Tone::Accent),
                             Kv::new(
                                 "Share",
                                 if t.ndef.len() > 1 {
@@ -970,33 +1030,9 @@ impl Model {
                 }
             }
             View::Raw => {
-                let mut items = Vec::new();
-                if let Some(t) = &self.selected_tag {
-                    items.push(Kv::new("Protocol", t.protocol.label()));
-                    items.push(Kv::new(
-                        "ATQA",
-                        t.atqa
-                            .map(|a| format_hex_spaced(&a))
-                            .unwrap_or_else(|| "-".into()),
-                    ));
-                    items.push(Kv::new(
-                        "SAK",
-                        t.sak
-                            .map(|s| format!("0x{s:02X}"))
-                            .unwrap_or_else(|| "-".into()),
-                    ));
-                    items.push(Kv::new(
-                        "Pages",
-                        format!("{} read / {} total", t.pages.len(), t.pages_total),
-                    ));
-                    items.push(Kv::new("UID Hex", t.uid_hex()));
-                    for (idx, page) in t.pages.iter().take(8).enumerate() {
-                        items.push(Kv::new(format!("Page {idx:02}"), format_hex_spaced(page)));
-                    }
-                }
-                for (i, line) in self.logs.iter().rev().take(6).enumerate() {
-                    items.push(Kv::new(format!("Log {i}"), line.clone()).tone(Tone::Dim));
-                }
+                let items = self.raw_items();
+                let mut nav = self.raw_nav;
+                nav.set_len(items.len());
                 Screen {
                     title: "Raw Hex".into(),
                     chips,
@@ -1009,7 +1045,7 @@ impl Model {
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
-                        Detail::windowed("Advanced Tag Details", &self.raw_nav, &items).key_w(60),
+                        Detail::windowed("Advanced Tag Details", &nav, &items).key_w(60),
                     ),
                     ..Default::default()
                 }

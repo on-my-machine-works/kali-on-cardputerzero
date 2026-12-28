@@ -182,6 +182,14 @@ pub struct NfcTag {
     pub pages_total: usize,
     pub ndef: Vec<NdefRecord>,
     pub source_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ndef_raw: Vec<u8>,
 }
 
 impl Default for NfcTag {
@@ -202,6 +210,10 @@ impl Default for NfcTag {
             pages_total: 0,
             ndef: Vec::new(),
             source_file: None,
+            security: None,
+            signature: None,
+            counter: None,
+            ndef_raw: Vec::new(),
         }
     }
 }
@@ -232,16 +244,20 @@ pub fn format_hex_spaced(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// NXP AN10833 SAK/ATQA classification rules, refined with GET_VERSION for NTAG21x.
+/// NXP AN10833 SAK/ATQA classification rules, refined with GET_VERSION for NTAG21x / Ultralight EV1.
 pub fn classify_nfc_a(atqa: [u8; 2], sak: u8, get_version: Option<&[u8]>) -> String {
     match sak {
         0x00 => {
             if let Some(ver) = get_version {
                 if ver.len() >= 7 {
-                    return match ver[6] {
-                        0x0F => "NTAG213".into(),
-                        0x11 => "NTAG215".into(),
-                        0x13 => "NTAG216".into(),
+                    return match (ver[2], ver[4], ver[6]) {
+                        (0x03, _, 0x0B) => "Ultralight EV1 (11)".into(),
+                        (0x03, _, 0x0E) => "Ultralight EV1 (21)".into(),
+                        (0x04, 0x01, 0x0B) => "NTAG210".into(),
+                        (0x04, 0x01, 0x0E) => "NTAG212".into(),
+                        (_, _, 0x0F) => "NTAG213".into(),
+                        (_, _, 0x11) => "NTAG215".into(),
+                        (_, _, 0x13) => "NTAG216".into(),
                         _ => "MIFARE Ultralight / NTAG".into(),
                     };
                 }
@@ -267,10 +283,12 @@ pub fn classify_nfc_a(atqa: [u8; 2], sak: u8, get_version: Option<&[u8]>) -> Str
 pub fn ntag_page_count(get_version: Option<&[u8]>) -> usize {
     if let Some(ver) = get_version {
         if ver.len() >= 7 {
-            return match ver[6] {
-                0x0F => 45,
-                0x11 => 135,
-                0x13 => 231,
+            return match (ver[2], ver[6]) {
+                (0x03 | 0x04, 0x0B) => 20,
+                (0x03 | 0x04, 0x0E) => 41,
+                (_, 0x0F) => 45,
+                (_, 0x11) => 135,
+                (_, 0x13) => 231,
                 _ => 45,
             };
         }
@@ -316,6 +334,79 @@ const URI_PREFIXES: &[&str] = &[
     "urn:epc:",
     "urn:nfc:",
 ];
+
+pub fn extract_ndef_from_tlv_stream(mem: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut i = 0;
+    while i < mem.len() {
+        let tlv_type = mem[i];
+        i += 1;
+        match tlv_type {
+            0x00 => continue,
+            0xFE => break,
+            0x03 => {
+                if i >= mem.len() {
+                    break;
+                }
+                let len = if mem[i] == 0xFF {
+                    if i + 2 >= mem.len() {
+                        break;
+                    }
+                    let v = ((mem[i + 1] as usize) << 8) | (mem[i + 2] as usize);
+                    i += 3;
+                    v
+                } else {
+                    let v = mem[i] as usize;
+                    i += 1;
+                    v
+                };
+                if i + len > mem.len() {
+                    break;
+                }
+                if raw.is_empty() && len > 0 {
+                    raw.extend_from_slice(&mem[i..i + len]);
+                }
+                i += len;
+            }
+            _ => {
+                if i >= mem.len() {
+                    break;
+                }
+                let skip = if mem[i] == 0xFF {
+                    if i + 2 >= mem.len() {
+                        break;
+                    }
+                    let v = ((mem[i + 1] as usize) << 8) | (mem[i + 2] as usize);
+                    i += 3;
+                    v
+                } else {
+                    let v = mem[i] as usize;
+                    i += 1;
+                    v
+                };
+                i = i.saturating_add(skip);
+            }
+        }
+    }
+    raw
+}
+
+pub fn extract_ndef_from_pages(pages: &[[u8; 4]]) -> Vec<u8> {
+    if pages.len() <= 4 {
+        return Vec::new();
+    }
+    let mut mem = Vec::with_capacity((pages.len() - 4) * 4);
+    for page in &pages[4..] {
+        mem.extend_from_slice(page);
+    }
+    extract_ndef_from_tlv_stream(&mem)
+}
+
+pub fn parse_ndef_records(msg: &[u8]) -> Vec<NdefRecord> {
+    let mut out = Vec::new();
+    parse_ndef_message(msg, &mut out);
+    out
+}
 
 pub fn parse_ndef_from_pages(pages: &[[u8; 4]]) -> Vec<NdefRecord> {
     if pages.len() <= 4 {
@@ -1499,59 +1590,7 @@ impl St25 {
     }
 
     pub fn poll_nfc_a(&mut self) -> Option<NfcTag> {
-        let Some(sel) = self.select_nfc_a(true, None, false) else {
-            self.field_off();
-            return None;
-        };
-
-        let mut get_ver = None;
-        let mut pages = Vec::new();
-        let mut pages_total = 0usize;
-        if sel.sak == 0x00 {
-            if let Ok(ver) = self.type2_transceive(&[0x60]) {
-                if ver.len() >= 8 {
-                    get_ver = Some(ver);
-                }
-            }
-            pages_total = ntag_page_count(get_ver.as_deref());
-            let mut page = 0usize;
-            while page < pages_total.min(64) {
-                let Ok(block) = self.type2_transceive(&[0x30, page as u8]) else {
-                    break;
-                };
-                if block.len() < 16 {
-                    break;
-                }
-                for &chunk in block[..16].as_chunks::<4>().0 {
-                    if pages.len() < pages_total {
-                        pages.push(chunk);
-                    }
-                }
-                page += 4;
-            }
-        }
-        self.halt_nfc_a();
-        self.field_off();
-
-        let card_type = classify_nfc_a(sel.atqa, sel.sak, get_ver.as_deref());
-        let ndef = parse_ndef_from_pages(&pages);
-        Some(NfcTag {
-            protocol: NfcProtocol::NfcA,
-            card_type,
-            uid: sel.uid,
-            atqa: Some(sel.atqa),
-            sak: Some(sel.sak),
-            pupi: None,
-            app_data: None,
-            prot_info: None,
-            idm: None,
-            pmm: None,
-            dsfid: None,
-            pages,
-            pages_total,
-            ndef,
-            source_file: None,
-        })
+        crate::nfc_deep::poll_nfc_a_on(self)
     }
 
     pub fn poll_nfc_b(&mut self) -> Option<NfcTag> {

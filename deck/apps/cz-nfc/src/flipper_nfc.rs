@@ -221,6 +221,7 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
         pages_total,
         ndef,
         source_file: None,
+        ..Default::default()
     })
 }
 
@@ -311,6 +312,7 @@ mod tests {
             pages_total: 135,
             ndef: Vec::new(),
             source_file: None,
+            ..Default::default()
         };
         let txt = format_flipper_nfc(&ntag);
         assert!(txt.contains("Filetype: Flipper NFC device"));
@@ -345,6 +347,7 @@ mod tests {
             pages_total: 0,
             ndef: Vec::new(),
             source_file: None,
+            ..Default::default()
         };
         let f_parsed = parse_flipper_nfc(&format_flipper_nfc(&felica)).unwrap();
         assert_eq!(f_parsed.protocol, NfcProtocol::NfcF);
