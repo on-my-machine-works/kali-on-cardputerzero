@@ -33,7 +33,8 @@ pub fn ring_dir() -> PathBuf {
     std::env::var_os("CZ_PKTLENS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp/cz-pktlens"))
 }
 
-/// The ring's files, oldest first (dumpcap names them `ring_NNNNN_<time>.pcapng`).
+/// The ring's files, oldest first (dumpcap names them `ring_NNNNN_<time>.pcapng`, and each
+/// dumpcap counts from 1).
 pub fn ring_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
@@ -44,8 +45,26 @@ pub fn ring_files(dir: &std::path::Path) -> Vec<PathBuf> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort();
+    v.sort_by_cached_key(|p| {
+        let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+        name.rsplit_once('_').map(|(ring, time)| (time.to_string(), ring.to_string()))
+    });
     v
+}
+
+/// The two files that dumpcap writes fit. The ring is in RAM, so those from before a pause
+/// share this.
+const RING_BYTES: u64 = 32 << 20;
+
+fn trim_ring(dir: &std::path::Path, bytes: u64) {
+    let mut left = Some(bytes);
+    for f in ring_files(dir).iter().rev() {
+        let size = std::fs::metadata(f).map_or(0, |m| m.len());
+        left = left.and_then(|l| l.checked_sub(size.max(1)));
+        if left.is_none() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 struct Inner {
@@ -54,6 +73,8 @@ struct Inner {
     hub: Hub,
     tshark: Option<Job>,
     dumpcap: Option<Job>,
+    /// The interface and the filter of the ring's files.
+    ring_of: Option<(String, String)>,
     raw: Option<Job>,
     recording: Option<Recording>,
     toast_timer: slint::Timer,
@@ -157,8 +178,13 @@ impl Inner {
                 }
                 Effect::Publish(ts) => {
                     if let Err(e) = self.hub.push_many(ts) {
-                        self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 17);
+                        self.model.toast = format!("Hub: {e}");
                     }
+                }
+                Effect::DropRing => {
+                    self.dumpcap = None;
+                    self.ring_of = None;
+                    trim_ring(&ring_dir(), 0);
                 }
                 Effect::Freeze => {
                     let r = freeze();
@@ -244,16 +270,17 @@ impl Inner {
         Ok(path)
     }
 
-    /// Start a new ring buffer in place of the old one.
+    /// Start a ring buffer. The one from before a pause stays, one for anything else goes.
     fn ring(&mut self, gen: u64, iface: &str, bpf: &str) {
         self.dumpcap = None;
+        let of = Some((iface.to_string(), bpf.to_string()));
+        let keep = if self.ring_of == of { RING_BYTES } else { 0 };
+        self.ring_of = of;
         let dir = ring_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-            for f in ring_files(&dir) {
-                let _ = std::fs::remove_file(f);
-            }
+            trim_ring(&dir, keep);
             cz_runner::register_temp(dir.clone());
         }
 
@@ -374,6 +401,7 @@ impl App {
                 hub: Hub::open(),
                 tshark: None,
                 dumpcap: None,
+                ring_of: None,
                 raw: None,
                 recording: None,
                 toast_timer: slint::Timer::default(),
@@ -416,6 +444,9 @@ impl App {
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         with(|i| {
+            if i.dumpcap.is_some() {
+                trim_ring(&ring_dir(), RING_BYTES);
+            }
             i.model.tick(now);
             i.render();
         });
@@ -466,6 +497,32 @@ mod tests {
         assert_eq!(said(true, State::Off), "Saved /x.pcap");
         assert_eq!(said(false, State::Off), "Recording stopped");
         assert_eq!(recording_end("/x.pcap", false, State::Off, Some("dumpcap: not installed".into())), "dumpcap: not installed");
+    }
+
+    #[test]
+    fn a_ring_from_before_a_pause_is_kept_in_order_and_small() {
+        let dir = std::env::temp_dir().join(format!("cz-pktlens-ring-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = ["ring_00004_20261204012000.pcapng", "ring_00005_20261204012100.pcapng"];
+        let new = ["ring_00001_20261204012500.pcapng", "ring_00002_20261204012600.pcapng"];
+        for f in new.iter().chain(&old).chain(&["other.pcapng"]) {
+            std::fs::write(dir.join(f), [0; 10]).unwrap();
+        }
+        let names = || -> Vec<String> { ring_files(&dir).iter().map(|p| p.file_name().unwrap().to_str().unwrap().into()).collect() };
+        assert_eq!(names(), [old[0], old[1], new[0], new[1]]);
+        trim_ring(&dir, 40);
+        assert_eq!(names().len(), 4);
+        // The new dumpcap writes on, so the oldest goes.
+        std::fs::write(dir.join(new[1]), [0; 15]).unwrap();
+        trim_ring(&dir, 40);
+        assert_eq!(names(), [old[1], new[0], new[1]]);
+        std::fs::write(dir.join(new[0]), [0; 20]).unwrap();
+        trim_ring(&dir, 40);
+        assert_eq!(names(), new);
+        trim_ring(&dir, 0);
+        assert!(names().is_empty() && dir.join("other.pcapng").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

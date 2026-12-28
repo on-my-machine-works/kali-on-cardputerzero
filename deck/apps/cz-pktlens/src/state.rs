@@ -69,6 +69,8 @@ pub enum Effect {
     Record { iface: String },
     StopRecord,
     Publish(Vec<Target>),
+    /// Delete the ring buffer: it is from another interface.
+    DropRing,
     Freeze,
     Quit,
 }
@@ -181,6 +183,8 @@ pub struct Model {
     gen: u64,
     /// The capture that started the ring buffer, while it runs.
     ring: Option<u64>,
+    /// A ring buffer of this interface can be on the disk, also after its capture.
+    has_ring: bool,
     raw: VecDeque<RawLine>,
     raw_pkts: u64,
     /// The newest line stays selected until the user scrolls up.
@@ -215,6 +219,7 @@ impl Model {
             recording: false,
             gen: 0,
             ring: None,
+            has_ring: false,
             raw: VecDeque::new(),
             raw_pkts: 0,
             follow: true,
@@ -227,8 +232,12 @@ impl Model {
             event_seq: 0,
             arp: HashMap::new(),
             spark: VecDeque::new(),
-            navs: [ListNav::detail(), ListNav::table(), ListNav::compact_table(), ListNav::compact_table(), ListNav::table()],
+            navs: Self::new_navs(),
         }
+    }
+
+    fn new_navs() -> [ListNav; 5] {
+        [ListNav::detail(), ListNav::table(), ListNav::compact_table(), ListNav::compact_table(), ListNav::table()]
     }
 
     fn lens_idx(&self) -> usize {
@@ -270,6 +279,7 @@ impl Model {
             let ring = self.ring.is_none();
             if ring {
                 self.ring = Some(gen);
+                self.has_ring = true;
             }
             out.push(Effect::Start { gen, iface, bpf, ring });
         }
@@ -345,6 +355,37 @@ impl Model {
                 let nav = &mut self.navs[lens as usize];
                 nav.moved(at, nav.len);
             }
+        }
+    }
+
+    /// Go to the next interface. What the last one said is not true of this one: the same
+    /// address can have another MAC there.
+    fn next_iface(&mut self, out: &mut Vec<Effect>) {
+        if self.ifaces.len() < 2 {
+            self.toast = format!("Only {}", self.iface);
+            return;
+        }
+        let i = self.ifaces.iter().position(|x| *x == self.iface).map_or(0, |i| i + 1) % self.ifaces.len();
+        self.iface = self.ifaces[i].clone();
+        self.toast = format!("Iface {}", self.iface);
+        if self.recording {
+            out.push(Effect::StopRecord);
+        }
+        self.raw.clear();
+        (self.raw_pkts, self.total_pkts, self.clock) = (0, 0, 0.0);
+        self.talkers.clear();
+        self.names.clear();
+        self.hosts.clear();
+        self.events.clear();
+        self.arp.clear();
+        self.spark.clear();
+        self.error = None;
+        self.navs = Self::new_navs();
+        if !self.paused {
+            self.start(out);
+        }
+        if std::mem::replace(&mut self.has_ring, self.ring.is_some()) && self.ring.is_none() {
+            out.push(Effect::DropRing);
         }
     }
 
@@ -584,20 +625,16 @@ impl Model {
                 }
                 None => self.toast = "Nothing to share".into(),
             },
-            DeckKey::Esc | DeckKey::Soft(0) => out.push(Effect::Quit),
-            DeckKey::Soft(1) => {
-                if self.ifaces.len() > 1 {
-                    let i = self.ifaces.iter().position(|x| *x == self.iface).map(|i| i + 1).unwrap_or(0) % self.ifaces.len();
-                    self.iface = self.ifaces[i].clone();
+            DeckKey::Esc | DeckKey::Soft(0) => {
+                if self.recording {
+                    out.push(Effect::StopRecord);
                 }
-                self.toast = format!("Iface {}", self.iface);
-                if !self.paused {
-                    self.start(out);
-                }
+                out.push(Effect::Quit);
             }
+            DeckKey::Soft(1) => self.next_iface(out),
             DeckKey::Soft(2) => self.next_filter(out),
-            DeckKey::Soft(3) if self.lens != Lens::Raw => out.push(Effect::Freeze),
             DeckKey::Soft(3) if self.recording => out.push(Effect::StopRecord),
+            DeckKey::Soft(3) if self.lens != Lens::Raw => out.push(Effect::Freeze),
             DeckKey::Soft(3) => out.push(Effect::Record { iface: self.iface.clone() }),
             DeckKey::Soft(4) if self.running => {
                 self.stop(out);
@@ -654,14 +691,14 @@ impl Model {
             }
             Msg::RingFailed { gen, error } if self.ring == Some(gen) => {
                 self.ring = None;
-                self.toast = fit(&format!("Ring: {error}"), 17);
+                self.toast = format!("Ring: {}", error.strip_prefix("dumpcap: ").unwrap_or(&error));
             }
             Msg::Recording(Ok(path)) => {
                 self.recording = true;
                 self.toast = "Recording".into();
                 self.push_raw(&format!("REC {path}"), Tone::Warn);
             }
-            Msg::Recording(Err(e)) => self.toast = cz_kit::system::save_error("Record", &e, 17),
+            Msg::Recording(Err(e)) => self.toast = cz_kit::system::save_error("Record", &e, 40),
             Msg::Recorded { said, ok } => {
                 self.recording = false;
                 self.toast = if ok { "Recording saved" } else { "Recording ended" }.into();
@@ -671,7 +708,7 @@ impl Model {
                 self.toast = match r {
                     Ok((n, _)) if n > 0 => format!("Froze {n} file(s)"),
                     Ok(_) => "Ring is empty".into(),
-                    Err(e) => cz_kit::system::save_error("Freeze", &e, 17),
+                    Err(e) => cz_kit::system::save_error("Freeze", &e, 40),
                 }
             }
             _ => {}
@@ -809,9 +846,9 @@ impl Model {
                 Softkey::new("Iface"),
                 Softkey::new("Filter").active(if raw { self.raw_bpf } else { self.bpf } != 0),
                 match (raw, self.recording) {
-                    (true, true) => Softkey::new("StopRec").active(true),
+                    (_, true) => Softkey::new("StopRec").active(true),
                     (true, false) => Softkey::new("Record"),
-                    (false, _) => Softkey::new("Freeze"),
+                    (false, false) => Softkey::new("Freeze"),
                 },
                 Softkey::new(if self.running { "Pause" } else { "Run" }),
             ],
@@ -966,7 +1003,7 @@ mod tests {
         assert_eq!(labels(&m)[4], "Run");
         assert_eq!(m.render().chips[0].text, "[PAUSED]");
         // While paused, changing iface, filter or lens does not start anything.
-        assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
+        assert_eq!(press(&mut m, DeckKey::Soft(1)), [Effect::DropRing]);
         assert_eq!(m.iface, "wlan0");
         assert!(press(&mut m, DeckKey::Left).is_empty());
         assert_eq!(m.lens, Lens::Raw);
@@ -976,7 +1013,7 @@ mod tests {
         assert!(matches!(&out[..], [Effect::Start { iface, gen: 2, ring: true, .. }] if iface == "wlan0"), "{out:?}");
         // Old capture's packets are ignored.
         m.apply(Msg::Packets { gen: 1, pkts: pkts("tshark_ek_fields_crafted.jsonl") });
-        assert_eq!(m.total_pkts(), 147);
+        assert_eq!(m.total_pkts(), 0);
         let out = press(&mut m, DeckKey::Soft(2));
         assert!(matches!(&out[..], [Effect::Stop, Effect::Start { bpf, ring: true, .. }] if bpf.starts_with("not port 22")));
         assert_eq!(press(&mut m, DeckKey::Soft(3)), vec![Effect::Freeze]);
@@ -1031,7 +1068,7 @@ mod tests {
         // Another interface needs another ring buffer.
         press(&mut m, DeckKey::Left);
         let out = press(&mut m, DeckKey::Soft(1));
-        assert!(matches!(&out[..], [Effect::Stop, Effect::Raw { .. }]), "{out:?}");
+        assert!(matches!(&out[..], [Effect::Stop, Effect::Raw { .. }, Effect::DropRing]), "{out:?}");
         let out = press(&mut m, DeckKey::Right);
         assert!(matches!(&out[..], [Effect::StopRaw, Effect::Start { ring: true, .. }]), "{out:?}");
         // The failure of an older ring buffer says nothing about this one.
@@ -1076,10 +1113,13 @@ mod tests {
         assert_eq!(labels(&m)[3], "StopRec");
         assert!(m.render().text().contains("REC /c/raw_eth0_1.pcap"));
         assert_eq!(press(&mut m, DeckKey::Soft(4)), [Effect::Stop], "Pause leaves the recording alone");
-        press(&mut m, DeckKey::Right);
-        assert_eq!(m.render().chips[0].text, "[REC]", "shown in every lens");
-        press(&mut m, DeckKey::Left);
-        assert_eq!(press(&mut m, DeckKey::Soft(3)), [Effect::StopRecord]);
+        for _ in Lens::ALL {
+            press(&mut m, DeckKey::Right);
+            assert_eq!(m.render().chips[0].text, "[REC]", "shown in every lens");
+            assert_eq!(labels(&m)[3], "StopRec");
+            assert_eq!(press(&mut m, DeckKey::Soft(3)), [Effect::StopRecord]);
+        }
+        assert_eq!(press(&mut m, DeckKey::Esc), [Effect::StopRecord, Effect::Quit]);
         m.apply(Msg::Recorded { said: "Saved /c/raw_eth0_1.pcap".into(), ok: true });
         assert_eq!(labels(&m)[3], "Record");
         assert!(m.render().text().contains("Saved /c/raw_eth0_1.pcap"));
@@ -1156,6 +1196,47 @@ mod tests {
         m.apply(Msg::Packets { gen: 1, pkts: pkts("tshark_ek_fields_ext.jsonl").into_iter().map(|p| Pkt { t: p.t + 100.0, names: p.names.iter().map(|n| format!("x-{n}")).collect(), ..p }).collect() });
         assert_eq!(cells(&m), at);
         assert!(m.names.len() > m.navs[2].rows);
+    }
+
+    #[test]
+    fn another_interface_starts_from_nothing() {
+        let arp = |t, mac: &str| Pkt { t, arp_op: Some(2), arp_ip: "10.0.0.1".into(), arp_mac: mac.into(), ..Default::default() };
+        let mut m = model();
+        m.apply(Msg::Packets { gen: 1, pkts: vec![arp(9e9, "aa:aa:aa:aa:aa:aa")] });
+        m.apply(Msg::Recording(Ok("/c/raw_eth0_1.pcap".into())));
+        press(&mut m, DeckKey::Down);
+        let out = press(&mut m, DeckKey::Soft(1));
+        assert!(matches!(&out[..], [Effect::StopRecord, Effect::Stop, Effect::Start { iface, ring: true, gen: 2, .. }] if iface == "wlan0"), "{out:?}");
+        assert_eq!(m.toast, "Iface wlan0");
+        assert_eq!(m.total_pkts(), 0);
+        for lens in &Lens::ALL[1..] {
+            m.lens = *lens;
+            assert!(m.render().table().unwrap().rows.is_empty(), "{lens:?}");
+        }
+        assert!(m.spark().0.is_empty());
+        // The gateway of this network has another MAC, which is no attack.
+        m.apply(Msg::Packets { gen: 2, pkts: vec![arp(9e9 + 1.0, "bb:bb:bb:bb:bb:bb")] });
+        assert!(m.events.is_empty(), "{:?}", m.events);
+        // The recording says how it ended, on the new page.
+        m.apply(Msg::Recorded { said: "Saved /c/raw_eth0_1.pcap".into(), ok: true });
+        assert!(!m.recording && m.raw.len() == 1);
+
+        press(&mut m, DeckKey::Soft(4));
+        let out = press(&mut m, DeckKey::Soft(4));
+        assert!(matches!(&out[..], [Effect::Start { ring: true, .. }]), "{out:?}");
+        assert_eq!(m.arp.len(), 1);
+
+        let mut m = Model::new("eth0".into(), vec!["eth0".into()], vec![], false);
+        m.start(&mut Vec::new());
+        assert!(press(&mut m, DeckKey::Soft(1)).is_empty());
+        assert_eq!(m.toast, "Only eth0");
+    }
+
+    #[test]
+    fn a_failed_ring_is_named_once_and_whole() {
+        let mut m = model();
+        m.apply(Msg::RingFailed { gen: 1, error: "dumpcap: no capture permission (setcap dumpcap)".into() });
+        assert_eq!(m.toast, "Ring: no capture permission (setcap dumpcap)");
     }
 
     #[test]
