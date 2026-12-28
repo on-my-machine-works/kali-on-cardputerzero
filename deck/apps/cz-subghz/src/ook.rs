@@ -1,6 +1,14 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::bands::{format_mhz, BandPreset};
 use crate::cc1101::utc_hms;
@@ -12,9 +20,13 @@ pub const MAX_BURST_PULSES: usize = 2_048;
 pub const MAX_BURST_WINDOW_US: u64 = 400_000;
 pub const MAX_OOK_BURSTS: usize = 64;
 pub const WAVE_INNER_W: i32 = 304;
+pub const RTL433_BIN: &str = "/usr/bin/rtl_433";
+pub const RTL433_TIMEOUT: Duration = Duration::from_millis(1_800);
+pub const RTL433_MAX_STDOUT: usize = 65_536;
 const SUB_RAW_PAIRS_PER_LINE: usize = 256;
 
 static NEXT_BURST_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn next_burst_id() -> u64 {
     NEXT_BURST_ID.fetch_add(1, Ordering::Relaxed)
@@ -778,6 +790,196 @@ pub fn format_subghz_raw_sub(burst: &OokBurst) -> String {
     out
 }
 
+struct TempOokGuard(PathBuf);
+
+impl Drop for TempOokGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn write_temp_ook(contents: &str) -> io::Result<TempOokGuard> {
+    let rt = cz_cap::user_runtime_dir();
+    let base = if rt.is_dir() {
+        rt
+    } else {
+        std::env::temp_dir()
+    };
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!(".cz-subghz-{pid}-{seq}.ook"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                let guard = TempOokGuard(path);
+                f.write_all(contents.as_bytes())?;
+                f.flush()?;
+                return Ok(guard);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to allocate temporary .ook file",
+    ))
+}
+
+pub fn decode_with_rtl433(burst: &OokBurst) -> Option<Rtl433Decode> {
+    decode_with_bin(Path::new(RTL433_BIN), burst, RTL433_TIMEOUT)
+}
+
+/// Kills `rtl_433` after `timeout`, and reads at most 64 KiB of its output.
+pub fn decode_with_bin(bin: &Path, burst: &OokBurst, timeout: Duration) -> Option<Rtl433Decode> {
+    if burst.pulses.is_empty() || !bin.exists() {
+        return None;
+    }
+    let ook_text = format_rtl433_ook(burst);
+    let guard = write_temp_ook(&ook_text).ok()?;
+
+    let mut child = Command::new(bin)
+        .arg("-r")
+        .arg(&guard.0)
+        .arg("-F")
+        .arg("json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut capped = Vec::new();
+        let _ = stdout
+            .take(RTL433_MAX_STDOUT as u64)
+            .read_to_end(&mut capped);
+        capped
+    });
+
+    let start = Instant::now();
+    let timed_out = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break false,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break true;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break true;
+            }
+        }
+    };
+
+    if timed_out {
+        return None;
+    }
+    let bytes = reader.join().ok()?;
+    parse_rtl433_json_lines(&String::from_utf8_lossy(&bytes))
+}
+
+fn val_to_clean_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(if *b { "true" } else { "false" }.into()),
+        _ => None,
+    }
+}
+
+pub fn parse_rtl433_json_lines(raw: &str) -> Option<Rtl433Decode> {
+    let mut best: Option<Rtl433Decode> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(model) = v
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let id = v.get("id").and_then(val_to_clean_string);
+        if let Some(cur) = &mut best {
+            if cur.model == model && cur.id == id {
+                cur.repeats = cur.repeats.saturating_add(1);
+            }
+            continue;
+        }
+
+        let channel = v.get("channel").and_then(val_to_clean_string);
+        let battery_ok = v.get("battery_ok").and_then(|b| match b {
+            Value::Bool(flag) => Some(*flag),
+            Value::Number(n) => n.as_i64().map(|i| i != 0),
+            _ => None,
+        });
+        let temperature_c = v.get("temperature_C").and_then(Value::as_f64).or_else(|| {
+            v.get("temperature_F")
+                .and_then(Value::as_f64)
+                .map(|f| (f - 32.0) * (5.0 / 9.0))
+        });
+        let humidity = v.get("humidity").and_then(Value::as_f64);
+        let pressure_label = if let Some(hpa) = v.get("pressure_hPa").and_then(Value::as_f64) {
+            Some(format!("{hpa:.1} hPa"))
+        } else if let Some(kpa) = v.get("pressure_kPa").and_then(Value::as_f64) {
+            Some(format!("{kpa:.1} kPa"))
+        } else {
+            v.get("pressure_PSI")
+                .and_then(Value::as_f64)
+                .map(|psi| format!("{psi:.1} PSI"))
+        };
+        let action = ["cmd", "button", "state", "status", "event", "data", "code"]
+            .into_iter()
+            .find_map(|k| {
+                v.get(k).and_then(|val| {
+                    let s = val_to_clean_string(val)?;
+                    if matches!(k, "button" | "cmd") && s.chars().all(|c| c.is_ascii_digit()) {
+                        Some(format!("Btn {s}"))
+                    } else {
+                        Some(s)
+                    }
+                })
+            });
+        let mic = v.get("mic").and_then(val_to_clean_string);
+
+        best = Some(Rtl433Decode {
+            model: model.to_string(),
+            id,
+            channel,
+            battery_ok,
+            temperature_c,
+            humidity,
+            pressure_label,
+            action,
+            mic,
+            repeats: 1,
+        });
+    }
+    best
+}
+
 pub fn synth_pwm24_pulses(code: u32, te_us: u32, repeats: usize) -> Vec<PulsePair> {
     let mut pulses = Vec::with_capacity(repeats * 25);
     let long = te_us * 3;
@@ -1029,4 +1231,47 @@ mod tests {
         assert!(burst.qr_summary_json().len() < 1024);
     }
 
+    #[test]
+    fn rtl433_json_parser_deduplicates_repeats_and_timeout_kills_hung_child() {
+        let sample = r#"
+{"time":"@0.000000s","model":"Nexus-TH","id":42,"channel":1,"battery_ok":1,"temperature_C":21.5,"humidity":58}
+{"time":"@0.045000s","model":"Nexus-TH","id":42,"channel":1,"battery_ok":1,"temperature_C":21.5,"humidity":58}
+"#;
+        let dec = parse_rtl433_json_lines(sample).expect("parsed Nexus-TH");
+        assert_eq!(dec.model, "Nexus-TH");
+        assert_eq!(dec.id.as_deref(), Some("42"));
+        assert_eq!(dec.channel.as_deref(), Some("1"));
+        assert_eq!(dec.battery_ok, Some(true));
+        assert_eq!(dec.temperature_c, Some(21.5));
+        assert_eq!(dec.humidity, Some(58.0));
+        assert_eq!(dec.repeats, 2);
+        assert!(dec.telemetry_summary().contains("21.5 C"));
+        assert!(dec.telemetry_summary().contains("58% RH"));
+
+        let tpms = r#"{"model":"Schrader-TPMS","id":"0x1A2B3C","pressure_kPa":235.5,"temperature_C":27.0,"mic":"CRC"}"#;
+        let tdec = parse_rtl433_json_lines(tpms).expect("parsed TPMS");
+        assert_eq!(tdec.pressure_label.as_deref(), Some("235.5 kPa"));
+        assert_eq!(tdec.mic.as_deref(), Some("CRC"));
+
+        // `/bin/sleep` does not take `-r`, so a script does the waiting.
+        let dir = std::env::temp_dir().join(format!("cz-ook-to-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let hang_bin = dir.join("hang_rtl433.sh");
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o700)
+                .open(&hang_bin)
+                .unwrap();
+            f.write_all(b"#!/bin/sh\nexec sleep 5\n").unwrap();
+        }
+        let burst = demo_ook_bursts(BandPreset::Mhz433).remove(0);
+        let t0 = Instant::now();
+        assert!(decode_with_bin(&hang_bin, &burst, Duration::from_millis(80)).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
