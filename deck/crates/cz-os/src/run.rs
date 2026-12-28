@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use super::{child, out};
 
-/// English output, because some of it is read here.
+/// English output, because some of it is read here, and names in UTF-8.
 pub fn command(argv: &[&str]) -> Command {
     let mut command = Command::new(argv[0]);
     command
         .args(&argv[1..])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null());
     command
 }
@@ -86,7 +86,7 @@ mod tests {
     fn a_program_tells_if_it_worked() {
         let sh = |script| ["/bin/sh", "-c", script];
         assert!(quiet(&sh("exit 0")) && !quiet(&sh("exit 3")) && !quiet(&["/no/program"]));
-        assert_eq!(output(&sh("echo $LC_ALL; exit 1")).unwrap(), "C\n");
+        assert_eq!(output(&sh("echo $LC_ALL; exit 1")).unwrap(), "C.UTF-8\n");
         assert_eq!(output(&["/no/program"]), None);
         assert!(feed(&mut command(&sh("test \"$(cat)\" = rules")), "rules"));
         assert!(!feed(

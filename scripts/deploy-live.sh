@@ -125,7 +125,7 @@ cp -a "$PREBUILT_DIR/share/doc/cz-unleashed" "$FILES/usr/share/doc/cz-unleashed"
 cp -a "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$FILES/usr/share/doc/cz-unleashed/README.md"
 cp -a "$PREBUILT_DIR/share/czctl/." "$FILES/usr/share/czctl/"
 find "$FILES/usr/share/czctl/apps" -type f \( -name '*.fap.sh' -o -name '*.AppImage' \) -exec chmod 0755 {} +
-for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-share px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
+for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py px cz-ota cz-cap-uart monstart monstop cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
     cp -a "$REPO_ROOT/scripts/$s" "$FILES/usr/bin/$s"
 done
 cp -a "$REPO_ROOT/scripts/rpicam.wrapper" "$FILES/usr/bin/rpicam-hello"

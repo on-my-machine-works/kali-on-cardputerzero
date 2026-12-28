@@ -953,13 +953,17 @@ restore_rollback_files() {
         ln -sfn /lib/systemd/system/lightdm.service /etc/systemd/system/display-manager.service
         systemctl enable lightdm.service 2>/dev/null || true
     fi
+    # The scripts of older releases use iptables. They would leave the nftables rules on.
+    local uses_iptables=0
+    [[ -L /usr/bin/cz-stealth ]] || uses_iptables=1
+    if (( uses_iptables )) && nft list table inet cz_share >/dev/null 2>&1; then
+        /usr/bin/cz-share off >/dev/null 2>&1 || true
+        nft delete table inet cz_share 2>/dev/null || true
+    fi
     if [[ -x /usr/bin/cz-stealth ]]; then
         /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
     elif [[ -x /usr/local/bin/cz-stealth ]]; then /usr/local/bin/cz-stealth apply >/dev/null 2>&1 || true; fi
-    # The scripts of older releases use iptables, and would leave these rules on.
-    if [[ ! -L /usr/bin/cz-stealth ]]; then
-        nft delete table inet cz_stealth 2>/dev/null || true
-    fi
+    if (( uses_iptables )); then nft delete table inet cz_stealth 2>/dev/null || true; fi
 }
 
 wait_ota_units_idle() {

@@ -95,7 +95,7 @@ pub fn store_pin(env: &Env, container: &Container, pin: &Secret) -> Result<()> {
         0o700
     };
     config::make_dirs(&base, mode)?;
-    let salt = sys::random::<16>()?;
+    let salt = cz_os::random::<16>()?;
     let mut hash = [0; 32];
     if kdf::scrypt(pin.bytes(), &salt, COST, MAX_MEMORY, &mut hash).is_none() {
         return refused("not enough memory for the wipe PIN");

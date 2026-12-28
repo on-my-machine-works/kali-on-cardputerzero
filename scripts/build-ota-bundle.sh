@@ -246,7 +246,7 @@ for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync 
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
-for tool in cz-boot-config cz-stealth cz-tunnel cz-vault; do
+for tool in cz-boot-config cz-share cz-stealth cz-tunnel cz-vault; do
     ln -sfn cz-sys "$PAYLOAD/usr/bin/$tool"
     ln -sfn "../../bin/$tool" "$PAYLOAD/usr/local/bin/$tool"
 done
@@ -268,7 +268,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-share px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
+         px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
          cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"
@@ -1055,11 +1055,15 @@ for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firm
     done
 done
 # The updater of v0.14 checks the update after this script, and can undo it. It does not know the
-# nftables rules of the new cz-stealth.
+# nftables rules of the new tools.
 if iptables -S CZ_USB_GUARD >/dev/null 2>&1; then
-    systemd-run --quiet --collect --on-active=60 /bin/sh -c \
-        '[ -L /usr/bin/cz-stealth ] || nft delete table inet cz_stealth' 2>/dev/null || true
+    systemd-run --quiet --collect --on-active=60 /bin/sh -c '[ -L /usr/bin/cz-stealth ] || {
+        if nft list table inet cz_share; then /usr/bin/cz-share off; nft delete table inet cz_share; fi
+        nft delete table inet cz_stealth
+    }' 2>/dev/null || true
 fi
+# Sharing that an older release started has its rules in iptables, and its script as the watcher.
+if iptables -S CZ_SHARE >/dev/null 2>&1; then /usr/bin/cz-share _refresh || true; fi
 [[ -x /usr/bin/cz-cap-uart ]] && { /usr/bin/cz-cap-uart sync || true; }
 [[ -x /usr/bin/cz-board ]] && { /usr/bin/cz-board apply || true; }
 patch_ota_cmdline() {

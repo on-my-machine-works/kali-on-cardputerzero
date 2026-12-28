@@ -13,6 +13,7 @@ members = [
     "crates/cz-os",
     "crates/cz-boot-config",
     "crates/cz-stealth",
+    "crates/cz-share",
     "crates/cz-vault",
     "crates/cz-tunnel",
     "crates/cz-sys",

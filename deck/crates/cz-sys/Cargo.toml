@@ -14,6 +14,7 @@ test-faults = ["cz-tunnel/test-faults"]
 [dependencies]
 cz-boot-config = { path = "../cz-boot-config" }
 cz-os = { workspace = true }
+cz-share = { path = "../cz-share" }
 cz-stealth = { path = "../cz-stealth" }
 cz-tunnel = { path = "../cz-tunnel" }
 cz-vault = { path = "../cz-vault" }

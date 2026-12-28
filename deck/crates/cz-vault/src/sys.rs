@@ -543,15 +543,6 @@ pub fn unmount(path: &Path, detach: bool) -> Result<(), i32> {
     }
 }
 
-pub fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut out = [0; N];
-    // SAFETY: `out` is valid for its length. Requests of up to 256 bytes are not cut short.
-    if unsafe { libc::getrandom(out.as_mut_ptr().cast(), N, 0) } != N as isize {
-        return Err(io::Error::last_os_error().into());
-    }
-    Ok(out)
-}
-
 pub fn is_root() -> bool {
     // SAFETY: always succeeds.
     unsafe { libc::geteuid() == 0 }

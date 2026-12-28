@@ -1094,6 +1094,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cz-share"
+version = "0.1.0"
+dependencies = [
+ "cz-os",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "cz-spiflash"
 version = "0.1.0"
 dependencies = [
@@ -1134,6 +1143,7 @@ version = "0.1.0"
 dependencies = [
  "cz-boot-config",
  "cz-os",
+ "cz-share",
  "cz-stealth",
  "cz-tunnel",
  "cz-vault",

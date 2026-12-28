@@ -1509,7 +1509,7 @@ class CzTunnelTests(unittest.TestCase):
         kept = self.etc_dir / "share-uplink"
 
         def choose(uplink: str) -> str | None:
-            subprocess.run(["bash", str(REPO_ROOT / "scripts" / "cz-share"), "set-uplink", uplink],
+            subprocess.run([tool("cz-share"), "set-uplink", uplink],
                            env=env, check=True, capture_output=True)
             self.assertEqual((run / "uplink").read_text(encoding="utf-8"), f"{uplink}\n")
             return kept.read_text(encoding="utf-8") if kept.exists() else None
@@ -1563,7 +1563,7 @@ class CzTunnelTests(unittest.TestCase):
         )
         cz_tunnel_wrap.chmod(0o755)
 
-        cz_share_script = REPO_ROOT / "scripts" / "cz-share"
+        cz_share = tool("cz-share")
         share_env = self.env(
             {
                 "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
@@ -1572,7 +1572,7 @@ class CzTunnelTests(unittest.TestCase):
                 "CZ_SHARE_CONF_FILE": str(share_conf),
                 "CZ_SHARE_STATE_FILE": str(share_run / "state"),
                 "CZ_SHARE_SYS_NET": str(self.sys_net),
-                "CZ_SHARE_BIN": str(cz_share_script),
+                "CZ_SHARE_BIN": cz_share,
                 "CZ_TUNNEL_BIN": str(cz_tunnel_wrap),
                 "CZ_TUNNEL_STATE_FILE": str(self.run_dir / "state.json"),
             }
@@ -1580,7 +1580,7 @@ class CzTunnelTests(unittest.TestCase):
 
         # 1. Select nonexistent tunneled uplink while sharing is OFF -> starting hotspot MUST fail closed!
         r_set_bad = subprocess.run(
-            ["bash", str(cz_share_script), "set-uplink", "missing-vpn"],
+            [cz_share, "set-uplink", "missing-vpn"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1588,7 +1588,7 @@ class CzTunnelTests(unittest.TestCase):
         )
         self.assertEqual(r_set_bad.returncode, 0)
         r_hs_bad = subprocess.run(
-            ["bash", str(cz_share_script), "hotspot"],
+            [cz_share, "hotspot"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1601,9 +1601,9 @@ class CzTunnelTests(unittest.TestCase):
         self.assertIn("REASON=tunnel-failed", st_txt)
 
         # 2. Explicit Direct selection starts hotspot; switching an active Direct hotspot to a broken profile stops sharing!
-        subprocess.run(["bash", str(cz_share_script), "set-uplink", "direct"], env=share_env, check=True)
+        subprocess.run([cz_share, "set-uplink", "direct"], env=share_env, check=True)
         r_hs_dir = subprocess.run(
-            ["bash", str(cz_share_script), "hotspot"],
+            [cz_share, "hotspot"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1613,7 +1613,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertTrue(con_up_file.exists())
 
         r_sw_bad = subprocess.run(
-            ["bash", str(cz_share_script), "set-uplink", "missing-vpn"],
+            [cz_share, "set-uplink", "missing-vpn"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1631,9 +1631,9 @@ class CzTunnelTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        subprocess.run(["bash", str(cz_share_script), "set-uplink", "ok-wg"], env=share_env, check=True)
+        subprocess.run([cz_share, "set-uplink", "ok-wg"], env=share_env, check=True)
         r_hs_ok = subprocess.run(
-            ["bash", str(cz_share_script), "hotspot"],
+            [cz_share, "hotspot"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1651,7 +1651,7 @@ class CzTunnelTests(unittest.TestCase):
             ).stdout.strip(),
             "GW",
         )
-        subprocess.run(["bash", str(cz_share_script), "off"], env=share_env, check=True)
+        subprocess.run([cz_share, "off"], env=share_env, check=True)
 
         # 4. Reverse path: cz-tunnel up --scene travel-router fails and rolls back when cz-share fails (Wi-Fi off)
         wifi_radio_file.write_text("disabled\n", encoding="utf-8")
@@ -2170,7 +2170,7 @@ class CzTunnelTests(unittest.TestCase):
         )
         cz_tunnel_wrap.chmod(0o755)
 
-        cz_share_script = REPO_ROOT / "scripts" / "cz-share"
+        cz_share = tool("cz-share")
         share_env = self.env(
             {
                 "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
@@ -2179,15 +2179,15 @@ class CzTunnelTests(unittest.TestCase):
                 "CZ_SHARE_CONF_FILE": str(share_conf),
                 "CZ_SHARE_STATE_FILE": str(share_run / "state"),
                 "CZ_SHARE_SYS_NET": str(self.sys_net),
-                "CZ_SHARE_BIN": str(cz_share_script),
+                "CZ_SHARE_BIN": cz_share,
                 "CZ_TUNNEL_BIN": str(cz_tunnel_wrap),
                 "CZ_TUNNEL_STATE_FILE": str(self.run_dir / "state.json"),
             }
         )
-        return cz_share_script, share_run, con_up_file, share_env
+        return cz_share, share_run, con_up_file, share_env
 
     def test_travel_router_teardown_and_transitions_no_deadlock(self) -> None:
-        cz_share_script, share_run, con_up_file, share_env = self._setup_mock_cz_share_env()
+        cz_share, share_run, con_up_file, share_env = self._setup_mock_cz_share_env()
 
         def run_tunnel_bounded(*args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
@@ -2202,7 +2202,7 @@ class CzTunnelTests(unittest.TestCase):
 
         def run_share_bounded(*args: str) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["bash", str(cz_share_script), *args],
+                [cz_share, *args],
                 env=share_env,
                 capture_output=True,
                 text=True,

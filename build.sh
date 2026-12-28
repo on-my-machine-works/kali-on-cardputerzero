@@ -1297,7 +1297,7 @@ stage_launcher() {
     for s in cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status \
              cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar \
              cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-             cz-share px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
+             px cz-ota cz-cap-uart cz-kali-menu cz-kali-pkgs cz-ov cz-term80 cz-browser cz-pkg \
              cz-keyboard-layout cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
         install -m 755 "$SCRIPT_DIR/scripts/$s" "$MNT_ROOT/usr/bin/$s"
         ln -sfn "../../bin/$s" "$MNT_ROOT/usr/local/bin/$s"
@@ -1326,7 +1326,7 @@ CHROOT
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
     done
-    for tool in cz-boot-config cz-stealth cz-tunnel cz-vault; do
+    for tool in cz-boot-config cz-share cz-stealth cz-tunnel cz-vault; do
         ln -sfn cz-sys "$MNT_ROOT/usr/bin/$tool"
         ln -sfn "../../bin/$tool" "$MNT_ROOT/usr/local/bin/$tool"
     done
@@ -1998,7 +1998,7 @@ CHROOT
     for kbin in cz-deck cz-probe cz-radio cz-cap cz-nfc-cli cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-ov cz-unleashed cz-jack-guard cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py cz-stealth cz-share cz-tunnel px cz-ota cz-cap-uart cz-boot-config cz-boot-status cz-board cz-keyboard-layout cz-browser cz-pkg cz-harden cz-vault cz-session cz-camera cz-camera-engine monstart monstop; do
         vcheck "[[ -x '$MNT_ROOT/usr/bin/$kbin' && -x '$MNT_ROOT/usr/local/bin/$kbin' ]]" "Missing helper binary/script: /usr/bin/$kbin"
     done
-    for tool in cz-boot-config cz-stealth cz-tunnel cz-vault; do
+    for tool in cz-boot-config cz-share cz-stealth cz-tunnel cz-vault; do
         vcheck "[[ \"\$(readlink '$MNT_ROOT/usr/bin/$tool')\" == cz-sys ]]" "$tool must be a link to cz-sys"
     done
     vcheck "[[ -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-keys.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-board.dtbo' && -s '$MNT_ROOT/usr/share/czctl/board/cz-v3-headphones.dtbo' && -L '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/cz-board.service' && -f '$MNT_ROOT/etc/systemd/system/cz-board.service' ]]" "Missing cz-board.service or the V0.3 overlays in /usr/share/czctl/board"

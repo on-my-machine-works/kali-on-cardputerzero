@@ -40,6 +40,15 @@ pub fn plain(e: &io::Error) -> String {
     }
 }
 
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut out = [0; N];
+    // SAFETY: `out` is valid for its length. Requests of up to 256 bytes are not cut short.
+    if unsafe { libc::getrandom(out.as_mut_ptr().cast(), N, 0) } != N as isize {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
