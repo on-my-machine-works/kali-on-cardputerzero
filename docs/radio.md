@@ -7,12 +7,12 @@ These apps receive radio signals with a USB dongle or with a Cap on the 14-pin h
 | App | Hardware | What it does |
 | :--- | :--- | :--- |
 | [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, sweeps a band, plays FM, airband, and NBFM audio in headphones or speaker, and streams radio samples to a computer |
-| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads full NTAG, MIFARE Classic, and Type 4 tags, saves and converts dumps, emulates UIDs, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
+| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads full NTAG, MIFARE Classic, and Type 4 tags, saves and converts dumps, emulates NTAG, Ultralight, and Type 4 tags and card UIDs, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
 | [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live spectrum, FSK packets, and ASK/OOK pulse profiles with offline `rtl_433` decoding at 315, 433, 868, and 915 MHz |
 | [`GNSS & Time`](#gnss--time) | Cap LoRa-1262 | Shows your position and satellites, and sets the clock |
 | [`Mesh`](#mesh) | Cap LoRa-1262, or a USB Meshtastic node | Sends and receives Meshtastic messages, and saves node and chat logs |
 | [`Wardrive`](#wardrive) | Built-in Wi-Fi and Bluetooth. GPS from the Cap LoRa-1262 is optional | Records the Wi-Fi networks and Bluetooth LE devices near you, with positions |
-| [`LoRa Inspector`](#lora-inspector) | Cap LoRa-1262, with an antenna | Shows raw LoRa, Meshtastic, MeshCore, and LoRaWAN packets, hops across 8 channels, and saves Wireshark `.pcap` files |
+| [`LoRa Inspector`](#lora-inspector) | Cap LoRa-1262, with an antenna | Shows raw LoRa, Meshtastic, MeshCore, and LoRaWAN packets, hops across the channels of a region, and saves Wireshark `.pcap` files |
 
 > [!CAUTION]
 > Transmit only where you have permission, and only on frequencies that your country allows. Connect the correct antenna first. A transmitter without an antenna can be damaged.
@@ -91,12 +91,29 @@ The server listens on one address only. It has no password, so anyone who can re
    - **MIFARE Classic**: the app tests a built-in list of standard public keys across Mini, 1K, and 4K cards, reports readable sector coverage (`N/M sectors`), and decodes MAD NDEF data when present. Locked bytes save as `??`.
    - **ISO-DEP Type 4**: the app selects the NFC Forum NDEF application (`D2760000850101`), reads the Capability Container and NDEF file (up to 4 KB), and falls back to ATS and UID details on non-NDEF smartcards.
    - **NDEF records**: the app decodes URL, text, and Wi-Fi Simple Configuration (`application/vnd.wfa.wsc`) records. Left and Right step through all records on the tag.
-3. Press `Enter` on the tag page (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. Press `7` (`Raw`) to scroll through every captured page or block.
+3. Press `Enter` on the tag page (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block.
 4. Press `8` (`Save`) to write a `.nfc` dump.
 
 `Saved` lists `.nfc`, `.mfd`, and `.ndef` files from `~/captures/cz-nfc` (or `/run/user/1000/cz-loot/cz-nfc` while the vault is locked). To convert dumps in a terminal, run `cz-cap nfc-convert <input> <output>` between `.nfc`, `.mfd`, and `.ndef`.
 
-`Quick Emulate` shows the UID of a saved Layer-3 tag to a reader. Some tag types are read-only, and the `Emulate` line on the tag page tells you. For the same Cap in the Unleashed emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
+### Emulate a Tag
+
+Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on the first page. Then hold a reader or a phone against the top of the Cap. `Mode` tells what the reader gets:
+
+| `Mode` | Tags | What the reader gets |
+| :--- | :--- | :--- |
+| `Full Type 2 Memory` | NTAG, Ultralight | All pages, the version, the signature, and the counter. If the dump is not complete, `Mode` shows how many pages it has. |
+| `Type 4A NDEF` | Type 4 tags with an NDEF message, `.ndef` files | The NDEF message, read-only |
+| `Type 4A ID + ATS (no NDEF)` | Other smart cards | Only the UID and the ATS |
+| `UID Badge Only (no Crypto1 sectors)` | MIFARE Classic | Only the UID. The NFC chip has no Crypto1, so a reader that checks the sectors refuses it. |
+| `FeliCa ID Only` | FeliCa | Only the ID |
+
+- If a MIFARE Classic tag has an NDEF message, `6` (`As Type4`) shows that message as a Type 4 tag. Phones can read it then.
+- A reader can write to an emulated NTAG or Ultralight tag. The writes stay in RAM until you stop, and the saved file does not change. If the dump has no password, each password is accepted.
+- `Taps` counts how often a reader came. `Served` counts what it read and wrote.
+- ISO 15693 and NFC-B tags are read-only: `Saved` marks them, and `Emulate` is off.
+
+`Passive` stops the emulation. For the same Cap in the Unleashed emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
 
 ### `libnfc` Tools
 
@@ -127,18 +144,20 @@ To run more than one command, keep the bridge open, and start the tools without 
 | Emulate | NFC Forum Type 4 over ISO-DEP (`nfc-emulate-forum-tag4`) |
 | Hardware limits | `mfoc` and `mfcuk` (need sub-10 microsecond PRNG timing), `nfc-anticol -t` (needs a PN532 cycle counter), non-ISO-DEP card emulation such as `nfc-emulate-forum-tag2`, and ISO 15693 (NFC-V) |
 
-For UID emulation of saved Layer-3 tags, open `NFC` and select `Quick Emulate`. To read an ISO 15693 tag, use `Read Tag` in `NFC`. Unsupported `libnfc` target modes return an I/O error right away and do not hang. Only one program can use the Cap at a time. If `Passive` is on, the bridge does not start, and a running bridge stops its radio field and card emulation at once.
+To emulate a saved NTAG or Ultralight tag or a card UID, use [`Emulate`](#emulate-a-tag) in `NFC`. To read an ISO 15693 tag, use `Read Tag` in `NFC`. Unsupported `libnfc` target modes return an I/O error right away and do not hang. Only one program can use the Cap at a time. If `Passive` is on, the bridge does not start, and a running bridge stops its radio field and card emulation at once.
 
 ## Sub-GHz Scout
 
 The app opens on the live spectrum.
 
 - Left and Right (or `6` `Band`) change the band. **Whip** under the graph names the antenna to connect: 315, 433, or 868/915 MHz.
-- Up and Down move the squelch line. The app ignores weaker signals.
+- Up and Down move the squelch line. The app ignores weaker signals. It starts at -78 dBm.
 - `5` (`Packets`) lists captured FSK packets or ASK/OOK pulse bursts. `Enter` opens one, `5` (`QR`) shows a compact summary QR code, and `8` (`Save`) keeps the capture.
 - `7` (`Adv`) shows the radio values. `8` (`Preset`) selects `2FSK 4.8k`, `GFSK 38k`, `2FSK 100k`, or `OOK Async` (you can also press `5` `OOK` in `Packets`).
 
-In `OOK Async` mode, the CC1101 captures asynchronous pulse timings on `GPIO15` (`GDO0`) while `14P Cap UART` is `OFF`. For each burst above squelch, the app computes pulse count, burst duration, base short pulse `Te` in microseconds, encoding (`PWM ~1:3`, `PWM ~1:2`, `Manchester`, or `Raw OOK`), 24-bit fixed-code hex words, and a logic timing strip. It also runs `/usr/bin/rtl_433 -r` offline with a 2-second timeout to decode weather sensors, tire sensors, door sensors, and remotes without a USB SDR dongle. Saving an OOK burst writes both `.ook` and `.sub` files. `OOK Async` only receives and never replays or transmits raw pulses.
+In `OOK Async` mode, the CC1101 captures asynchronous pulse timings on `GPIO15` (`GDO0`) while `14P Cap UART` is `OFF`. A burst starts when the signal is above the squelch line and at least 8 dB above the noise, and ends when the signal stops. For each burst, the app computes pulse count, burst duration, base short pulse `Te` in microseconds, encoding (`PWM ~1:3`, `PWM ~1:2`, `Manchester`, or `Raw OOK`), 24-bit fixed-code hex words, and a logic timing strip. It also runs `/usr/bin/rtl_433 -r` offline with a 2-second timeout to decode weather sensors, tire sensors, door sensors, and remotes without a USB SDR dongle. Saving an OOK burst writes both `.ook` and `.sub` files. `OOK Async` only receives and never replays or transmits raw pulses.
+
+The app keeps only bursts with a clear pulse pattern, because noise also makes pulses. To see every burst, open `Adv`, and press `5` (`OOK Gate`) until it shows `Raw All`. In a terminal, `cz-deck --subghz --ook-once --raw` does the same.
 
 The app only receives until you arm the transmitter on an FSK preset. To send a test packet, open `Adv`, press `6` (`TX Gate`), make sure that the correct antenna is connected, and press `8` (`Confirm`). Then `6` (`Beacon`) sends one diagnostic packet. If you change the band or switch to `OOK Async`, the transmitter is off again.
 
@@ -146,9 +165,9 @@ The app only receives until you arm the transmitter on an FSK preset. To send a 
 
 The first page shows your position, altitude, satellites, and the difference between the GPS time and the system clock. The first fix can take some minutes. Go outdoors or near a window.
 
-- `8` (`Sync`) sets the system clock from the GPS time. It works only with a recent fix.
+- `8` (`Sync`) sets the system clock from the GPS time. It works only with a recent and exact fix. If the fix is `(stale)` or has a `(high HDOP)`, the first line tells you.
 - `6` (`Sky`), or Left and Right, shows the satellites of GPS, BeiDou, Galileo, and GLONASS.
-- `7` (`Adv`) shows the raw data. There, `8` (`Restart`) starts the GPS service again.
+- `7` (`Adv`) shows the raw data. There, `8` (`Restart`) starts the GPS service again, and leaves the demo mode.
 
 `GNSS & Time`, `Mesh`, and `Wardrive` share the receiver through `gpsd`, and can use it at the same time. They release it when you leave them, to save battery. A `Wardrive` recording keeps it on.
 
@@ -167,17 +186,19 @@ Meshtastic does not transmit until you set your region:
 
 1. In `Mesh`, press `5` (`Region`) in `Chat`, or press `7` (`Adv`) and then `5`. The page shows the region that the radio uses now, or `UNSET`.
 2. Select the region for the country that you are in: `US`, `EU_868`, `EU_433`, `CN`, `JP`, `ANZ`, `KR`, `TW`, or `IN`. In the UK, select `EU_868` (`EU / UK 868 MHz`): Meshtastic has no separate code for the UK.
-3. Press `8` (`Apply`), and confirm the antenna if the app asks. The radio starts again, and the page shows the region that it has then. This can take a minute.
+3. Press `8` (`Apply`), and confirm the antenna if the app asks. The app goes back to the chat, and the top shows `SET:` with the region while the radio starts again. This can take a minute. After that, the top shows the new region.
 
-`ANT` marks `EU_433` and `CN`: the 868/915 MHz Cap and its antenna are not made for these bands.
+`EU_433` and `CN` need another antenna: the 868/915 MHz Cap and its antenna are not made for these bands.
 
 For a region that is not in the list, use a Meshtastic client, as in the [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/).
 
 `Passive` locks `Setup` and `Apply`. You can still see the region.
 
 - Left and Right change between `Chat`, `Nodes`, and `Alert Pipe`.
+- `Enter` on a message shows its full text, the sender, the time, and the signal. `5` (`QR`) shows it as a QR code.
 - `8` (`Msg`) sends a message that you type, a check-in, or your GPS position.
 - `5` (`Save`) in `Nodes` (or `6` `Save` on a node page, `7` `Save` on `Adv`) writes the active region, heard nodes, and recent chat messages to a `.jsonl` file in `~/captures/cz-mesh` (or `/run/user/1000/cz-loot/cz-mesh` while the vault is locked). On a node page or `Adv`, `QR` shows a summary QR code.
+- The app keeps the last 64 messages and 128 nodes in `mesh_history.jsonl`, and shows them again when you open it. While the vault is locked, this file is only in RAM. When you unlock the vault, the app adds it to the history in `~/captures/cz-mesh`. An engagement session does not change this place.
 - `Alert Pipe` sends a mesh message when `Wardrive` finds a device from your [watchlist](#wardrive). It sends at most one message each minute, and it does not repeat the same alert for five minutes.
 
 ## Wardrive
@@ -194,7 +215,7 @@ In [`Stealth`](security.md#stealth-passive-and-web-kvm), the survey only listens
 </p>
 
 - `8` (`Record`) starts a recording. It continues when you open another app. `Stop` saves it.
-- `5` (`List`) shows everything that the app found. `Enter` opens the details.
+- `5` (`List`) shows everything that the app found. `Enter` opens the details. New scans change the order, but the cursor stays on its device.
 - `6` (`Chan`) shows how many access points use each channel, with the free 2.4 GHz channels.
 - `7` (`Sync`) sets the system clock from a GPS fix.
 
@@ -218,14 +239,17 @@ In [`Stealth`](security.md#stealth-passive-and-web-kvm), the survey only listens
   | `Meshtastic Band` | 906.875 MHz | SF11 | 250 kHz |
   | `MeshCore US` | 910.525 MHz | SF8 | 62.5 kHz |
   | `MeshCore EU Narrow` | 869.618 MHz | SF8 | 62.5 kHz |
+  | `Meshtastic US Hop` | 906.875 to 920.625 MHz (5 channels) | SF7 to SF11 | 250 kHz |
+  | `Meshtastic EU Hop` | 869.525 MHz | SF7 to SF11 | 250 kHz |
   | `LoRaWAN Public` | 903.9 MHz | SF7 | 125 kHz |
-  | `US915 8ch Hop` | 903.9 to 905.3 MHz (8 channels) | SF7 | 125 kHz |
-  | `EU868 8ch Hop` | 867.1 to 868.5 MHz (8 channels) | SF7 | 125 kHz |
+  | `LoRaWAN US915 Hop` | 903.9 to 905.3 MHz (8 channels) | SF7 | 125 kHz |
+  | `LoRaWAN EU868 Hop` | 867.1 to 868.5 MHz (8 channels) | SF7 | 125 kHz |
 
   The `Link Ping Test` preset is for a test between two devices.
+- The `Hop` presets listen on each channel for a moment, and stay when they hear the start of a packet. The Meshtastic ones use the default channels of `LongFast`, `MediumSlow`, `MediumFast`, `ShortSlow`, and `ShortFast`. The radio has one receiver, so a hop preset misses packets that a fixed channel gets.
 - `Enter` opens a packet, where `5` (`QR`) shows a compact frame summary QR code and `8` (`Save`) saves it. On the packet list, `5` (`Save`) saves all captured frames.
 - Saving writes both a Wireshark `DLT_LORATAP` (`.pcap`) file and a `.jsonl` log, so Wireshark and `tshark` dissect `0x34` frames automatically with the built-in `lorawan` dissector.
-- `7` (`Adv`) shows the radio values and raw bytes, where `7` (`Hop`) cycles the 8-channel RX hopper (`Off`, `US915 FSB2`, `EU868 8ch`). Enabling channel hopping automatically disarms `Link Ping Test` TX.
+- `7` (`Adv`) shows the radio values and raw bytes, where `7` (`Hop`) changes the hop plan (`Off`, `Mesh US915`, `Mesh EU868`, `LoRaWAN US915`, `LoRaWAN EU868`). A hop plan automatically disarms `Link Ping Test` TX.
 
 If `meshtasticd` uses the radio, the `Setup` page shows `Pause`. It stops the service so that you can listen. The app only receives until you confirm the antenna with `Arm TX` on the `Adv` page.
 
