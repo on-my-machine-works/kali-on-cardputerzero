@@ -905,3 +905,61 @@ fn pty_telemetry_tracks_counters_clears_target_immediately_and_reports_notices()
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn cli_nfc_bridge_preserves_startup_line_and_logs_transitions_and_notices() {
+    if unsafe { libc::geteuid() } == 0 || unsafe { libc::getuid() } == 0 {
+        return;
+    }
+    let _guard = POSTURE_TEST_LOCK.lock().unwrap();
+    let dir = temp_test_dir("bridge-cli");
+    let pty = dir.join("bridge.pty");
+    let bin = env!("CARGO_BIN_EXE_cz-cap");
+
+    let child = Command::new(bin)
+        .args([
+            "nfc-bridge",
+            "--mock=ntag",
+            "--pty",
+            pty.to_str().unwrap(),
+            "--idle-timeout",
+            "1",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let t0 = Instant::now();
+    while !pty.exists() && t0.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(pty.exists(), "mock bridge did not bind PTY symlink");
+
+    {
+        let mut cli = PtyClient::connect(&pty);
+        assert_eq!(cli.xfer(0x4A, &[0x01, 0x00]).unwrap()[2], 0x01);
+        assert_eq!(cli.xfer(0x40, &[0x01, 0x60]).unwrap()[2], 0x00);
+        cli.xfer(0x12, &[0x14]).unwrap();
+        let tag2 = build_tg_init_args(0x01, [0x44, 0x00], [1, 2, 3], 0x00, &[]);
+        assert_eq!(cli.xfer(0x8C, &tag2), Err(()));
+        assert_eq!(cli.xfer(0x52, &[0x00]), Ok(vec![0xD5, 0x53, 0x00]));
+    }
+
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut lines = stderr.lines();
+    let first = lines.next().unwrap_or("");
+    assert!(
+        first.starts_with("cz-cap: PN532 mock bridge ready at "),
+        "startup line broken: {stderr}"
+    );
+    assert!(stderr.contains("client connected"), "{stderr}");
+    assert!(stderr.contains("NTAG215 04:A1:B2:C3:D4:E5:F6"), "{stderr}");
+    assert!(
+        stderr.contains("notice: Layer-3 UID/Tag2 emulation unsupported (Type 4A only)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("client disconnected"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

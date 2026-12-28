@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::pn532::{
-    default_pty_path, BridgeTelemetry, MockNfcBackend, MockTargetChannel, Pn532Engine, Pn532Pty,
-    SignalPipe, DEFAULT_PTY_PATH,
+    default_pty_path, BridgeEvent, BridgeTelemetry, MockNfcBackend, MockTargetChannel, Pn532Engine,
+    Pn532Pty, SignalPipe, DEFAULT_PTY_PATH,
 };
 use cz_cap::st25::{open_st25_session, NfcBackend};
 use cz_cap::{
@@ -180,6 +180,41 @@ fn build_mock_backend(profile: NfcMockProfile) -> (MockNfcBackend, Option<MockTa
     }
 }
 
+fn flush_bridge_events(telem: &BridgeTelemetry) {
+    let mut events = [None; 16];
+    let n = telem.drain_events(&mut events);
+    for ev in events.into_iter().take(n).flatten() {
+        match ev {
+            BridgeEvent::ClientConnected => {
+                eprintln!("cz-cap nfc-bridge: client connected");
+            }
+            BridgeEvent::TargetActive { target, emulating } => {
+                let verb = if emulating { "emulating" } else { "target" };
+                if let Some(meta) = target.atqa_sak_summary() {
+                    eprintln!("cz-cap nfc-bridge: {verb} {} ({meta})", target.summary());
+                } else {
+                    eprintln!("cz-cap nfc-bridge: {verb} {}", target.summary());
+                }
+            }
+            BridgeEvent::TargetReleased => {
+                eprintln!("cz-cap nfc-bridge: target released");
+            }
+            BridgeEvent::Notice(notice) => {
+                eprintln!("cz-cap nfc-bridge: notice: {}", notice.message());
+            }
+            BridgeEvent::ClientDisconnected {
+                host_rx,
+                host_tx,
+                rf_frames,
+            } => {
+                eprintln!(
+                    "cz-cap nfc-bridge: client disconnected (rx={host_rx} tx={host_tx} rf={rf_frames})"
+                );
+            }
+        }
+    }
+}
+
 fn run_nfc_bridge(raw_args: &[String]) -> i32 {
     let mut idle_secs: u64 = 300;
     let mut explicit_pty: Option<PathBuf> = None;
@@ -252,7 +287,7 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
     };
     let idle_opt = (idle_secs > 0).then(|| Duration::from_secs(idle_secs));
     let stop = AtomicBool::new(false);
-    let telem = BridgeTelemetry::new(&pty_path);
+    let telem = BridgeTelemetry::new_with_events(&pty_path);
 
     if let Some(profile) = mock {
         let mut pty = match Pn532Pty::bind(&pty_path) {
@@ -271,21 +306,33 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
         );
         let (backend, reader_chan) = build_mock_backend(profile);
         let mut engine = Pn532Engine::new(backend);
+        let watch_done = AtomicBool::new(false);
         let res = thread::scope(|s| {
+            let telem_ref = &telem;
+            let done_ref = &watch_done;
+            s.spawn(move || {
+                while !done_ref.load(Ordering::Acquire) {
+                    flush_bridge_events(telem_ref);
+                    thread::sleep(Duration::from_millis(50));
+                }
+            });
             if let Some(chan) = reader_chan {
                 let stop_ref = &stop;
                 s.spawn(move || {
                     let _ = chan.drive_forum_tag4_reader(stop_ref);
                 });
             }
-            pty.serve_loop(
+            let out = pty.serve_loop(
                 &mut engine,
                 &telem,
                 &stop,
                 Some(sig_pipe.read_fd()),
                 idle_opt,
-            )
+            );
+            watch_done.store(true, Ordering::Release);
+            out
         });
+        flush_bridge_events(&telem);
         stop.store(true, Ordering::Release);
         drop(pty);
         if let Err(e) = res {
@@ -320,13 +367,27 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
         "cz-cap: PN532 bridge ready at {} (Ctrl-C to stop)",
         pty.link_path().display()
     );
-    let res = pty.serve_loop(
-        &mut engine,
-        &telem,
-        &stop,
-        Some(sig_pipe.read_fd()),
-        idle_opt,
-    );
+    let watch_done = AtomicBool::new(false);
+    let res = thread::scope(|s| {
+        let telem_ref = &telem;
+        let done_ref = &watch_done;
+        s.spawn(move || {
+            while !done_ref.load(Ordering::Acquire) {
+                flush_bridge_events(telem_ref);
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let out = pty.serve_loop(
+            &mut engine,
+            &telem,
+            &stop,
+            Some(sig_pipe.read_fd()),
+            idle_opt,
+        );
+        watch_done.store(true, Ordering::Release);
+        out
+    });
+    flush_bridge_events(&telem);
     drop(pty);
     drop(engine);
     session.restore();
