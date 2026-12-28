@@ -11,6 +11,7 @@ members = [
     "crates/cz-runner",
     "crates/cz-cap",
     "crates/cz-os",
+    "crates/cz-boot-config",
     "crates/cz-vault",
     "crates/cz-tunnel",
     "crates/cz-sys",

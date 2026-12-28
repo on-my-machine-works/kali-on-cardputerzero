@@ -324,8 +324,9 @@ ln -sfn czctl "$PREBUILT_DIR/share/flipctl"
 for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
     ln -sfn cz-deck "$PREBUILT_DIR/bin/$deck_app"
 done
-ln -sfn cz-sys "$PREBUILT_DIR/bin/cz-vault"
-ln -sfn cz-sys "$PREBUILT_DIR/bin/cz-tunnel"
+for tool in cz-boot-config cz-tunnel cz-vault; do
+    ln -sfn cz-sys "$PREBUILT_DIR/bin/$tool"
+done
 
 cp -a "$SHELL_SRC/crates/flipper-ui/src/remote" "$PREBUILT_DIR/share/czctl/assets/remote"
 rm -f "$PREBUILT_DIR/share/czctl/assets/remote/"*.rs

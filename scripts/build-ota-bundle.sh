@@ -246,7 +246,7 @@ for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync 
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
-for tool in cz-vault cz-tunnel; do
+for tool in cz-boot-config cz-tunnel cz-vault; do
     ln -sfn cz-sys "$PAYLOAD/usr/bin/$tool"
     ln -sfn "../../bin/$tool" "$PAYLOAD/usr/local/bin/$tool"
 done
@@ -268,7 +268,7 @@ install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$PAYLOAD/etc/s
 for s in cz-kali-menu cz-kali-pkgs cz-usb-gadget cz-flipper-gadget cz-badusb \
          cz-ui-mode cz-hw-status cz-hdmi-hotplug cz-desktop-session cz-desktop-ctl \
          cz-desktop-bar cz-desktop-deps cz-tiling-tutorial gen-kali-wallpaper.py \
-         cz-stealth cz-share px cz-ota cz-cap-uart cz-boot-config cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
+         cz-stealth cz-share px cz-ota cz-cap-uart cz-ov cz-term80 cz-keyboard-layout cz-browser cz-pkg \
          cz-camera cz-session cz-nfc-cli cz-board cz-boot-status cz-harden; do
     install -m 755 "$REPO_ROOT/scripts/$s" "$PAYLOAD/usr/bin/$s"
     ln -sfn "../../bin/$s" "$PAYLOAD/usr/local/bin/$s"

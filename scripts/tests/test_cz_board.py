@@ -6,6 +6,11 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from .sys_program import tool
+else:
+    from sys_program import tool
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "scripts/cz-board"
 KEYS_DTS = ROOT / "overlays/boot/cz-v3-keys.dts"
@@ -132,7 +137,8 @@ class CzBoardTests(unittest.TestCase):
 
     def run_tool(self, *args, code=0):
         self.calls.write_text("")
-        env = {"PATH": f"{self.root}/bin:/usr/bin:/bin", "CZ_BOARD_ROOT": str(self.root)}
+        env = {"PATH": f"{self.root}/bin:/usr/bin:/bin", "CZ_BOARD_ROOT": str(self.root),
+               "CZ_BOOT_CONFIG": tool("cz-boot-config")}
         done = subprocess.run([TOOL, *args], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout + done.stderr
@@ -331,12 +337,16 @@ class CzBoardTests(unittest.TestCase):
 
     def test_crlf_boot_configs_work(self):
         self.id.write_text("0x03\n")
-        crlf_base = CONFIG.replace("\n", "\r\n")
+
+        def crlf(text):
+            return text.replace("\n", "\r\n")
+
+        crlf_base = crlf(CONFIG)
         self.config.write_bytes(crlf_base.encode())
         self.run_tool("apply")
-        self.assertEqual(self.config.read_bytes().decode(), self.expected(NOTE, KEYS, PARTS))
+        self.assertEqual(self.config.read_bytes().decode(), crlf(self.expected(NOTE, KEYS, PARTS)))
 
-        with_amp_crlf = self.expected(NOTE, KEYS, PARTS, AMP).replace("\n", "\r\n")
+        with_amp_crlf = crlf(self.expected(NOTE, KEYS, PARTS, AMP))
         self.config.write_bytes(with_amp_crlf.encode())
         self.assertEqual(self.run_tool("apply"), "")
         self.assertEqual(self.config.read_bytes().decode(), with_amp_crlf)
@@ -346,19 +356,18 @@ class CzBoardTests(unittest.TestCase):
         (self.root / "level").write_text("  : values=32\n")
         self.assert_status(Boot_overlays="cz-v3-keys cz-v3-board cz-v3-headphones", Reboot_Pending="no")
         self.run_tool("retail")
-        self.assertEqual(self.config.read_bytes().decode(), CONFIG)
+        self.assertEqual(self.config.read_bytes().decode(), crlf_base)
 
         self.boot_as(RETAIL_E, RETAIL_MAH)
         kali_lf = "[all]\nos_prefix=kali/\n" + CONFIG
-        kali_crlf = kali_lf.replace("\n", "\r\n")
         (self.boot / "kali/overlays").mkdir(parents=True)
         (self.boot / "kali/config.txt").write_bytes(crlf_base.encode())
-        (self.boot / "config.kali.txt").write_bytes(kali_crlf.encode())
+        (self.boot / "config.kali.txt").write_bytes(crlf(kali_lf).encode())
         self.config.write_bytes(crlf_base.encode())
         self.run_tool("auto")
         self.assertEqual(self.config.read_bytes().decode(), crlf_base)
-        self.assertEqual((self.boot / "config.kali.txt").read_bytes().decode(), self.expected(NOTE, KEYS, PARTS, base=kali_lf))
-        self.assertEqual((self.boot / "kali/config.txt").read_bytes().decode(), self.expected(NOTE, KEYS, PARTS))
+        self.assertEqual((self.boot / "config.kali.txt").read_bytes().decode(), crlf(self.expected(NOTE, KEYS, PARTS, base=kali_lf)))
+        self.assertEqual((self.boot / "kali/config.txt").read_bytes().decode(), crlf(self.expected(NOTE, KEYS, PARTS)))
 
 
 if __name__ == "__main__":

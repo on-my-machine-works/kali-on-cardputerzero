@@ -36,9 +36,9 @@ from typing import Any
 import unittest
 
 if __package__:
-    from .tunnel_program import cz_tunnel
+    from .sys_program import tool
 else:
-    from tunnel_program import cz_tunnel
+    from sys_program import tool
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PX_BIN = REPO_ROOT / "scripts" / "px"
@@ -48,7 +48,7 @@ APT_DETECT_BIN = REPO_ROOT / "overlays" / "rootfs" / "usr" / "lib" / "czctl" / "
 
 
 def setUpModule() -> None:
-    cz_tunnel()
+    tool("cz-tunnel")
 
 
 def chain_rules(ruleset: str, chain: str) -> list[str]:
@@ -242,7 +242,7 @@ class CzTunnelTests(unittest.TestCase):
         stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [cz_tunnel(), *args],
+            [tool("cz-tunnel"), *args],
             env=self.env(extra_env),
             input=stdin_text,
             capture_output=True,
@@ -1020,7 +1020,7 @@ class CzTunnelTests(unittest.TestCase):
             free_port = probe_sock.getsockname()[1]
 
         ca_proc = subprocess.Popen(
-            [cz_tunnel(), "_serve-ca-http"],
+            [tool("cz-tunnel"), "_serve-ca-http"],
             env=self.env({"CZ_TUNNEL_CA_BIND": "127.0.0.1", "CZ_TUNNEL_CA_PORT": str(free_port)}),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1558,7 +1558,7 @@ class CzTunnelTests(unittest.TestCase):
 
         cz_tunnel_wrap = fake_bin / "cz-tunnel-wrap"
         cz_tunnel_wrap.write_text(
-            f'#!/bin/sh\nexec {shlex.quote(cz_tunnel())} "$@"\n',
+            f'#!/bin/sh\nexec {shlex.quote(tool("cz-tunnel"))} "$@"\n',
             encoding="utf-8",
         )
         cz_tunnel_wrap.chmod(0o755)
@@ -1625,7 +1625,7 @@ class CzTunnelTests(unittest.TestCase):
 
         # 3. Valid tunneled uplink succeeds end-to-end
         subprocess.run(
-            [cz_tunnel(), "import", "--from", "stdin", "--name", "ok-wg", "--storage", "ephemeral"],
+            [tool("cz-tunnel"), "import", "--from", "stdin", "--name", "ok-wg", "--storage", "ephemeral"],
             env=share_env,
             input=self._sample_wg_conf(),
             text=True,
@@ -1643,7 +1643,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertTrue(con_up_file.exists())
         self.assertEqual(
             subprocess.run(
-                [cz_tunnel(), "status", "--badge"],
+                [tool("cz-tunnel"), "status", "--badge"],
                 env=share_env,
                 capture_output=True,
                 text=True,
@@ -1656,7 +1656,7 @@ class CzTunnelTests(unittest.TestCase):
         # 4. Reverse path: cz-tunnel up --scene travel-router fails and rolls back when cz-share fails (Wi-Fi off)
         wifi_radio_file.write_text("disabled\n", encoding="utf-8")
         r_rev_fail = subprocess.run(
-            [cz_tunnel(), "up", "--scene", "travel-router", "--profile", "ok-wg"],
+            [tool("cz-tunnel"), "up", "--scene", "travel-router", "--profile", "ok-wg"],
             env=share_env,
             capture_output=True,
             text=True,
@@ -1665,7 +1665,7 @@ class CzTunnelTests(unittest.TestCase):
         self.assertNotEqual(r_rev_fail.returncode, 0)
         rev_st = json.loads(
             subprocess.run(
-                [cz_tunnel(), "status", "--json"],
+                [tool("cz-tunnel"), "status", "--json"],
                 env=share_env,
                 capture_output=True,
                 text=True,
@@ -2165,7 +2165,7 @@ class CzTunnelTests(unittest.TestCase):
 
         cz_tunnel_wrap = fake_bin / "cz-tunnel-wrap"
         cz_tunnel_wrap.write_text(
-            f'#!/bin/sh\nexec {shlex.quote(cz_tunnel())} "$@"\n',
+            f'#!/bin/sh\nexec {shlex.quote(tool("cz-tunnel"))} "$@"\n',
             encoding="utf-8",
         )
         cz_tunnel_wrap.chmod(0o755)
@@ -2191,7 +2191,7 @@ class CzTunnelTests(unittest.TestCase):
 
         def run_tunnel_bounded(*args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                [cz_tunnel(), *args],
+                [tool("cz-tunnel"), *args],
                 env=share_env,
                 input=stdin_text,
                 capture_output=True,

@@ -8,6 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .sys_program import tool
+else:
+    from sys_program import tool
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CZ_BOARD = REPO_ROOT / "scripts/cz-board"
 CZ_CAP_UART = REPO_ROOT / "scripts/cz-cap-uart"
@@ -79,6 +84,7 @@ class FencedBootConfigTests(unittest.TestCase):
             **os.environ,
             "PATH": f"{self.root}/bin:/usr/bin:/bin",
             "CZ_BOARD_ROOT": str(self.root),
+            "CZ_BOOT_CONFIG": tool("cz-boot-config"),
         }
         res = subprocess.run([str(CZ_BOARD), *args], env=env, capture_output=True, text=True, check=True)
         return res.stdout
@@ -88,6 +94,7 @@ class FencedBootConfigTests(unittest.TestCase):
             **os.environ,
             "PATH": f"{self.root}/bin:/usr/bin:/bin",
             "CZ_CAP_UART_ROOT": str(self.root),
+            "CZ_BOOT_CONFIG": tool("cz-boot-config"),
         }
         res = subprocess.run([str(CZ_CAP_UART), *args], env=env, capture_output=True, text=True, check=True)
         return res.stdout
@@ -278,6 +285,46 @@ class FencedBootConfigTests(unittest.TestCase):
         for mode in ("off", "on", "off"):
             self.run_uart(mode)
             self.assertIn("core_freq_min=250", self.split_fence()[1])
+
+    def test_only_our_lines_change_in_a_file_from_another_system(self):
+        edit = [tool("cz-boot-config"), self.config]
+        for end in ("\n", "\r\n"):
+            with self.subTest(end=end):
+                # The bytes that are no text and the blank line keep their own form.
+                user = b"# \xff\xfe note  " + end.encode() + b"\n[all]" + end.encode() + b"arm_freq=900"
+                self.config.write_bytes(user)
+                subprocess.run([*edit, "uart", "on"], check=True)
+                block = end.join(("", "# BEGIN CZ-MANAGED", "enable_uart=1", "# END CZ-MANAGED", "")).encode()
+                self.assertEqual(self.config.read_bytes(), user + b"\n" + block)
+                before = self.config.stat()
+                subprocess.run([*edit, "uart", "on"], check=True)
+                self.assertEqual(self.config.stat().st_ino, before.st_ino, "written without a change")
+                self.assertEqual([path.name for path in self.boot.iterdir() if path.is_file()], ["config.txt"])
+
+    def test_the_answers_of_cz_boot_config(self):
+        def run(*args, config="enable_uart=1\n"):
+            self.config.write_text(config, encoding="utf-8")
+            done = subprocess.run([tool("cz-boot-config"), *args], capture_output=True, text=True)
+            return done.returncode, done.stdout, bool(done.stderr), self.config.read_text(encoding="utf-8") != config
+
+        path, fenced = str(self.config), "# BEGIN CZ-MANAGED\n# END CZ-MANAGED\n"
+        for args, config, want in (
+            ((path, "check"), fenced, (0, "", False, False)),
+            ((path, "check"), "[cm5]\n" + fenced, (1, "", False, False)),
+            ((path, "check"), "", (1, "", False, False)),
+            ((path, "uart-get"), "enable_uart=1\n[cm5]\nenable_uart=0\n", (0, "on\n", False, False)),
+            ((path, "uart-get"), "", (0, "off\n", False, False)),
+            ((path, "uart-sync", "off"), "enable_uart=1\n", (0, "on\n", False, True)),
+            ((path, "uart-sync", "off"), "", (0, "off\n", False, True)),
+            ((path, "board", "cz-v3-keys"), "arm_64bit=1\n", (3, "", False, False)),
+            ((path, "uart", "maybe"), "", (2, "", True, False)),
+            ((path, "board"), "", (2, "", True, False)),
+            ((path,), "", (2, "", True, False)),
+            ((), "", (2, "", True, False)),
+            ((path + ".none", "check"), "", (1, "", True, False)),
+        ):
+            with self.subTest(args=args, config=config):
+                self.assertEqual(run(*args, config=config), want)
 
     def test_headphone_init_stamp_runs_once_and_preserves_intentional_mute(self):
         self.hw_id.write_text("0x03\n", encoding="utf-8")

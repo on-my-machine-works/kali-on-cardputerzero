@@ -20,7 +20,7 @@ CONF_STATE="$ROOT/etc/default/cz-cap-uart"
 BOOT_CFG="$ROOT/boot/firmware/config.txt"
 [[ -f "$BOOT_CFG" ]] || BOOT_CFG="$ROOT/boot/config.txt"
 DEV_TTYS0="$ROOT/dev/ttyS0"
-BOOT_CONFIG="$(dirname "$(readlink -f "$0")")/cz-boot-config"
+BOOT_CONFIG="${CZ_BOOT_CONFIG:-/usr/bin/cz-boot-config}"
 STATE_HEADER="# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
 
 require_root() {

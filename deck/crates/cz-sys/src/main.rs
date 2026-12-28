@@ -1,45 +1,55 @@
-//! One program for `cz-vault` and `cz-tunnel`, which are links to it. It takes the tool from the
-//! name that starts it, or from the first argument of `cz-sys`. No other name starts a tool.
+//! One program for the system tools, which are links to it. It takes the tool from the name that
+//! starts it, or from the first argument of `cz-sys`. No other name starts a tool.
 
-use std::ffi::OsString;
-use std::io::Write;
+use std::env::ArgsOs;
 use std::path::Path;
 use std::process::ExitCode;
 
+use cz_os::out;
+
 const USAGE: &str = "\
-Usage: cz-sys vault ...     The same as cz-vault ...
-       cz-sys tunnel ...    The same as cz-tunnel ...
-";
+Usage: cz-sys TOOL ...    The same as cz-TOOL ...
+TOOL: boot-config, tunnel, vault";
 const WRONG_USAGE: u8 = 2;
+
+type Tool = fn(ArgsOs) -> ExitCode;
+
+fn tool(name: &str) -> Option<Tool> {
+    Some(match name {
+        "boot-config" => |args| cz_boot_config::run(args),
+        "tunnel" => |args| cz_tunnel::run(args),
+        "vault" => |args| cz_vault::run(args),
+        _ => return None,
+    })
+}
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
     let started_as = args.next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
-    match name.to_str() {
-        Some("cz-vault") => cz_vault::run(args),
-        Some("cz-tunnel") => cz_tunnel::run(args),
-        Some("cz-sys") => by_argument(args),
-        _ => {
-            let line = format!("cz-sys: unknown program name {name:?}\n");
-            let _ = std::io::stderr().write_all(line.as_bytes());
-            ExitCode::from(WRONG_USAGE)
+    let word = name.to_str().and_then(|name| name.strip_prefix("cz-"));
+    if word == Some("sys") {
+        return by_argument(args);
+    }
+    match word.and_then(tool) {
+        Some(run) => run(args),
+        None => {
+            out::error(format!("cz-sys: unknown program name {name:?}"));
+            WRONG_USAGE.into()
         }
     }
 }
 
-fn by_argument(mut args: impl Iterator<Item = OsString>) -> ExitCode {
-    let tool = args.next().unwrap_or_default();
-    match tool.to_str() {
-        Some("vault") => cz_vault::run(args),
-        Some("tunnel") => cz_tunnel::run(args),
-        Some("-h" | "--help") => {
-            let _ = std::io::stdout().write_all(USAGE.as_bytes());
-            ExitCode::SUCCESS
-        }
-        _ => {
-            let _ = std::io::stderr().write_all(USAGE.as_bytes());
-            ExitCode::from(WRONG_USAGE)
-        }
+fn by_argument(mut args: ArgsOs) -> ExitCode {
+    let name = args.next().unwrap_or_default();
+    let name = name.to_str().unwrap_or_default();
+    if let Some(run) = tool(name) {
+        return run(args);
     }
+    if matches!(name, "-h" | "--help") {
+        out::line(USAGE);
+        return ExitCode::SUCCESS;
+    }
+    out::error(USAGE);
+    WRONG_USAGE.into()
 }

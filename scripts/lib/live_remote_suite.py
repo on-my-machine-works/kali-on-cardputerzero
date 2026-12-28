@@ -502,12 +502,15 @@ def stage_binaries() -> None:
           and not python_runs("cz-tunnel"),
           f"cz-tunnel {tunnel.get('status')}, and may list the profiles",
           f"cz-tunnel check failed: {tunnel=}, {profiles=}")
-    links = {name: os.path.islink(f"/usr/bin/{name}") and os.readlink(f"/usr/bin/{name}") for name in ("cz-vault", "cz-tunnel")}
-    answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}") for name in links}
+    tools = ("cz-boot-config", "cz-tunnel", "cz-vault")
+    links = {path: os.path.islink(path) and os.readlink(path) for path in (f"/usr/bin/{name}" for name in tools)}
+    answers = {name: json.loads(sh(f"sudo -n /usr/bin/{name} status --json").stdout or "{}")
+               for name in ("cz-tunnel", "cz-vault")}
+    uart = sh("cz-boot-config /boot/firmware/config.txt uart-get").stdout.strip()
     check(st, is_arm64("/usr/bin/cz-sys") and set(links.values()) == {"cz-sys"}
-          and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"],
-          "cz-vault and cz-tunnel are links to cz-sys, an ARM64 program, and sudo runs both",
-          f"cz-sys check failed: {links=}, {answers=}")
+          and "container" in answers["cz-vault"] and "badge" in answers["cz-tunnel"] and uart in ("on", "off"),
+          f"{', '.join(tools)} are links to cz-sys, an ARM64 program, and they work",
+          f"cz-sys check failed: {links=}, {answers=}, {uart=}")
     if sudo_sh("command -v ssh").returncode == 0:
         check(st, True, "An SSH client is there for the ssh tunnel engine")
     else:  # An older image: an OTA update does not add openssh-client.

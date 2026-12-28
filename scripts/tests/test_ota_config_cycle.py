@@ -9,6 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .sys_program import tool
+else:
+    from sys_program import tool
+
 REPO = Path(__file__).resolve().parents[2]
 ROOTFS = REPO / "overlays/rootfs"
 CZ_OTA = REPO / "scripts/cz-ota"
@@ -169,8 +174,8 @@ class DirtyConfigCycleTests(unittest.TestCase):
             'ROLLBACK_DIR="$STATE_DIR/rollback"\nINSTALLED_FILES="$STATE_DIR/installed.files"\n'
             'SAVED_LIST="$STATE_DIR/saved-configs.list"\n' + OTA + body
         )
-        res = subprocess.run(["bash", "-c", script], env={**os.environ, "CZ_OTA_ROOT": str(self.root)},
-                             capture_output=True, text=True)
+        env = {**os.environ, "CZ_OTA_ROOT": str(self.root), "CZ_BOOT_CONFIG": tool("cz-boot-config")}
+        res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout
 

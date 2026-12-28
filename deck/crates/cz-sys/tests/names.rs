@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_cz-sys");
-const USAGE: &str = "Usage: cz-sys vault ...";
+const USAGE: &str = "Usage: cz-sys TOOL ...";
 const VAULT: &str = "cz-vault - Keep ~/captures";
 const TUNNEL: &str = "cz-tunnel - Scenes for proxies";
 

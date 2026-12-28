@@ -1,0 +1,12 @@
+[package]
+name = "cz-boot-config"
+description = "The managed block of a Raspberry Pi config.txt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cz-os = { workspace = true }

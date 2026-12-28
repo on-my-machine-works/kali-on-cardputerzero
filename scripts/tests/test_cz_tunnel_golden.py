@@ -20,9 +20,9 @@ import time
 import unittest
 
 if __package__:
-    from .tunnel_program import cz_tunnel
+    from .sys_program import tool
 else:
-    from tunnel_program import cz_tunnel
+    from sys_program import tool
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).parent / "data" / "cz-tunnel"
@@ -582,7 +582,7 @@ class Sandbox:
         else:
             (self.base / "run" / ".net_ops.jsonl").unlink(missing_ok=True)
             r = subprocess.run(
-                [cz_tunnel(), *(self.here(a) for a in step["args"])],
+                [tool("cz-tunnel"), *(self.here(a) for a in step["args"])],
                 env=self.env,
                 input=step.get("stdin", ""),
                 capture_output=True,
@@ -642,7 +642,7 @@ class GoldenTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cz_tunnel()
+        tool("cz-tunnel")
 
     def test_every_scenario_gives_the_recorded_files(self) -> None:
         with ThreadPoolExecutor(max_workers=4) as pool:

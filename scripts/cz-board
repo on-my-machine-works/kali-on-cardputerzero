@@ -25,7 +25,7 @@ I2C_NODE="$ROOT/sys/firmware/devicetree/base/soc/i2c@7e804000"
 SOUND_NODE="$ROOT/sys/firmware/devicetree/base/sound"
 KEYPAD=1-0034
 KEYPAD_DRIVER="$ROOT/sys/bus/i2c/drivers/tca8418_keypad"
-BOOT_CONFIG="$(dirname "$(readlink -f "$0")")/cz-boot-config"
+BOOT_CONFIG="${CZ_BOOT_CONFIG:-/usr/bin/cz-boot-config}"
 CARD=ES8389Audio
 
 die() { echo "cz-board: $*" >&2; exit 1; }

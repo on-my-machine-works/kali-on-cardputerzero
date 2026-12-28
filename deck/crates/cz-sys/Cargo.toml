@@ -1,6 +1,6 @@
 [package]
 name = "cz-sys"
-description = "One program for cz-vault and cz-tunnel"
+description = "One program for the system tools"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,8 @@ publish.workspace = true
 test-faults = ["cz-tunnel/test-faults"]
 
 [dependencies]
+cz-boot-config = { path = "../cz-boot-config" }
+cz-os = { workspace = true }
 cz-tunnel = { path = "../cz-tunnel" }
 cz-vault = { path = "../cz-vault" }
 
