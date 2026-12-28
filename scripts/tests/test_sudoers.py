@@ -8,6 +8,11 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from .sys_program import tool
+else:
+    from sys_program import tool
+
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = ROOT / "overlays/etc/sudoers.d/czctl-helpers"
 INSTALLER = ROOT / "installer/libexec/kali-cz-engine.sh"
@@ -65,9 +70,12 @@ ALLOWED = [
 RESTRICTED = [
     "cz-vault", "cz-vault init --size-mb 256", "cz-vault passwd", "cz-vault reset --delete-data",
     "cz-vault status", "cz-vault lock --forced",
-    # Both names start cz-sys, and each keeps its own arguments.
-    "cz-sys", "cz-sys vault open", "cz-sys tunnel down", "cz-vault down", "cz-vault tunnel down",
-    "cz-tunnel lock", "cz-tunnel vault open",
+    # All these names start cz-sys, and each keeps its own arguments.
+    "cz-sys", "cz-sys vault open", "cz-sys tunnel down", "cz-sys stealth off", "cz-sys usb-gadget off",
+    "cz-vault down", "cz-vault tunnel down", "cz-vault off", "cz-tunnel lock", "cz-tunnel vault open", "cz-tunnel off",
+    "cz-stealth", "cz-stealth hotspot", "cz-stealth apply", "cz-stealth toggle", "cz-share on", "cz-share net",
+    "cz-share _refresh", "cz-share new-psk", "cz-usb-gadget psk", "cz-flipper-gadget lock", "cz-boot-config off",
+    "cz-boot-config /boot/firmware/config.txt uart on",
     "cz-timesync", "cz-timesync --apply-utc -1", "cz-timesync --apply-utc 123",
     "cz-timesync --apply-utc 17978481000",
     "timedatectl", "timedatectl set-timezone ../../etc/shadow", "timedatectl set-timezone -H root@192.0.2.1",
@@ -156,6 +164,32 @@ class Sudoers(unittest.TestCase):
 
     def test_standalone_rules(self):
         self.assertEqual(commands(BOOT_RULE), [f'{d}/cz-boot-stock ""' for d in ("/usr/bin", "/usr/local/bin")])
+
+
+@unittest.skipIf(os.geteuid() == 0, "a tool with the right arguments would start its work")
+class OneProgram(unittest.TestCase):
+    """sudo-rs follows the links, so there a rule for one name could count for each name of cz-sys."""
+
+    # Two of the names are the same tool.
+    TOOLS = {"cz-flipper-gadget": "cz-usb-gadget", **{name: name for name in (
+        "cz-boot-config", "cz-share", "cz-stealth", "cz-tunnel", "cz-usb-gadget", "cz-vault")}}
+    ASKS_FOR_ROOT = ("cz-share", "cz-stealth", "cz-usb-gadget")
+
+    def test_a_tool_refuses_what_only_another_tool_may_do(self):
+        requests = [request.partition(" ") for request in ALLOWED]
+        allowed = {(self.TOOLS[name], args) for name, _, args in requests if name in self.TOOLS}
+        for name, same in self.TOOLS.items():
+            for args in sorted({args for _, args in allowed}):
+                with self.subTest(name, args=args):
+                    done = subprocess.run([tool(name), *args.split()], env={"PATH": "/nonexistent"},
+                                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                    said = done.stderr or done.stdout
+                    is_refused = done.returncode != 0 and (
+                        said.startswith(("Usage: ", f"{same} - ")) or "Unknown command" in said)
+                    self.assertEqual(is_refused, (same, args) not in allowed, said)
+                    if not is_refused and same in self.ASKS_FOR_ROOT:
+                        # The path in sudoers, not the one that started it.
+                        self.assertIn(f"Run it as root: sudo /usr/bin/{same} ", said)
 
 
 class Updates(unittest.TestCase):
