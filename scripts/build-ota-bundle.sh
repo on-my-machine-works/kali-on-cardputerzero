@@ -16,6 +16,7 @@ PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
 KMOD_DIR="${PREBUILT_KMOD_DIR:-$REPO_ROOT/work/prebuilt-kmod}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/output/ota}"
 PUBKEY_FILE="$REPO_ROOT/overlays/ota/ota-pub.pem"
+source "$SCRIPT_DIR/lib/drivers.sh"
 
 REBUILD=0
 for arg in "$@"; do
@@ -52,6 +53,12 @@ fi
 
 ARCHIVE_NAME="kali-cz-ota-${OTA_VERSION}-arm64.tar.xz"
 OTA_DOWNLOAD_URL="${OTA_DOWNLOAD_URL:-https://github.com/${OTA_REPO}/releases/download/${OTA_VERSION}/${ARCHIVE_NAME}}"
+
+for m in "${BOARD_DRIVERS[@]}"; do
+    check_driver "$KMOD_DIR/$OTA_KERNEL_ABI/$m.ko" "$OTA_KERNEL_ABI"
+done
+POWERFAIL_VERSION="$(powerfail_version "$REPO_ROOT/src/powerfail_suo.c")"
+check_driver "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" "$OTA_KERNEL_ABI" "$POWERFAIL_VERSION"
 
 need_build="$REBUILD"
 for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
@@ -307,12 +314,6 @@ install -m 644 "$REPO_ROOT/src/powerfail_suo.c" "$PAYLOAD/usr/share/czctl/ota-to
 
 # The board drivers, as plain files: cz-ota backs up and restores them like any other.
 # powerfail_suo.ko is not among them, update-powerfail-kmod.sh loads it without a restart.
-for m in tca8418_keypad_m5stack panel-mipi-dbi-m m5ioe1 m5_bq27xxx_battery m5_bq27xxx_battery_i2c; do
-    if [[ "$(modinfo -F vermagic "$KMOD_DIR/$OTA_KERNEL_ABI/$m.ko" 2>/dev/null)" != "$OTA_KERNEL_ABI "* ]]; then
-        echo "ERROR: no $m.ko for $OTA_KERNEL_ABI in $KMOD_DIR (run build.sh's drivers stage first)" >&2
-        exit 1
-    fi
-done
 mkdir -p "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra" "$PAYLOAD/etc/modprobe.d" "$PAYLOAD/etc/udev/rules.d"
 install -m 644 "$KMOD_DIR/$OTA_KERNEL_ABI/"*.ko "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra/"
 rm -f "$PAYLOAD/usr/lib/modules/$OTA_KERNEL_ABI/extra/powerfail_suo.ko"
@@ -320,13 +321,9 @@ install -m 644 "$KMOD_DIR/udev/"*.rules "$PAYLOAD/etc/udev/rules.d/"
 install -D -m 644 "$KMOD_DIR/cardputerzero,st7789v_lcd.bin" "$PAYLOAD/usr/lib/firmware/cardputerzero,st7789v_lcd.bin"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/modprobe.d/cz-battery.conf" "$PAYLOAD/etc/modprobe.d/cz-battery.conf"
 
-# Stage prebuilt powerfail_suo.ko (when built earlier in the release pipeline) & 150 ms DT overlay
-mkdir -p "$PAYLOAD/usr/share/czctl/ota-tools/kmod"
-if [[ -f "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" ]]; then
-    mkdir -p "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI"
-    install -m 644 "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" \
-        "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI/powerfail_suo.ko"
-fi
+# Stage prebuilt powerfail_suo.ko & 150 ms DT overlay
+install -D -m 644 "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" \
+    "$PAYLOAD/usr/share/czctl/ota-tools/kmod/$OTA_KERNEL_ABI/powerfail_suo.ko"
 if [[ -f "$KMOD_DIR/cardputerzero-v5-overlay.dtbo" ]]; then
     install -m 644 "$KMOD_DIR/cardputerzero-v5-overlay.dtbo" \
         "$PAYLOAD/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo"
@@ -383,7 +380,8 @@ fi
 # 1. Fast path (<0.5 s): matching prebuilt .ko shipped in the signed OTA bundle
 if [[ -f "$PREBUILT_KO" ]]; then
     vmagic="$(modinfo -F vermagic "$PREBUILT_KO" 2>/dev/null || true)"
-    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO")" == 3 ]]; then
+    want_version="$(sed -nE 's/^MODULE_VERSION\("([0-9]+)"\);$/\1/p' "$SRC")"
+    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO")" == "$want_version" ]]; then
         install -m 644 "$PREBUILT_KO" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
         depmod -a "$KVER" 2>/dev/null || true
         modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true

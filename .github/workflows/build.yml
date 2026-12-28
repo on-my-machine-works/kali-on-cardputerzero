@@ -128,7 +128,7 @@ jobs:
           chmod +x scripts/lint-linux-policy.sh
           ./scripts/lint-linux-policy.sh
           shell_files=(build.sh overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync)
-          for f in scripts/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
+          for f in scripts/* scripts/lib/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
           shellcheck -S error "${shell_files[@]}"
           python3 -I scripts/ci/check_crate_notices.py
           CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --locked --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland

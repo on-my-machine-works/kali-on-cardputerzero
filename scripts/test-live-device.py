@@ -502,7 +502,9 @@ def stage_binaries() -> None:
     for path, mode in (("/usr/bin/cz-sys", 0o755), (wants, 0o644)):
         info = os.stat(path)
         tools &= (info.st_uid, info.st_gid, info.st_mode & 0o777) == (0, 0, mode)
-    tools &= sh("cat /sys/module/powerfail_suo/version").stdout.strip() == "3"
+    source = sh("cat /usr/share/czctl/ota-tools/powerfail_suo.c").stdout
+    loaded = sh("cat /sys/module/powerfail_suo/version").stdout.split()
+    tools &= len(loaded) == 1 and re.findall(r'^MODULE_VERSION\("(\d+)"\);$', source, re.M) == loaded
     tools &= sh("pgrep -x cz-vault").returncode == 1
     check(
         st,
