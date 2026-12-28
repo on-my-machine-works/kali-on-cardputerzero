@@ -277,38 +277,33 @@ pub struct FerryFileEntry {
     pub oversized: bool,
     pub active_session_item: bool,
     pub is_note: bool,
+    pub in_ram: bool,
     pub modified_unix: u64,
 }
 
-/// The active session's files first, then notes.
-pub fn discover_captures_in(
-    captures_root: &Path,
-    hub_path: &Path,
-    check_sys_vault: bool,
-) -> Result<Vec<FerryFileEntry>, SessionError> {
-    if check_sys_vault {
-        cz_hub::vault::check().map_err(|e| {
-            if session::is_vault_locked_io(&e) {
-                SessionError::VaultLocked
-            } else {
-                SessionError::Io(e)
-            }
-        })?;
+fn walk_ferry_tree(
+    root: &Path,
+    active_prefix: Option<&str>,
+    in_ram: bool,
+    bail_on_locked: bool,
+    entries: &mut Vec<FerryFileEntry>,
+) -> Result<(), SessionError> {
+    if !root.exists() {
+        return Ok(());
     }
-    if !captures_root.exists() {
-        return Ok(Vec::new());
+    if fs::symlink_metadata(root).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+        return Ok(());
     }
-    let active = session::active_session_in(hub_path);
-    let active_prefix = active.as_deref().map(|s| format!("sessions/{s}/"));
-    let mut entries = Vec::new();
-    let mut stack = vec![(captures_root.to_path_buf(), 0usize)];
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         if depth > MAX_WALK_DEPTH || entries.len() >= MAX_BROWSE_ENTRIES {
             break;
         }
         let rd = match fs::read_dir(&dir) {
             Ok(rd) => rd,
-            Err(e) if session::is_vault_locked_io(&e) => return Err(SessionError::VaultLocked),
+            Err(e) if bail_on_locked && session::is_vault_locked_io(&e) => {
+                return Err(SessionError::VaultLocked);
+            }
             Err(_) => continue,
         };
         for item in rd.flatten() {
@@ -330,7 +325,7 @@ pub fn discover_captures_in(
                 }
             } else if meta.is_file() {
                 let rel_display = path
-                    .strip_prefix(captures_root)
+                    .strip_prefix(root)
                     .unwrap_or(&path)
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy())
@@ -340,7 +335,7 @@ pub fn discover_captures_in(
                 let size = meta.len();
                 let oversized = size > MAX_FERRY_BYTES as u64;
                 let active_session_item =
-                    active_prefix.as_deref().is_some_and(|p| rel_display.starts_with(p));
+                    !in_ram && active_prefix.is_some_and(|p| rel_display.starts_with(p));
                 let is_note = rel_display.contains("/notes/") || rel_display.starts_with("notes/");
                 let modified_unix = meta
                     .modified()
@@ -356,27 +351,33 @@ pub fn discover_captures_in(
                     oversized,
                     active_session_item,
                     is_note,
+                    in_ram,
                     modified_unix,
                 });
             }
         }
     }
+    Ok(())
+}
 
+fn sort_ferry_entries(entries: &mut [FerryFileEntry]) {
     let priority = |e: &FerryFileEntry| -> u8 {
         if e.oversized {
-            if e.active_session_item {
-                4
-            } else {
+            if e.active_session_item || e.in_ram {
                 5
+            } else {
+                6
             }
         } else if e.active_session_item && e.is_note {
             0
         } else if e.active_session_item {
             1
-        } else if e.is_note {
+        } else if e.in_ram {
             2
-        } else {
+        } else if e.is_note {
             3
+        } else {
+            4
         }
     };
     entries.sort_by(|a, b| {
@@ -385,6 +386,67 @@ pub fn discover_captures_in(
             .then_with(|| b.modified_unix.cmp(&a.modified_unix))
             .then_with(|| a.rel_display.cmp(&b.rel_display))
     });
+}
+
+/// Discovers staged RAM loot when locked, or persisted captures plus any remaining RAM loot when open.
+pub fn discover_ferry_with_loot(
+    captures_root: &Path,
+    loot_root: &Path,
+    hub_path: &Path,
+    check_sys_vault: bool,
+) -> Result<(Vec<FerryFileEntry>, bool), SessionError> {
+    let locked = if check_sys_vault {
+        cz_hub::loot::is_vault_locked()
+    } else {
+        std::env::var("CZ_MOCK_VAULT").ok().is_some_and(|v| v.trim().eq_ignore_ascii_case("locked"))
+    };
+    let mut entries = Vec::new();
+    if locked {
+        walk_ferry_tree(loot_root, None, true, false, &mut entries)?;
+        sort_ferry_entries(&mut entries);
+        return Ok((entries, true));
+    }
+    let active = session::active_session_in(hub_path);
+    let active_prefix = active.as_deref().map(|s| format!("sessions/{s}/"));
+    match walk_ferry_tree(captures_root, active_prefix.as_deref(), false, true, &mut entries) {
+        Ok(()) => {
+            if loot_root != captures_root {
+                let _ = walk_ferry_tree(loot_root, None, true, false, &mut entries);
+            }
+            sort_ferry_entries(&mut entries);
+            Ok((entries, false))
+        }
+        Err(SessionError::VaultLocked) => {
+            entries.clear();
+            walk_ferry_tree(loot_root, None, true, false, &mut entries)?;
+            sort_ferry_entries(&mut entries);
+            Ok((entries, true))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The active session's files first, then notes.
+#[cfg(test)]
+pub fn discover_captures_in(
+    captures_root: &Path,
+    hub_path: &Path,
+    check_sys_vault: bool,
+) -> Result<Vec<FerryFileEntry>, SessionError> {
+    if check_sys_vault {
+        cz_hub::vault::check().map_err(|e| {
+            if session::is_vault_locked_io(&e) {
+                SessionError::VaultLocked
+            } else {
+                SessionError::Io(e)
+            }
+        })?;
+    }
+    let active = session::active_session_in(hub_path);
+    let active_prefix = active.as_deref().map(|s| format!("sessions/{s}/"));
+    let mut entries = Vec::new();
+    walk_ferry_tree(captures_root, active_prefix.as_deref(), false, true, &mut entries)?;
+    sort_ferry_entries(&mut entries);
     Ok(entries)
 }
 
@@ -638,6 +700,7 @@ impl QrFerryScreen {
                     oversized: false,
                     active_session_item: true,
                     is_note: true,
+                    in_ram: false,
                     modified_unix: 20,
                 },
                 FerryFileEntry {
@@ -648,6 +711,7 @@ impl QrFerryScreen {
                     oversized: false,
                     active_session_item: true,
                     is_note: false,
+                    in_ram: false,
                     modified_unix: 19,
                 },
                 FerryFileEntry {
@@ -658,6 +722,7 @@ impl QrFerryScreen {
                     oversized: true,
                     active_session_item: false,
                     is_note: false,
+                    in_ram: false,
                     modified_unix: 10,
                 },
             ];
@@ -666,18 +731,13 @@ impl QrFerryScreen {
             return;
         }
         let (captures_root, check_sys_vault) = session::default_captures_root();
+        let loot_root = cz_hub::loot::tmpfs_base();
         let hub_path = session::default_hub_path();
-        match discover_captures_in(&captures_root, &hub_path, check_sys_vault) {
-            Ok(list) => {
-                self.vault_locked = false;
+        match discover_ferry_with_loot(&captures_root, &loot_root, &hub_path, check_sys_vault) {
+            Ok((list, locked)) => {
+                self.vault_locked = locked;
                 self.entries = list;
                 self.selected = self.selected.min(self.entries.len().saturating_sub(1));
-            }
-            Err(SessionError::VaultLocked) => {
-                self.vault_locked = true;
-                self.entries.clear();
-                self.selected = 0;
-                self.notice = Some("VAULT LOCKED".into());
             }
             Err(e) => {
                 self.notice = Some(e.to_string());
@@ -721,7 +781,7 @@ impl QrFerryScreen {
     }
 
     fn header_row_count(&self) -> usize {
-        if self.notice.is_some() || self.vault_locked {
+        if self.notice.is_some() {
             2
         } else {
             1
@@ -762,27 +822,32 @@ impl QrFerryScreen {
             dim,
         };
         let mut out = Vec::new();
-        out.push(make(
-            0,
-            &format!("Captures (<=4KB, {})", self.density.short_label()),
-            &format!("{} file(s)", self.entries.len()),
-            false,
-        ));
-        if self.vault_locked {
-            out.push(make(3, "VAULT LOCKED - unlock Storage Vault", "", false));
-            return out;
-        }
+        let title = if self.vault_locked {
+            format!("RAM Loot [TMP] (<=4KB, {})", self.density.short_label())
+        } else {
+            format!("Captures (<=4KB, {})", self.density.short_label())
+        };
+        out.push(make(0, &title, &format!("{} file(s)", self.entries.len()), false));
         let room = i32::from(flipper_ui::PANEL_W) - 2 * MARGIN_H - 8;
         if let Some(msg) = &self.notice {
             out.push(make(3, &fit_in(&ROW, &ascii(msg), room), "", false));
         }
         if self.entries.is_empty() {
-            out.push(make(3, "No files found under ~/captures/", "", true));
+            let empty = if self.vault_locked {
+                "Vault locked; no RAM loot in cz-loot/"
+            } else {
+                "No files found under ~/captures/"
+            };
+            out.push(make(3, empty, "", true));
             return out;
         }
         for entry in &self.entries {
-            let prefix = if entry.oversized {
+            let prefix = if entry.oversized && entry.in_ram {
+                "[>4KB TMP] "
+            } else if entry.oversized {
                 "[>4KB] "
+            } else if entry.in_ram {
+                "[TMP] "
             } else if entry.active_session_item && entry.is_note {
                 "[NOTE] "
             } else if entry.active_session_item {
@@ -843,7 +908,20 @@ impl QrFerryScreen {
             self.dirty.set(true);
             return;
         }
-        let bytes = match fs::read(&entry.path) {
+        let read_res = {
+            use std::io::Read;
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&entry.path)
+                .and_then(|mut f| {
+                    let mut buf = Vec::new();
+                    f.read_to_end(&mut buf)?;
+                    Ok(buf)
+                })
+        };
+        let bytes = match read_res {
             Ok(b) => b,
             Err(e) if session::is_vault_locked_io(&e) => {
                 self.vault_locked = true;
@@ -857,7 +935,9 @@ impl QrFerryScreen {
                 return;
             }
         };
-        let tag = if entry.active_session_item {
+        let tag = if entry.in_ram {
+            "[TMP]"
+        } else if entry.active_session_item {
             "[SESS]"
         } else if entry.is_note {
             "[NOTE]"
@@ -1130,6 +1210,7 @@ mod tests {
             oversized: true,
             active_session_item: false,
             is_note: false,
+            in_ram: false,
             modified_unix: 0,
         }];
         screen.selected = 0;
@@ -1228,6 +1309,43 @@ mod tests {
         assert!(list[4].oversized);
         assert!(!list[0].oversized);
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locked_vault_browses_ram_loot_and_unlocked_merges_unadopted_loot() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = ENV_LOCK.lock().unwrap();
+
+        let root = tmp_dir("locked-loot");
+        let caps = root.join("captures");
+        let loot = root.join("cz-loot");
+        let hub_path = root.join("cz-targets.json");
+        fs::create_dir_all(caps.join("cz-nfc")).unwrap();
+        fs::create_dir_all(loot.join("cz-nfc")).unwrap();
+        fs::create_dir_all(loot.join("cz-radio")).unwrap();
+
+        fs::write(caps.join("cz-nfc/persisted.nfc"), b"Filetype: Flipper NFC device\n").unwrap();
+        fs::write(loot.join("cz-nfc/staged.nfc"), b"Filetype: Flipper NFC device\n").unwrap();
+        fs::write(loot.join("cz-radio/.half.tmp.123"), b"partial").unwrap();
+
+        std::env::set_var("CZ_MOCK_VAULT", "locked");
+        let (locked_list, is_locked) =
+            discover_ferry_with_loot(&caps, &loot, &hub_path, false).unwrap();
+        assert!(is_locked);
+        assert_eq!(locked_list.len(), 1);
+        assert!(locked_list[0].in_ram);
+        assert_eq!(locked_list[0].file_name, "staged.nfc");
+
+        std::env::set_var("CZ_MOCK_VAULT", "open");
+        let (open_list, is_locked) =
+            discover_ferry_with_loot(&caps, &loot, &hub_path, false).unwrap();
+        assert!(!is_locked);
+        assert_eq!(open_list.len(), 2);
+        assert!(open_list[0].in_ram && open_list[0].file_name == "staged.nfc");
+        assert!(!open_list[1].in_ram && open_list[1].file_name == "persisted.nfc");
+
+        std::env::remove_var("CZ_MOCK_VAULT");
         fs::remove_dir_all(root).unwrap();
     }
 }
