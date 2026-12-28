@@ -120,8 +120,16 @@ fn wardrive_progressive_screens_and_csv() {
         !active_note.exists(),
         "stopping recording clears active note"
     );
-    assert_eq!(fs::read_dir(tmpfs.join("cz-wardrive")).unwrap().count(), 1);
+    let ram_names: Vec<String> = fs::read_dir(tmpfs.join("cz-wardrive"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(ram_names.len(), 2, "expected WiGLE CSV and GPX in RAM loot: {ram_names:?}");
+    assert!(ram_names.iter().any(|n| n.ends_with(".wiglecsv")));
+    assert!(ram_names.iter().any(|n| n.ends_with(".gpx")));
     assert!(!captures.join("cz-wardrive").exists());
+    assert!(!captures.join("wardrive").exists());
 
     fs::write(&hidden_note, "").unwrap();
     assert!(

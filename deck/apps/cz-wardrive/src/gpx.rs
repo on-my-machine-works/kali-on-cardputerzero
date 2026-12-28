@@ -1,17 +1,16 @@
 //! GPX 1.1 track export alongside WiGLE CSV v1.4.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use cz_cap::atomic_write_private;
 use cz_cap::gpsd::{format_utc_rfc3339, parse_rfc3339_utc};
-use cz_kit::system::{is_vault_locked_error, try_captures_dir, CapturePathError};
+use cz_cap::loot::{self, LootDir};
+use cz_kit::system::{is_vault_locked_error, CapturePathError};
 use serde::{Deserialize, Serialize};
 
 use crate::parse::Sighting;
 
-pub const CAPTURES_SUBDIR: &str = "wardrive";
+pub const CAPTURES_SUBDIR: &str = "cz-wardrive";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackPoint {
@@ -148,54 +147,27 @@ pub fn write_gpx_track(
     track_name: &str,
     points: &[TrackPoint],
 ) -> Result<PathBuf, CapturePathError> {
-    fs::create_dir_all(dir).map_err(map_io_err)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(map_io_err)?;
-
     let filename = format!("wardrive_{stamp}.gpx");
-    let final_path = dir.join(&filename);
-    let tmp_path = dir.join(format!(".{filename}.tmp.{}", std::process::id()));
     let body = format_gpx_track(track_name, points);
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp_path)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-        fs::rename(&tmp_path, &final_path)?;
-        fs::set_permissions(&final_path, fs::Permissions::from_mode(0o600))?;
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(map_io_err(err));
-    }
-    Ok(final_path)
+    atomic_write_private(dir, &filename, body.as_bytes()).map_err(map_io_err)
 }
 
 pub fn export_gpx_track(
     stamp: &str,
     track_name: &str,
     points: &[TrackPoint],
-) -> Result<PathBuf, CapturePathError> {
-    let dir = try_captures_dir(CAPTURES_SUBDIR)?;
-    write_gpx_track(&dir, stamp, track_name, points)
+) -> Result<(PathBuf, LootDir), CapturePathError> {
+    let dir = loot::resolve(CAPTURES_SUBDIR).map_err(map_io_err)?;
+    let path = write_gpx_track(&dir.path, stamp, track_name, points)?;
+    Ok((path, dir))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parse::RadioType;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn serializes_valid_gpx_11_with_elevation_and_utc_time() {
@@ -287,14 +259,19 @@ mod tests {
         let base = std::env::temp_dir().join(format!("cz-wardrive-gpx-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let cap_root = base.join("captures");
+        let tmp_root = base.join("tmp-loot");
         let hub_path = base.join("cz-targets.json");
         fs::create_dir_all(&base).unwrap();
         fs::write(&hub_path, r#"{"active_session":"field-gpx"}"#).unwrap();
 
         let prev_cap = std::env::var_os("CZ_CAPTURES_DIR");
+        let prev_tmp = std::env::var_os("CZ_LOOT_TMPFS_DIR");
         let prev_hub = std::env::var_os("CZ_HUB_PATH");
+        let prev_vault = std::env::var_os("CZ_MOCK_VAULT");
         std::env::set_var("CZ_CAPTURES_DIR", &cap_root);
+        std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmp_root);
         std::env::set_var("CZ_HUB_PATH", &hub_path);
+        std::env::set_var("CZ_MOCK_VAULT", "open");
 
         let points = vec![TrackPoint {
             lat: 37.7749,
@@ -303,10 +280,11 @@ mod tests {
             time: Some("2026-12-21T10:15:00Z".into()),
             name: None,
         }];
-        let path = export_gpx_track("20261221-101500", "session-track", &points).unwrap();
+        let (path, loot_dir) = export_gpx_track("20261221-101500", "session-track", &points).unwrap();
+        assert_eq!(loot_dir.mode, cz_cap::StorageMode::Vault);
         assert_eq!(
             path,
-            cap_root.join("sessions/field-gpx/artifacts/wardrive/wardrive_20261221-101500.gpx")
+            cap_root.join("sessions/field-gpx/artifacts/cz-wardrive/wardrive_20261221-101500.gpx")
         );
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -322,13 +300,34 @@ mod tests {
             "no temporary file should remain after rename"
         );
 
+        std::env::set_var("CZ_MOCK_VAULT", "locked");
+        let (locked_path, locked_dir) =
+            export_gpx_track("20261221-101600", "locked-track", &points).unwrap();
+        assert_eq!(locked_dir.mode, cz_cap::StorageMode::TmpfsFallback);
+        assert_eq!(
+            locked_path,
+            tmp_root.join("cz-wardrive/wardrive_20261221-101600.gpx")
+        );
+        assert_eq!(
+            fs::metadata(&locked_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
         match prev_cap {
             Some(v) => std::env::set_var("CZ_CAPTURES_DIR", v),
             None => std::env::remove_var("CZ_CAPTURES_DIR"),
         }
+        match prev_tmp {
+            Some(v) => std::env::set_var("CZ_LOOT_TMPFS_DIR", v),
+            None => std::env::remove_var("CZ_LOOT_TMPFS_DIR"),
+        }
         match prev_hub {
             Some(v) => std::env::set_var("CZ_HUB_PATH", v),
             None => std::env::remove_var("CZ_HUB_PATH"),
+        }
+        match prev_vault {
+            Some(v) => std::env::set_var("CZ_MOCK_VAULT", v),
+            None => std::env::remove_var("CZ_MOCK_VAULT"),
         }
         let _ = fs::remove_dir_all(&base);
     }

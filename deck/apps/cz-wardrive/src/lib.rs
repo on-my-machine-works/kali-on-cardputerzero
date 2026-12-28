@@ -607,11 +607,16 @@ impl Inner {
             Err(e) => self.model.toast = cz_kit::fit(&format!("Save: {e}"), 24),
         }
         self.model.loot = Some(dir);
-        if last && !self.model.vault_locked() {
+        if last {
             let points = self.model.track_points();
             if !points.is_empty() {
                 let name = format!("cz-wardrive {}", self.record_stamp);
-                let line = match gpx::export_gpx_track(&self.record_stamp, &name, &points) {
+                let line = match gpx::write_gpx_track(
+                    &self.model.loot.as_ref().unwrap().path,
+                    &self.record_stamp,
+                    &name,
+                    &points,
+                ) {
                     Ok(path) => format!("wrote {}", path.display()),
                     Err(e) => format!("gpx err: {e}"),
                 };
@@ -947,8 +952,14 @@ impl Inner {
         let stamp = cz_kit::system::stamp_now();
         let track_name = format!("cz-wardrive {stamp}");
         match gpx::export_gpx_track(&stamp, &track_name, &points) {
-            Ok(path) => {
-                self.model.toast = format!("Saved GPX ({})", points.len());
+            Ok((path, dir)) => {
+                let suffix = if dir.mode == StorageMode::TmpfsFallback {
+                    " [TMP]"
+                } else {
+                    ""
+                };
+                self.model.loot = Some(dir);
+                self.model.toast = format!("Saved GPX ({}){suffix}", points.len());
                 self.model.push_log(format!("wrote {}", path.display()));
             }
             Err(e) => {
