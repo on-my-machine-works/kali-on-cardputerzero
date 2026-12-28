@@ -52,6 +52,8 @@ struct Inner {
     i2c_job: Option<Job>,
     rails: RailWorker,
     rail_poll: Poll,
+    /// Counts the UART sessions, as the last events of a closed one still arrive.
+    uart_run: u64,
     toast_timer: slint::Timer,
     shown_toast: String,
 }
@@ -66,6 +68,14 @@ fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
 
 fn post(msg: Msg) {
     let _ = slint::invoke_from_event_loop(move || deliver(msg));
+}
+
+fn post_uart(run: u64, ev: uart::UartEvent) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if with(|i| i.uart_run == run).unwrap_or(false) {
+            deliver(Msg::Uart(ev));
+        }
+    });
 }
 
 fn deliver(msg: Msg) {
@@ -87,6 +97,7 @@ impl Inner {
     }
 
     fn stop_uart(&mut self) {
+        self.uart_run += 1;
         take_and_close_active_uart();
     }
 
@@ -201,7 +212,9 @@ impl Inner {
                 }
                 Effect::StartUart { dev, fixed_baud } => {
                     self.stop_uart();
-                    match UartSession::start(dev.clone(), fixed_baud, |ev| post(Msg::Uart(ev))) {
+                    let run = self.uart_run;
+                    match UartSession::start(dev.clone(), fixed_baud, move |ev| post_uart(run, ev))
+                    {
                         Ok(session) => {
                             if let Ok(mut guard) = ACTIVE_UART_CLOSE.lock() {
                                 *guard = Some(session);
@@ -231,7 +244,7 @@ impl Inner {
                 }
                 Effect::Publish(target) => {
                     if let Err(e) = self.hub.push(target) {
-                        self.model.toast = cz_kit::fit(&format!("Hub: {e}"), 24);
+                        self.model.toast = format!("Hub: {e}");
                     }
                 }
                 Effect::SaveReport { prefix, json } => {
@@ -288,6 +301,7 @@ impl App {
                 i2c_job: None,
                 rails: RailWorker::start(post),
                 rail_poll: Poll::default(),
+                uart_run: 0,
                 toast_timer: slint::Timer::default(),
                 shown_toast: String::new(),
             })

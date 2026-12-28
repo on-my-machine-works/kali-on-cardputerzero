@@ -66,6 +66,13 @@ pub struct UartPortInfo {
     pub kind_label: String,
 }
 
+impl UartPortInfo {
+    /// Whether it is on USB, so not on pins that I2C or a Cap also use.
+    pub fn on_usb(&self) -> bool {
+        self.name.starts_with("ttyUSB") || self.name.starts_with("ttyACM")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedUartPort {
     pub path: String,

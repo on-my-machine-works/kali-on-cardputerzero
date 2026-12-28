@@ -284,11 +284,12 @@ impl Model {
     }
 
     fn switch_to_i2c(&mut self, out: &mut Vec<Effect>) {
-        if self.uart_scanning {
+        // The pins of the header and of the Grove port are for I2C now.
+        if !self.current_uart().is_some_and(UartPortInfo::on_usb) {
             self.uart_scanning = false;
             self.uart_testing_baud = None;
+            out.push(Effect::StopUart);
         }
-        out.push(Effect::StopUart);
         self.view = View::I2c;
         out.push(Effect::RefreshArb);
     }
@@ -705,9 +706,9 @@ impl Model {
                     } else {
                         self.uart_idx = 0;
                         if self.uart_scanning {
-                            self.uart_scanning = false;
                             out.push(Effect::StopUart);
                         }
+                        self.reset_uart_session_state();
                     }
                 } else {
                     self.uart_idx = 0;
@@ -822,7 +823,7 @@ impl Model {
                     (Ok(()), Rail::Ext5v) => format!("14P 5V {}", on_off(on)),
                     (Err(RailError::Busy(_)), _) => "Locked: Cap in use".into(),
                     (Err(RailError::Bus(fault)), _) => fault.to_string(),
-                    (Err(RailError::Io(e)), _) => cz_kit::fit(&e, 24),
+                    (Err(RailError::Io(e)), _) => e,
                 };
                 out.push(Effect::ReadRails);
             }
@@ -830,16 +831,13 @@ impl Model {
                 self.toast = match result {
                     Ok(path) => {
                         let name = path.rsplit('/').next().unwrap_or(&path);
-                        format!("Saved {}", cz_kit::fit(name, 11))
+                        format!("Saved {name}")
                     }
-                    Err(msg) => cz_kit::system::save_error("Save", &msg, 24),
+                    Err(msg) => cz_kit::system::save_error("Save", &msg, 40),
                 };
             }
             Msg::TioResult { result } => {
-                self.toast = match result {
-                    Ok(msg) => msg,
-                    Err(msg) => cz_kit::fit(&msg, 24),
-                };
+                self.toast = result.unwrap_or_else(|why| why);
             }
         }
         self.uart_detail_nav.set_len(self.uart_detail_items().len());
@@ -1627,6 +1625,57 @@ mod tests {
             assert!(press(&mut m, DeckKey::Soft(slot)).is_empty());
             assert_eq!(m.toast, "No free UART");
         }
+    }
+
+    #[test]
+    fn only_a_scan_on_the_shared_pins_ends_for_i2c() {
+        for (name, stops) in [("ttyUSB0", false), ("ttyACM0", false), ("ttyS0", true)] {
+            let mut m = sample_model(false, None);
+            m.uart_disc.usable[0].name = name.into();
+            m.uart_disc.usable[0].path = format!("/dev/{name}");
+            m.view = View::Uart;
+            press(&mut m, DeckKey::Soft(4));
+            let out = press(&mut m, DeckKey::Left);
+            assert_eq!(m.view, View::I2c);
+            assert_eq!(out.contains(&Effect::StopUart), stops, "{name}");
+            assert_eq!(m.uart_scanning, !stops, "{name}");
+            // The rails can take the power of either.
+            let out = press(&mut m, DeckKey::Left);
+            assert!(
+                out.contains(&Effect::StopUart) && !m.uart_scanning,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_port_that_is_gone_leaves_nothing_to_the_next_one() {
+        let mut m = sample_model(false, None);
+        m.view = View::Uart;
+        press(&mut m, DeckKey::Soft(4));
+        m.apply(locked(57_600), &mut Vec::new());
+        let mut out = Vec::new();
+        let uart = UartDiscovery {
+            usable: vec![UartPortInfo {
+                path: "/dev/ttyACM0".into(),
+                name: "ttyACM0".into(),
+                kind_label: "USB CDC".into(),
+            }],
+            skipped: Vec::new(),
+        };
+        m.apply(
+            Msg::ArbRefreshed {
+                buses: m.buses.clone(),
+                i2c_lock: None,
+                uart,
+                passive: false,
+                now_unix: 0,
+            },
+            &mut out,
+        );
+        assert_eq!(out, [Effect::StopUart]);
+        assert_eq!((m.uart_locked_baud, m.uart_scanning), (None, false));
+        assert_eq!(m.effective_uart_baud(), 115_200);
     }
 
     #[test]
