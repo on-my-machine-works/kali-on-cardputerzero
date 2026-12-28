@@ -160,6 +160,9 @@ fn chrome_geometry_and_keys() {
         let ui = w2.unwrap();
         ui.global::<DeckChrome>().set_input_active(false);
     });
+    let edited: Rc<RefCell<Vec<String>>> = Rc::default();
+    let ed = edited.clone();
+    chrome.on_input_edited(move |t| ed.borrow_mut().push(t.to_string()));
     let accepted: Rc<RefCell<String>> = Rc::default();
     let acc = accepted.clone();
     chrome.on_input_accepted(move |t| *acc.borrow_mut() = t.to_string());
@@ -237,8 +240,38 @@ fn chrome_geometry_and_keys() {
     shot::press(ui.window(), DeckKey::Enter);
     assert_eq!(accepted.borrow().as_str(), "fx45.lan");
 
-    // First Esc only unfocuses the input bar.
+    // While typing, the soft keys end or clear the entry, and none of them reaches the app.
     got.borrow_mut().clear();
+    accepted.borrow_mut().clear();
+    assert!(shot::pump_until(|| chrome.get_pressed_slot() == -1, std::time::Duration::from_secs(2)));
+    for idle in [DeckKey::Soft(1), DeckKey::Soft(2)] {
+        shot::press(ui.window(), idle);
+        assert_eq!(chrome.get_pressed_slot(), -1);
+    }
+    shot::press(ui.window(), DeckKey::Soft(4));
+    assert_eq!(accepted.borrow().as_str(), "fx45.lan");
+    assert_eq!(chrome.get_pressed_slot(), 4);
+    shot::press(ui.window(), DeckKey::Soft(3));
+    assert_eq!((chrome.get_input_text().as_str(), edited.borrow().last().map(String::as_str)), ("", Some("")));
+    shot::type_text(ui.window(), "gw");
+    assert_eq!(chrome.get_input_text().as_str(), "gw");
+    shot::press(ui.window(), DeckKey::Soft(0));
+    assert!(!chrome.get_input_active() && !chrome.get_input_has_focus());
+    assert!(got.borrow().is_empty(), "{:?}", got.borrow());
+    assert!(shot::pump_until(|| chrome.get_pressed_slot() == -1, std::time::Duration::from_secs(2)));
+
+    // An app that gets the soft keys as letters has none while typing, so none is drawn.
+    shot::press_ctrl(ui.window(), 'k');
+    let drawn = |f: &shot::Frame| [48u32, 104, 160, 216, 272].map(|c| f.any_not(f.at(2, 169), c - 20, c + 20, 157, cz_kit::geometry::HEIGHT));
+    assert_eq!(drawn(&shot::capture()), [true, false, false, true, true]);
+    chrome.set_letters_are_text(false);
+    assert_eq!(drawn(&shot::capture()), [false; 5]);
+    shot::press(ui.window(), DeckKey::Soft(0));
+    assert!(chrome.get_input_active());
+    chrome.set_letters_are_text(true);
+    got.borrow_mut().clear();
+
+    // First Esc only unfocuses the input bar.
     shot::press(ui.window(), DeckKey::Esc);
     assert!(!chrome.get_input_active());
     assert!(!chrome.get_input_has_focus());

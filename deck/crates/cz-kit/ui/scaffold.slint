@@ -131,21 +131,41 @@ export component DeckScaffold inherits Window {
         }
     }
 
-    // Typed apps receive the keypad's Fn row directly. Letters and, while
-    // editing a name, digits belong to the text field.
-    pure function slot-of(text: string) -> int {
+    // Typed apps receive the keypad's Fn row directly.
+    pure function fn-slot-of(text: string) -> int {
         let fn-keys = DeckChrome.typed-keys
             ? [Key.F4, Key.F5, Key.F6, Key.F7, Key.F8]
             : [Key.F1, Key.F2, Key.F3, Key.F4, Key.F5];
-        let digits = !DeckChrome.typing-digits && !DeckChrome.search-view;
-        let letters = !DeckChrome.typed-keys && !(DeckChrome.search-view && DeckChrome.letters-are-text);
-        if (text == fn-keys[0] || (digits && text == "4") || (letters && (text == "z" || text == "Z"))) { return 0; }
-        if (text == fn-keys[1] || (digits && text == "5") || (letters && (text == "x" || text == "X"))) { return 1; }
-        if (text == fn-keys[2] || (digits && text == "6") || (letters && (text == "c" || text == "C"))) { return 2; }
-        if (text == fn-keys[3] || (digits && text == "7") || (letters && (text == "v" || text == "V"))) { return 3; }
-        if (text == fn-keys[4] || (digits && text == "8") || (letters && (text == "b" || text == "B"))) { return 4; }
+        if (text == fn-keys[0]) { return 0; }
+        if (text == fn-keys[1]) { return 1; }
+        if (text == fn-keys[2]) { return 2; }
+        if (text == fn-keys[3]) { return 3; }
+        if (text == fn-keys[4]) { return 4; }
         return -1;
     }
+
+    // Letters and, while editing a name, digits belong to the text field.
+    pure function slot-of(text: string) -> int {
+        let digits = !DeckChrome.typing-digits && !DeckChrome.search-view;
+        let letters = !DeckChrome.typed-keys && !(DeckChrome.search-view && DeckChrome.letters-are-text);
+        if ((digits && text == "4") || (letters && (text == "z" || text == "Z"))) { return 0; }
+        if ((digits && text == "5") || (letters && (text == "x" || text == "X"))) { return 1; }
+        if ((digits && text == "6") || (letters && (text == "c" || text == "C"))) { return 2; }
+        if ((digits && text == "7") || (letters && (text == "v" || text == "V"))) { return 3; }
+        if ((digits && text == "8") || (letters && (text == "b" || text == "B"))) { return 4; }
+        return root.fn-slot-of(text);
+    }
+
+    // While the input bar has the keyboard, the soft keys end or clear the entry. An app that
+    // gets them as letters cannot tell them from text, so there the bar is empty.
+    property <bool> entry-keys: DeckChrome.typed-keys || DeckChrome.letters-are-text;
+    property <[DeckSoftkey]> entry-softkeys: [
+        { label: root.entry-keys ? "Cancel" : "", enabled: true },
+        { label: "", enabled: false },
+        { label: "", enabled: false },
+        { label: root.entry-keys ? "Clear" : "", enabled: DeckChrome.input-text != "" },
+        { label: root.entry-keys ? "OK" : "", enabled: true },
+    ];
 
     keys := FocusScope {
         x: 0;
@@ -166,6 +186,21 @@ export component DeckScaffold inherits Window {
                 }
                 if (event.text == Key.Escape) {
                     DeckChrome.input-cancelled();
+                    return accept;
+                }
+                let slot = root.entry-keys ? root.fn-slot-of(event.text) : -1;
+                if (slot >= 0) {
+                    if (root.entry-softkeys[slot].label != "" && root.entry-softkeys[slot].enabled) {
+                        DeckChrome.pressed-slot = slot;
+                    }
+                    if (slot == 0) {
+                        DeckChrome.input-cancelled();
+                    } else if (slot == 3 && DeckChrome.input-text != "") {
+                        DeckChrome.input-text = "";
+                        DeckChrome.input-edited("");
+                    } else if (slot == 4) {
+                        DeckChrome.input-accepted(input.text);
+                    }
                     return accept;
                 }
                 if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown) {
@@ -314,7 +349,7 @@ export component DeckScaffold inherits Window {
         }
 
         // ---- soft tabs over keys 4..8 ----
-        for sk[i] in DeckChrome.softkeys: Rectangle {
+        for sk[i] in DeckChrome.input-active ? root.entry-softkeys : DeckChrome.softkeys: Rectangle {
             x: FlipperTheme.soft_bar_x + i * (FlipperTheme.button_w + FlipperTheme.button_gap);
             y: DeckGeom.soft-y;
             width: FlipperTheme.button_w;
