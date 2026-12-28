@@ -1,7 +1,7 @@
 #![allow(unused_imports)]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,9 +19,11 @@ enum Tab {
 /// A payload can repeat a line 10,000 times: only the last lines stay.
 const LOG_LINES: usize = 400;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct JobState {
     running: bool,
+    /// The payload that types, for [`JobState::stop`].
+    payload: Option<Child>,
     title: String,
     lines: Vec<String>,
 }
@@ -32,6 +34,16 @@ impl JobState {
             self.lines.remove(0);
         }
         self.lines.push(line);
+    }
+
+    /// The payload lets go of its keys and ends.
+    fn stop(&mut self) {
+        let Some(child) = &mut self.payload else { return };
+        // Only while it runs: after that, its number can belong to another program.
+        if matches!(child.try_wait(), Ok(None)) {
+            // SAFETY: a signal to a child that has not been waited for.
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        }
     }
 }
 
@@ -118,11 +130,12 @@ impl UsbArsenal {
             st.title = title.into();
             st.lines = vec![format!("$ {} {}", prog, args.join(" "))];
         }
+        let is_payload = prog.ends_with("/cz-badusb");
 
         let job = self.job.clone();
         let prog = prog.to_string();
         std::thread::spawn(move || {
-            let mut cmd = if unsafe { libc_euid() } == 0 || prog.ends_with("/cz-badusb") {
+            let mut cmd = if unsafe { libc_euid() } == 0 || is_payload {
                 let mut c = Command::new(&prog);
                 c.args(&args);
                 c
@@ -132,6 +145,16 @@ impl UsbArsenal {
                 c
             };
             cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            if is_payload {
+                // This app can end without App::close, and its payload must not type on.
+                // SAFETY: one system call, which is safe between fork and exec.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                        Ok(())
+                    });
+                }
+            }
 
             match cmd.spawn() {
                 Ok(mut child) => {
@@ -155,6 +178,12 @@ impl UsbArsenal {
                         });
                     }
                     drop(tx);
+                    let mut child = Some(child);
+                    if is_payload {
+                        if let Ok(mut st) = job.lock() {
+                            st.payload = child.take();
+                        }
+                    }
                     for line in rx {
                         if line.trim().is_empty() {
                             continue;
@@ -164,12 +193,14 @@ impl UsbArsenal {
                         }
                         redraw();
                     }
-                    let status = child.wait();
+                    let taken = job.lock().ok().and_then(|mut st| st.payload.take());
+                    let status = taken.or(child).map(|mut child| child.wait());
                     if let Ok(mut st) = job.lock() {
                         match status {
-                            Ok(s) if s.success() => st.lines.push("[OK] Completed.".into()),
-                            Ok(s) => st.lines.push(format!("[ERR] Exited with {s}")),
-                            Err(e) => st.lines.push(format!("[ERR] {e}")),
+                            Some(Ok(s)) if s.success() => st.push("[OK] Completed.".into()),
+                            Some(Ok(s)) => st.push(format!("[ERR] Exited with {s}")),
+                            Some(Err(e)) => st.push(format!("[ERR] {e}")),
+                            None => {}
                         }
                         st.running = false;
                     }
@@ -236,10 +267,25 @@ impl UsbArsenal {
                     );
                 }
             }
-            Tab::Log => {
-                self.rescan();
-                self.tab = self.prev_tab;
-            }
+            Tab::Log => self.leave_log(),
+        }
+    }
+
+    fn leave_log(&mut self) {
+        self.rescan();
+        self.tab = self.prev_tab;
+    }
+
+    /// Whether a job runs, and whether it is a payload, which can be stopped.
+    fn running(&self) -> (bool, bool) {
+        self.job
+            .lock()
+            .map_or((false, false), |st| (st.running, st.running && st.payload.is_some()))
+    }
+
+    fn stop(&mut self) {
+        if let Ok(mut st) = self.job.lock() {
+            st.stop();
         }
     }
 
@@ -321,24 +367,48 @@ impl App for UsbArsenal {
     }
 
     fn buttons(&self) -> [&str; 5] {
+        let (running, is_payload) = self.running();
+        // The key of the tab that is open would do nothing: it goes to the job that runs.
+        let here = |name: &'static str| if running { "Log" } else { name };
+        let act = |name: &'static str| match (running, is_payload) {
+            (_, true) => "Stop",
+            (true, _) => "",
+            _ => name,
+        };
         match self.tab {
-            Tab::Modes => ["Close", "[Modes]", "ISOs", "BadUSB", "Apply"],
-            Tab::Isos => ["Close", "Modes", "[ISOs]", "BadUSB", "Mount"],
-            Tab::Payloads => ["Close", "Modes", "ISOs", "[BadUSB]", "Fire"],
-            Tab::Log => {
-                let running = self.job.lock().map(|s| s.running).unwrap_or(false);
-                ["Back", "Modes", "ISOs", "BadUSB", if running { "Running" } else { "Done" }]
+            Tab::Modes => ["Close", here("[Modes]"), "ISOs", "BadUSB", act("Apply")],
+            Tab::Isos => ["Close", "Modes", here("[ISOs]"), "BadUSB", act("Mount")],
+            Tab::Payloads => {
+                let fire = if self.payloads.is_empty() { "" } else { "Fire" };
+                ["Close", "Modes", "ISOs", here("[BadUSB]"), act(fire)]
             }
+            Tab::Log => ["Back", "Modes", "ISOs", "BadUSB", act("Done")],
         }
     }
 
     fn key(&mut self, key: Key, ui: &mut Ui) -> bool {
+        let (running, is_payload) = self.running();
+        let own_key = match self.tab {
+            Tab::Modes => Some(Key::View),
+            Tab::Isos => Some(Key::Power),
+            Tab::Payloads => Some(Key::Edit),
+            Tab::Log => None,
+        };
         match key {
             Key::Escape | Key::Back if self.tab == Tab::Log => {
-                self.rescan();
-                self.tab = self.prev_tab;
+                self.leave_log();
                 true
             }
+            Key::Run if is_payload => {
+                self.stop();
+                true
+            }
+            Key::Run | Key::Ok if running && self.tab == Tab::Log => true,
+            _ if running && (own_key == Some(key) || key == Key::Ok) => {
+                self.show_log();
+                true
+            }
+            Key::Run if running => true,
             Key::View => {
                 self.rescan();
                 self.tab = Tab::Modes;
@@ -372,6 +442,10 @@ impl App for UsbArsenal {
             }
             _ => false,
         }
+    }
+
+    fn close(&mut self) {
+        self.stop();
     }
 }
 
@@ -564,6 +638,78 @@ mod tests {
         assert_eq!(mode_of("net", "CardputerZero Kali Router LAN\n"), "router-lan");
         assert_eq!(mode_of("net", "CardputerZero Kali Net\n"), "net");
         assert_eq!(mode_of("combo", "Router LAN"), "combo");
+    }
+
+    fn empty() -> UsbArsenal {
+        UsbArsenal {
+            tab: Tab::Payloads,
+            prev_tab: Tab::Modes,
+            isos: Vec::new(),
+            payloads: Vec::new(),
+            job: Arc::default(),
+        }
+    }
+
+    /// An app whose payload has begun to type, and would not end by itself.
+    fn typing(name: &str) -> (UsbArsenal, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cz-badusb-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("cz-badusb");
+        std::fs::write(&tool, "#!/bin/sh\necho typing\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut app = empty();
+        app.payloads = vec!["a.duck".into()];
+        app.spawn_job("BadUSB: a.duck", &tool.to_string_lossy(), Vec::new());
+        wait_for(&app, |st| st.payload.is_some() && st.lines.len() == 2);
+        (app, dir)
+    }
+
+    fn wait_for(app: &UsbArsenal, done: impl Fn(&JobState) -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !done(&app.job.lock().unwrap()) {
+            assert!(std::time::Instant::now() < end, "{:?}", app.job.lock().unwrap().lines);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn stop_and_close_end_a_payload_that_types() {
+        let mut ui = Ui::default();
+        let (mut app, dir) = typing("stop");
+        assert!(app.tab == Tab::Log);
+        assert_eq!(app.buttons(), ["Back", "Modes", "ISOs", "BadUSB", "Stop"]);
+        // Every tab has a way back to the log, and Stop.
+        for (key, own) in [(Key::View, 1), (Key::Power, 2), (Key::Edit, 3)] {
+            app.key(key, &mut ui);
+            assert!(app.tab != Tab::Log);
+            assert_eq!((app.buttons()[own], app.buttons()[4]), ("Log", "Stop"));
+            app.key(key, &mut ui);
+            assert!(app.tab == Tab::Log);
+        }
+        app.key(Key::Ok, &mut ui);
+        assert!(app.running().0, "only Stop stops it");
+        app.key(Key::Run, &mut ui);
+        wait_for(&app, |st| !st.running);
+        assert!(app.job.lock().unwrap().lines.last().unwrap().contains("signal: 15"));
+        assert_eq!(app.buttons()[4], "Done");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (mut app, dir) = typing("close");
+        app.close();
+        wait_for(&app, |st| !st.running);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fire_needs_a_payload_and_a_long_log_keeps_its_end() {
+        let mut app = empty();
+        assert_eq!(app.buttons(), ["Close", "Modes", "ISOs", "[BadUSB]", ""]);
+        app.payloads = vec!["a.duck".into()];
+        assert_eq!(app.buttons()[4], "Fire");
+        let mut st = JobState::default();
+        (0..LOG_LINES + 5).for_each(|i| st.push(i.to_string()));
+        assert_eq!((st.lines.len(), st.lines[0].as_str()), (LOG_LINES, "5"));
     }
 
     #[test]
