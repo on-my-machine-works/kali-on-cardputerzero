@@ -2444,11 +2444,19 @@ pub struct SessionScreen {
     target_idx: usize,
     notice: Option<String>,
     dirty: std::cell::Cell<bool>,
+    captures_root: PathBuf,
+    hub_path: PathBuf,
+    check_sys_vault: bool,
 }
 
 #[cfg(feature = "slint")]
 impl SessionScreen {
     pub fn open() -> Self {
+        let (captures_root, check_sys_vault) = default_captures_root();
+        Self::open_in(captures_root, default_hub_path(), check_sys_vault)
+    }
+
+    fn open_in(captures_root: PathBuf, hub_path: PathBuf, check_sys_vault: bool) -> Self {
         let mut s = Self {
             status: SessionStatus {
                 vault_locked: false,
@@ -2462,12 +2470,31 @@ impl SessionScreen {
             target_idx: 0,
             notice: None,
             dirty: std::cell::Cell::new(true),
+            captures_root,
+            hub_path,
+            check_sys_vault,
         };
         s.refresh();
+        let active = s.status.active_session.clone();
+        s.select(active.as_deref());
         s
     }
 
+    /// The row of session `name`, or the new one.
+    fn select(&mut self, name: Option<&str>) {
+        let at = name.and_then(|name| self.sessions.iter().position(|e| e.name == name));
+        self.target_idx = at.map_or(0, |at| at + 1);
+        self.dirty.set(true);
+    }
+
+    /// Reads the sessions again. The same one stays selected, also in another place.
     pub fn refresh(&mut self) {
+        let selected = self.selected_existing().map(|e| e.name.clone());
+        self.read();
+        self.select(selected.as_deref());
+    }
+
+    fn read(&mut self) {
         if super::render_demo::on() {
             self.status = SessionStatus {
                 vault_locked: false,
@@ -2486,24 +2513,11 @@ impl SessionScreen {
                 has_report: true,
                 modified_unix: 0,
             }];
-            self.target_idx = 1;
-            self.dirty.set(true);
             return;
         }
-        let (captures_root, check_sys_vault) = default_captures_root();
-        let hub_path = default_hub_path();
-        self.status = status_in(&captures_root, &hub_path, check_sys_vault);
-        self.sessions =
-            list_sessions_in(&captures_root, &hub_path, check_sys_vault).unwrap_or_default();
-        let max_idx = self.sessions.len();
-        if let Some(active) = self.status.active_session.as_deref() {
-            if let Some(pos) = self.sessions.iter().position(|e| e.name == active) {
-                self.target_idx = pos + 1;
-            }
-        } else if self.target_idx > max_idx {
-            self.target_idx = 0;
-        }
-        self.dirty.set(true);
+        self.status = status_in(&self.captures_root, &self.hub_path, self.check_sys_vault);
+        self.sessions = list_sessions_in(&self.captures_root, &self.hub_path, self.check_sys_vault)
+            .unwrap_or_default();
     }
 
     pub fn take_dirty(&self) -> bool {
@@ -2546,24 +2560,28 @@ impl SessionScreen {
     }
 
     pub fn start_with_name(&mut self, custom: Option<&str>) {
-        let (captures_root, check_sys_vault) = default_captures_root();
-        let hub_path = default_hub_path();
         let chosen: Option<String> = match custom.map(str::trim).filter(|s| !s.is_empty()) {
             Some(name) => Some(name.to_string()),
             None => self.selected_existing().map(|e| e.name.clone()),
         };
-        match start_session_in(&captures_root, &hub_path, chosen.as_deref(), check_sys_vault) {
+        match start_session_in(
+            &self.captures_root,
+            &self.hub_path,
+            chosen.as_deref(),
+            self.check_sys_vault,
+        ) {
             Ok(slug) => self.notice = Some(format!("Started {slug}")),
             Err(SessionError::VaultLocked) => self.notice = Some(VAULT_LOCKED_BANNER.into()),
             Err(e) => self.notice = Some(e.to_string()),
         }
         self.refresh();
+        if let Some(active) = self.status.active_session.clone() {
+            self.select(Some(&active));
+        }
     }
 
     pub fn stop_active(&mut self) {
-        let (captures_root, check_sys_vault) = default_captures_root();
-        let hub_path = default_hub_path();
-        match stop_session_in(&captures_root, &hub_path, check_sys_vault) {
+        match stop_session_in(&self.captures_root, &self.hub_path, self.check_sys_vault) {
             Ok(StopOutcome::AlreadyInactive) => self.notice = Some("No active session".into()),
             Ok(StopOutcome::Stopped { session, report: Ok(_) }) => {
                 self.notice = Some(format!("Stopped {session}, wrote REPORT.md"));
@@ -2580,7 +2598,6 @@ impl SessionScreen {
     }
 
     pub fn write_report(&mut self) {
-        let (captures_root, check_sys_vault) = default_captures_root();
         let target = self
             .selected_existing()
             .map(|e| e.name.clone())
@@ -2590,7 +2607,7 @@ impl SessionScreen {
             self.dirty.set(true);
             return;
         };
-        match generate_report_in(&captures_root, &slug, check_sys_vault) {
+        match generate_report_in(&self.captures_root, &slug, self.check_sys_vault) {
             Ok(summary) => {
                 self.notice = Some(format!(
                     "REPORT.md: {} cmds, {} files",
@@ -2700,6 +2717,48 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(feature = "slint")]
+    #[test]
+    fn the_screen_keeps_its_session_and_shows_nothing_for_a_new_one() {
+        let dir = temp_dir("screen");
+        let mut screen = SessionScreen::open_in(dir.join("captures"), dir.join("hub.json"), false);
+        let selected = |s: &SessionScreen| s.selected_existing().map(|e| e.name.clone());
+        assert_eq!(selected(&screen), None);
+
+        screen.start_with_name(Some("older"));
+        assert_eq!(selected(&screen).as_deref(), Some("older"));
+        screen.stop_active();
+        assert_eq!(selected(&screen).as_deref(), Some("older"), "it stays after the stop");
+        screen.start_with_name(Some("active"));
+        assert_eq!(selected(&screen).as_deref(), Some("active"));
+        let notes = dir.join("captures/sessions/active/artifacts/notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("a.md"), "four").unwrap();
+        screen.refresh();
+
+        while screen.step_target(false) {}
+        assert_eq!(selected(&screen), None);
+
+        while selected(&screen).as_deref() != Some("older") {
+            assert!(screen.step_target(true));
+        }
+        screen.write_report();
+        assert_eq!(selected(&screen).as_deref(), Some("older"), "{:?}", screen.notice);
+        // QR Ferry can be open for long: what came since is there after it.
+        fs::write(notes.join("b.md"), "four").unwrap();
+        screen.refresh();
+        assert_eq!(selected(&screen).as_deref(), Some("older"));
+        let active = screen.sessions.iter().find(|e| e.active).unwrap();
+        assert_eq!(active.artifact_count, 2);
+
+        fs::remove_dir_all(dir.join("captures/sessions/older")).unwrap();
+        screen.refresh();
+        assert_eq!(selected(&screen), None);
+        let again = SessionScreen::open_in(dir.join("captures"), dir.join("hub.json"), false);
+        assert_eq!(selected(&again).as_deref(), Some("active"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

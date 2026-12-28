@@ -11924,7 +11924,10 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             detail_dirty = true;
                         }
                         FlipperKey::Escape if parked.is_some() => {
-                            if let Some((prev, offset)) = parked.take() {
+                            if let Some((mut prev, offset)) = parked.take() {
+                                if let detail::Live::Session(session) = &mut prev {
+                                    session.refresh();
+                                }
                                 let title = match &prev {
                                     detail::Live::Session(_) => menus::Detail::Session.title(),
                                     _ => menus::Detail::System.title(),
