@@ -14,13 +14,13 @@ To connect CardputerZero to a computer as a USB device (for USB Ethernet `10.55.
 sudo cz-usb-gadget combo                            # usb0 (10.55.0.1/24) + /dev/hidg0 BadUSB HID
 sudo cz-usb-gadget mtp                              # usb0 + MTP (~/Public) + ttyGS0
 sudo cz-usb-gadget create-loot 64                   # Create 64 MB FAT32 loot image in ~/isos/
-sudo cz-usb-gadget loot ~/isos/kali-loot-64m.img    # usb0 + read-write USB flash drive
-sudo cz-usb-gadget iso ~/isos/netboot.iso           # usb0 + read-only bootable USB CD-ROM/drive
+sudo cz-usb-gadget loot ~/isos/kali-loot-64m.img    # usb0 + read-write USB flash drive + /dev/hidg0
+sudo cz-usb-gadget iso ~/isos/netboot.iso           # usb0 + read-only bootable USB CD-ROM/drive + /dev/hidg0
 sudo cz-usb-gadget net                              # usb0 Ethernet only (ssh kali@10.55.0.1 | :8899)
 sudo cz-usb-gadget hid                              # /dev/hidg0 USB HID keyboard only
 sudo cz-usb-gadget off                              # Tear down gadget
 
-# Fire DuckyScript 1.0 payloads (auto-enables combo mode so SSH/:8899 stay reachable):
+# Fire DuckyScript 1.0 payloads (a mounted ISO or loot image stays; without a keyboard, combo mode starts):
 cz-badusb ~/payloads/01-linux-recon-terminal.duck
 cz-badusb --menu
 ```

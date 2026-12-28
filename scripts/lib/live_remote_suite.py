@@ -1354,13 +1354,14 @@ def stage_usb_gadget():
         lun = Path("/sys/kernel/config/usb_gadget/kali_cz/functions/mass_storage.0/lun.0")
         r = sh(f"{tool} loot {image}")
         used = (lun / "file").read_text().strip() if lun.is_dir() else ""
+        types = Path("/dev/hidg0").exists()
         link.symlink_to("/etc/passwd")
         refused = sh(f"{tool} loot {link}")
         still = (lun / "file").read_text().strip() if lun.is_dir() else ""
-        check(st, r.returncode == 0 and image.owner() == "kali" and used == still == str(image)
+        check(st, r.returncode == 0 and image.owner() == "kali" and used == still == str(image) and types
               and refused.returncode == 1 and "cannot open" in refused.stderr,
-              "The user's own disk image is a USB drive, and a link to another file is refused",
-              f"USB drive: {r}, {refused}, {used=}, {still=}")
+              "The user's own disk image is a USB drive with a keyboard, and a link to another file is refused",
+              f"USB drive: {r}, {refused}, {used=}, {still=}, {types=}")
     finally:
         off = sh(f"{tool} off")
         link.unlink(missing_ok=True)

@@ -173,7 +173,7 @@ class Images(Rig):
                 self.assertIn(f"gadget active: /home/kali/isos/{name}", out)
                 self.assertRegex(self.read(self.LUN + "file"), r"^/proc/self/fd/[0-9]+$")
                 self.assertEqual((self.read(self.LUN + "cdrom"), self.read(self.LUN + "ro")), (is_iso, is_read_only))
-                self.assertEqual(self.functions(), ["mass_storage.0", "ncm.usb0"])
+                self.assertEqual(self.functions(), ["hid.usb0", "mass_storage.0", "ncm.usb0"])
 
     def test_a_refused_image_leaves_the_gadget_alone(self):
         self.run_tool("hid")

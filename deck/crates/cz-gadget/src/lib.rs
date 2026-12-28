@@ -159,7 +159,10 @@ impl Device {
                         "Read-only Bootable ISO/IMG",
                     )
                 };
-                self.start(product, id, &[Function::Net, Function::Drive(&drive)])?;
+                // The keyboard is there from the start, so that a payload does not need another
+                // mode, which would take the drive away from the computer.
+                let functions = [Function::Net, Function::Drive(&drive), Function::Keyboard];
+                self.start(product, id, &functions)?;
                 self.net_up(true)?;
                 out::line(format!("{what} gadget active: {shown}"));
                 Ok(())
