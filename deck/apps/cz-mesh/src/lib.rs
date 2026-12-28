@@ -14,11 +14,12 @@ use backend::{MeshBackend, MeshEvent, MeshtasticTcp, Outbox, Outgoing};
 use cz_cap::gpsd::{ConstellationSummary, FixMode, GnssFix};
 use cz_cap::{
     app_hidden, atomic_write_private, check_preflight, finish_links, hardware_key, loot,
-    ExpectedHardware, GnssLink, LinkEvent, LootDir, MeshStage0, PreflightCheck, Worker,
+    ExpectedHardware, GnssLink, LinkEvent, LootDir, MeshStage0, PreflightCheck, StorageMode,
+    Worker, EXIT_WAIT,
 };
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::handoff::{self, find_executable, TermJob};
-use history::epoch_now;
+use history::{epoch_now, History, Store};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 
@@ -184,6 +185,47 @@ pub fn save_mesh_loot(model: &Model) -> Result<(std::path::PathBuf, LootDir), St
 static WORKER: Worker = Worker::new();
 static PIPE: Mutex<Option<Child>> = Mutex::new(None);
 
+/// Reads and writes the history away from the screen: the SD card can take its time.
+static KEEPER: Worker = Worker::new();
+/// What is not in a file yet, for the end of the app.
+static UNSAVED: Mutex<Option<History>> = Mutex::new(None);
+/// What the vault has for sure.
+static IN_VAULT: Mutex<Option<History>> = Mutex::new(None);
+/// How long a change of the nodes waits. A chat message does not wait.
+const NODES_SAVE_S: u32 = 30;
+/// `cz-vault` can still be moving a file when the app sees that the vault is open.
+const LOOK_AGAIN_S: u32 = 6;
+
+/// Brings `now` and the files together. Returns all that is known, or `None` on an error.
+fn sync_history(now: &History) -> Option<History> {
+    let mut in_vault = IN_VAULT.lock().unwrap_or_else(|e| e.into_inner());
+    let mode = loot::current_mode();
+    match Store::new().sync(mode, now, in_vault.as_ref()) {
+        Ok(all) => {
+            if mode != StorageMode::TmpfsFallback {
+                *in_vault = Some(all.clone());
+            }
+            Some(all)
+        }
+        Err(e) => {
+            eprintln!("mesh history: {e}");
+            None
+        }
+    }
+}
+
+fn save_unsaved() {
+    let left = UNSAVED.lock().ok().and_then(|mut g| g.take());
+    if let Some(history) = left {
+        sync_history(&history);
+    }
+}
+
+fn finish_history() {
+    KEEPER.finish(EXIT_WAIT);
+    save_unsaved();
+}
+
 /// Two texts in one second need two numbers: the mesh drops a packet that it saw already.
 fn packet_id() -> u32 {
     SystemTime::now()
@@ -247,6 +289,12 @@ struct Inner {
     model: Model,
     backend: Arc<dyn MeshBackend>,
     outbox: Arc<Outbox>,
+    /// The history of earlier starts is in the model. Before that, a save could lose it.
+    history_ready: bool,
+    chat_changed: bool,
+    nodes_changed: bool,
+    history_mode: Option<StorageMode>,
+    look_again_at: Option<u32>,
     tick: slint::Timer,
     hide_timer: slint::Timer,
     ticks: u32,
@@ -292,20 +340,86 @@ impl Inner {
         self.shown_toast = screen.toast;
     }
 
+    fn load_history(&mut self) {
+        if self.model.demo {
+            return;
+        }
+        let now = self.model.history();
+        KEEPER.start(move |_| {
+            let all = sync_history(&now);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|i| {
+                    if i.model.demo {
+                        return;
+                    }
+                    if let Some(all) = all {
+                        i.model.add_history(all);
+                    }
+                    i.history_ready = true;
+                    // Something can have come in while the files were read.
+                    if i.chat_changed || i.nodes_changed {
+                        i.note_unsaved();
+                    }
+                    i.render();
+                });
+            });
+        });
+    }
+
+    fn keep_history(&mut self) {
+        if self.model.demo || !self.history_ready {
+            return;
+        }
+        let mode = self.model.loot.as_ref().map(|l| l.mode);
+        let opened = self.history_mode == Some(StorageMode::TmpfsFallback) && mode != self.history_mode;
+        if mode.is_some() {
+            self.history_mode = mode;
+        }
+        if opened {
+            self.look_again_at = Some(self.ticks.wrapping_add(LOOK_AGAIN_S));
+        }
+        let again = self.look_again_at == Some(self.ticks);
+        if again {
+            self.look_again_at = None;
+        }
+        if opened || again {
+            self.load_history();
+        } else if self.chat_changed
+            || (self.nodes_changed && self.ticks.is_multiple_of(NODES_SAVE_S))
+        {
+            self.chat_changed = false;
+            self.nodes_changed = false;
+            KEEPER.start(|_| save_unsaved());
+        }
+    }
+
+    fn note_unsaved(&mut self) {
+        if self.model.demo || !self.history_ready {
+            return;
+        }
+        if let Ok(mut left) = UNSAVED.lock() {
+            *left = Some(self.model.history());
+        }
+    }
+
     fn on_mesh(&mut self, ev: MeshEvent) {
         match ev {
             MeshEvent::Message(msg) => {
                 self.model.push_message(msg);
+                self.chat_changed = true;
             }
             MeshEvent::Node(node) => {
                 self.model.put_node(node);
+                self.nodes_changed = true;
             }
             MeshEvent::MyNode(num) => self.model.my_num = num,
             MeshEvent::Region(code) => self.model.region = Some(code),
             MeshEvent::Sent(out, result) => {
+                self.chat_changed |= result.is_ok();
                 self.model.text_sent(out, result);
             }
         }
+        self.note_unsaved();
     }
 
     fn stop_worker(&mut self) {
@@ -375,6 +489,7 @@ impl Inner {
         self.ticks = self.ticks.wrapping_add(1);
         self.model.passive = cz_kit::system::passive_enabled();
         self.model.loot = loot::resolve(state::APP).ok();
+        self.keep_history();
         if self.listening {
             let hidden = self.sync_hidden();
             if !hidden
@@ -738,6 +853,11 @@ impl App {
                 model,
                 backend,
                 outbox: Arc::default(),
+                history_ready: false,
+                chat_changed: false,
+                nodes_changed: false,
+                history_mode: None,
+                look_again_at: None,
                 tick: slint::Timer::default(),
                 hide_timer: slint::Timer::default(),
                 ticks: 0,
@@ -790,6 +910,7 @@ impl App {
         });
 
         with(|i| {
+            i.load_history();
             if ready {
                 i.start_listener();
             } else if !sync_preflight {
@@ -824,6 +945,7 @@ impl Drop for App {
             i.stop_worker();
             i.stop_pipe();
         });
+        finish_history();
         finish_links();
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
@@ -840,6 +962,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         close_gps();
         // The connection holds nothing, so it ends with the app.
         WORKER.stop();
+        finish_history();
         stop_pipe_child();
         finish_links();
         cz_cap::emergency_teardown();

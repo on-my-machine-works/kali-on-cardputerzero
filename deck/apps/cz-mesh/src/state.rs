@@ -11,7 +11,7 @@ use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 use serde::Serialize;
 
 use crate::backend::Outgoing;
-use crate::history::{age_label, epoch_now, limit_nodes, MAX_MESSAGES};
+use crate::history::{age_label, epoch_now, limit_nodes, History, MAX_MESSAGES};
 pub use crate::history::{ChatMessage, MeshNode};
 use crate::region::{self, Region, REGIONS};
 
@@ -491,6 +491,27 @@ impl Model {
         if let Some(at) = self.nodes.iter().position(|n| Some(n.num) == held) {
             self.node_nav.select(at);
         }
+    }
+
+    pub fn history(&self) -> History {
+        History {
+            messages: self.messages.iter().cloned().collect(),
+            nodes: self.nodes.clone(),
+        }
+    }
+
+    /// Adds what an earlier start remembered, and leaves both cursors on their items.
+    pub fn add_history(&mut self, earlier: History) {
+        let mut all = self.history();
+        all.merge(earlier);
+        let held = (self.chat_nav.sel > 0)
+            .then(|| self.messages.get(self.chat_nav.sel).cloned())
+            .flatten();
+        self.messages = all.messages.into();
+        self.chat_nav.set_len(self.messages.len());
+        let at = held.and_then(|h| self.messages.iter().position(|m| m.is_same(&h)));
+        self.chat_nav.select(at.unwrap_or(0));
+        self.keep_node_cursor(|nodes| *nodes = all.nodes);
     }
 
     /// The service took the text, or did not. Only a sent text belongs in the chat.
@@ -1547,6 +1568,45 @@ mod tests {
         assert_eq!(m.nodes[0].last_heard, 9_880, "a text is a sign of life");
         m.now_s += 3_600;
         assert!(m.render().text().contains("RDG · 1h"));
+    }
+
+    #[test]
+    fn earlier_history_joins_without_moving_the_cursors() {
+        let mut m = online();
+        for (i, n) in [(4, 40), (5, 50)] {
+            m.push_message(ChatMessage {
+                epoch_s: 9_000 + u64::from(i),
+                ..heard(i, n, "live")
+            });
+            m.put_node(MeshNode {
+                num: n,
+                last_heard: 9_000,
+                ..MeshNode::default()
+            });
+        }
+        m.chat_nav.select(1);
+        m.node_nav.select(1);
+        let earlier = History {
+            messages: vec![
+                ChatMessage {
+                    epoch_s: 9_500,
+                    ..heard(6, 60, "late")
+                },
+                ChatMessage {
+                    epoch_s: 100,
+                    ..heard(1, 10, "old")
+                },
+            ],
+            nodes: vec![MeshNode {
+                num: 10,
+                ..MeshNode::default()
+            }],
+        };
+        m.add_history(earlier.clone());
+        m.add_history(earlier);
+        assert_eq!(m.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [6, 5, 4, 1]);
+        assert_eq!(m.messages[m.chat_nav.sel].id, 4);
+        assert_eq!((m.nodes.len(), m.nodes[m.node_nav.sel].num), (3, 50));
     }
 
     #[test]
