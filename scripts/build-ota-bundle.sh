@@ -1339,7 +1339,16 @@ while IFS= read -r -d '' elf; do
     fi
 done < <(find "$PAYLOAD" -type f ! -name '*.ko' -print0)
 
-(cd "$PAYLOAD" && find . \( -type f -o -type l \) ! -name 'FILELIST.txt' ! -name 'FILEHASH.txt' | sed 's|^\./||' | LC_ALL=C sort) > "$PAYLOAD/FILELIST.txt"
+# cz-ota installs the files in this order. The links come last, so that no tool is ever a link to
+# a program that is not there yet.
+list_payload() {
+    local kind
+    cd "$1" || return
+    for kind in f l; do
+        find . -type "$kind" ! -name 'FILELIST.txt' ! -name 'FILEHASH.txt' | sed 's|^\./||' | LC_ALL=C sort
+    done
+}
+(list_payload "$PAYLOAD") > "$PAYLOAD/FILELIST.txt"
 
 echo "[3/4] Compressing OTA payload ($ARCHIVE_NAME) ..."
 mkdir -p "$OUT_DIR"

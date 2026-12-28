@@ -359,11 +359,13 @@ class DirtyConfigCycleTests(unittest.TestCase):
         self.roll_back()
         self.assertEqual(os.readlink(unit), "/dev/null")
 
-    def test_two_programs_become_links_to_one_and_programs_again(self):
-        apart = {**self.new, "usr/bin/cz-tunnel": b"#!old tunnel", "usr/bin/cz-vault": b"#!old vault"}
-        merged = {**self.new, "usr/bin/cz-sys": b"#!both"}
-        links = {"usr/bin/cz-tunnel": "cz-sys", "usr/bin/cz-vault": "cz-sys"}
-        tools = ("cz-sys", "cz-tunnel", "cz-vault")
+    def test_programs_become_links_to_one_and_programs_again(self):
+        # The old tools, in the order of the alphabet, come before and after "cz-sys".
+        names = ("cz-boot-config", "cz-tunnel", "cz-vault")
+        apart = {**self.new, **{f"usr/bin/{name}": f"#!old {name}".encode() for name in names}}
+        merged = {**self.new, "usr/bin/cz-sys": b"#!all"}
+        links = {f"usr/bin/{name}": "cz-sys" for name in names}
+        tools = ("cz-sys", *names)
 
         def installed():
             now = self.snapshot()
@@ -373,7 +375,8 @@ class DirtyConfigCycleTests(unittest.TestCase):
             self.stage(merged, {**self.v013_links, **links})
             self.commit_v013()
 
-        old, new = [None, b"#!old tunnel", b"#!old vault"], [b"#!both", "-> cz-sys", "-> cz-sys"]
+        old = [None, *(apart[f"usr/bin/{name}"] for name in names)]
+        new = [b"#!all", *["-> cz-sys"] * len(names)]
         for name, update in {"v0.13": update_from_v013, "new": lambda: self.update_from_new(merged, links)}.items():
             with self.subTest(updater=name):
                 self.update_from_new(apart)
@@ -391,7 +394,7 @@ class DirtyConfigCycleTests(unittest.TestCase):
                 self.bash('prune_obsolete_files "$STATE_DIR/installed.list" "$STAGING_DIR/FILELIST.txt"')
                 self.assertEqual(installed(), new)
                 self.update_from_new(apart)
-                self.assertEqual(installed(), [b"#!both", *old[1:]])
+                self.assertEqual(installed(), [b"#!all", *old[1:]])
                 self.roll_back()
                 self.assertEqual(installed(), new)
 

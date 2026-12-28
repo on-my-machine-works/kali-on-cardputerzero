@@ -56,7 +56,7 @@ class Plan(unittest.TestCase):
     # FILELIST.txt and FILEHASH.txt the way build-ota-bundle.sh writes them.
     def stage(self, bundle=None, with_hashes=True):
         bundle = self.bundle if bundle is None else bundle
-        rels = sorted(bundle)
+        rels = sorted(bundle, key=lambda rel: (bundle[rel][0] == "l", rel))
         (self.staging / "FILELIST.txt").write_text("".join(r + "\n" for r in rels))
         hashes = self.staging / "FILEHASH.txt"
         if not with_hashes:
@@ -215,6 +215,18 @@ class Plan(unittest.TestCase):
             f'prune_obsolete_files "{self.state}/installed.list" "{self.staging}/FILELIST.txt"'
         )
         self.assertTrue((self.root / "usr/lib/modules/6.18.39/extra/keypad.ko").exists())
+
+    def test_the_links_of_a_bundle_come_after_its_files(self):
+        script = (CZ_OTA.parent / "build-ota-bundle.sh").read_text()
+        body = re.search(r"^list_payload\(\) \{\n.*?^\}\n", script, re.M | re.S)
+        for rel in ("usr/bin/cz-sys", "etc/z", "FILEHASH.txt"):
+            (self.staging / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.staging / rel).write_text("x")
+        for name in ("cz-boot-config", "cz-tunnel"):
+            (self.staging / "usr/bin" / name).symlink_to("cz-sys")
+        out = self.run_bash(f'{body[0]}\nlist_payload "{self.staging}" > "{self.staging}/FILELIST.txt"')
+        listed = (self.staging / "FILELIST.txt").read_text().split()
+        self.assertEqual(listed, ["etc/z", "usr/bin/cz-sys", "usr/bin/cz-boot-config", "usr/bin/cz-tunnel"], out)
 
     def test_a_full_update_writes_every_file(self):
         self.installed_and_recorded()
