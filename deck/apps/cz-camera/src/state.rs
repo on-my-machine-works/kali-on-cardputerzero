@@ -223,6 +223,30 @@ pub struct Note {
     pub tag: Tag,
     pub targets: Vec<Target>,
     pub row: usize,
+    /// The photo's own tag is not read yet.
+    due: bool,
+    edited: Edited,
+    pick: Pick,
+}
+
+/// What of the tag the user changed. The rest comes from the photo when it is read.
+#[derive(Clone, Copy, Debug, Default)]
+struct Edited {
+    category: bool,
+    slug: bool,
+    target: bool,
+}
+
+/// What `Enter` does with the target in the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Pick {
+    /// Nothing was touched yet: link it, but never in place of another one.
+    #[default]
+    IfNone,
+    /// The user went to it.
+    Link,
+    /// The user went on to another field.
+    Leave,
 }
 
 #[derive(Debug, Default)]
@@ -498,8 +522,9 @@ impl Model {
         self.review.details.as_ref()?.side.barcode.as_ref()
     }
 
+    /// Never a photo from before: its memo would be replaced.
     fn memo_photo(&self) -> Option<&String> {
-        self.note.photo.as_ref().or(self.photos.first())
+        self.note.photo.as_ref()
     }
 
     fn highlighted(&self) -> Option<Link> {
@@ -537,7 +562,7 @@ impl Model {
             }
         }
         if self.blocked().is_some() {
-            if matches!(key, Key::Esc | Key::Backspace | Key::Soft(0)) {
+            if matches!(Self::steer(key), Key::Esc | Key::Backspace | Key::Soft(0)) {
                 out.push(Effect::Quit);
             }
             return;
@@ -561,6 +586,7 @@ impl Model {
             Key::Char('x' | 'X' | 's' | 'S' | 'j' | 'J') => Key::Down,
             Key::Char('z' | 'Z' | 'a' | 'A' | 'h' | 'H') => Key::Left,
             Key::Char('c' | 'C' | 'd' | 'D' | 'l' | 'L') => Key::Right,
+            Key::Char('q' | 'Q') => Key::Backspace,
             Key::Char(' ') => Key::Enter,
             key => key,
         }
@@ -704,24 +730,34 @@ impl Model {
     fn open_note(&mut self, photo: Option<String>, out: &mut Vec<Effect>) {
         self.note_from = self.view;
         self.view = View::Note;
-        let tag = match &photo {
-            Some(_) => self
-                .review
-                .details
-                .as_ref()
-                .map(|d| d.side.tag.clone())
-                .unwrap_or_default(),
-            None => self.tag.clone(),
+        let known = match &photo {
+            Some(_) => self.review.details.as_ref().map(|d| d.side.tag.clone()),
+            None => Some(self.tag.clone()),
         };
         self.note = Note {
             photo,
-            tag,
+            due: known.is_none(),
+            tag: known.unwrap_or_default(),
             ..Note::default()
         };
         out.push(Effect::ReadTargets);
     }
 
     fn note_key(&mut self, key: Key, out: &mut Vec<Effect>) {
+        self.note.pick = match key {
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End => Pick::Link,
+            Key::Enter | Key::Soft(2) => self.note.pick,
+            _ => Pick::Leave,
+        };
+        let before = self.note.tag.clone();
+        self.edit_note(key, out);
+        let (note, all) = (&mut self.note, key == Key::Soft(1));
+        note.edited.category |= all || note.tag.category != before.category;
+        note.edited.slug |= all || note.tag.slug != before.slug;
+        note.edited.target |= all || note.tag.target != before.target;
+    }
+
+    fn edit_note(&mut self, key: Key, out: &mut Vec<Effect>) {
         // Letters are text here, so only the real arrows steer.
         match key {
             Key::Esc | Key::Soft(0) => self.close_note(),
@@ -765,17 +801,29 @@ impl Model {
                     self.highlighted()
                 };
             }
+            // It would write the fields that are not read yet as empty.
+            Key::Soft(4) | Key::Enter if self.note.due => self.say("Loading the tag..."),
             Key::Soft(4) | Key::Enter => {
-                let tag = std::mem::take(&mut self.note.tag);
-                match self.note.photo.clone() {
-                    None => {
-                        self.say(if tag.is_empty() {
-                            "Tag cleared"
-                        } else {
-                            "Tag set"
-                        });
-                        self.tag = tag;
+                let link = key == Key::Enter
+                    && match self.note.pick {
+                        Pick::IfNone => self.note.tag.target.is_none(),
+                        pick => pick == Pick::Link,
+                    };
+                let mut tag = std::mem::take(&mut self.note.tag);
+                match self.highlighted() {
+                    Some(target) if link => {
+                        self.say(format!("Linked {}", target.value));
+                        tag.target = Some(target);
                     }
+                    _ if self.note.photo.is_some() => {}
+                    _ => self.say(if tag.is_empty() {
+                        "Tag cleared"
+                    } else {
+                        "Tag set"
+                    }),
+                }
+                match self.note.photo.clone() {
+                    None => self.tag = tag,
                     Some(base) => out.push(Effect::Disk(Job::Change {
                         base,
                         change: Change::Tag(tag),
@@ -1130,9 +1178,22 @@ impl Model {
                 None => self.memo.phase = Phase::Idle,
             }
         }
-        if self.view == View::Review && self.photo().is_some_and(|p| p == base) {
+        if self.in_review() && self.photo().is_some_and(|p| p == base) {
             if details.side.barcode.is_some() {
                 self.review.scan = Scan::Done;
+            }
+            let note = &mut self.note;
+            if note.photo.as_deref() == Some(base) && std::mem::take(&mut note.due) {
+                let tag = details.side.tag.clone();
+                if !note.edited.category {
+                    note.tag.category = tag.category;
+                }
+                if !note.edited.slug {
+                    note.tag.slug = tag.slug;
+                }
+                if !note.edited.target {
+                    note.tag.target = tag.target;
+                }
             }
             self.review.details = Some(details);
         }
@@ -1847,6 +1908,178 @@ mod tests {
         );
         r.key(Key::Soft(3));
         assert!(r.m.note.tag.target.is_none());
+    }
+
+    fn hub(r: &mut Rig) {
+        let targets = ["10.0.0.1", "10.0.0.2"]
+            .iter()
+            .map(|t| Target::parse(t, "t", "").unwrap())
+            .collect();
+        r.send(Msg::Targets(targets));
+    }
+
+    fn host(value: &str) -> Option<Link> {
+        Some(Link {
+            kind: "host".into(),
+            value: value.into(),
+        })
+    }
+
+    fn port_tag(target: Option<Link>) -> Details {
+        let tag = Tag {
+            category: Category::Port,
+            slug: "sw1".into(),
+            target,
+        };
+        Details {
+            side: Sidecar { tag, barcode: None },
+            voice: None,
+        }
+    }
+
+    fn written(r: &Rig) -> &Tag {
+        match &r.out[..] {
+            [Effect::Disk(Job::Change {
+                change: Change::Tag(tag),
+                ..
+            }), ..] => tag,
+            out => panic!("{out:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tag_for_the_next_photos_has_no_memo() {
+        let mut r = Rig::ready();
+        r.shoot("old");
+        r.key(Key::Soft(2));
+        assert_eq!(r.m.memo_photo(), None);
+        assert_eq!(r.labels(), "Back|Clear|||Apply");
+        assert_eq!(r.key(Key::Soft(2)), "[]");
+        assert_eq!(r.m.view, View::Note);
+        assert_eq!(r.m.screen().note.unwrap().title, "Next photos");
+    }
+
+    /// `Note` is open before the disk has answered.
+    fn early_note() -> Rig {
+        let mut r = Rig::ready();
+        r.send(Msg::Listed(vec!["b".into(), "a".into()]));
+        r.key(Key::Soft(3));
+        r.key(Key::Soft(3));
+        assert_eq!(r.m.view, View::Note);
+        r
+    }
+
+    fn arrives(r: &mut Rig, base: &str, details: Details) {
+        r.send(Msg::Loaded {
+            base: base.into(),
+            details,
+        });
+    }
+
+    #[test]
+    fn a_note_that_opens_early_keeps_the_tag_of_the_photo() {
+        let mut r = early_note();
+        assert!(r.m.note.tag.is_empty());
+        for key in [Key::Enter, Key::Soft(4)] {
+            assert_eq!(r.key(key), "[]", "nothing is written yet");
+            assert_eq!((r.m.view, r.m.toast()), (View::Note, "Loading the tag..."));
+        }
+        arrives(&mut r, "a", port_tag(None));
+        assert!(r.m.note.tag.is_empty(), "another photo");
+        arrives(&mut r, "b", port_tag(host("10.0.0.1")));
+        assert_eq!(r.m.note.tag, port_tag(host("10.0.0.1")).side.tag);
+        assert!(r.m.review.details.is_some());
+        r.key(Key::Soft(4));
+        assert_eq!(*written(&r), port_tag(host("10.0.0.1")).side.tag);
+        assert_eq!(r.m.view, View::Review);
+    }
+
+    #[test]
+    fn what_was_edited_before_the_tag_came_stays() {
+        let mut r = early_note();
+        for c in "ab".chars() {
+            r.key(Key::Char(c));
+        }
+        arrives(&mut r, "b", port_tag(host("10.0.0.1")));
+        r.key(Key::Enter);
+        let tag = written(&r);
+        assert_eq!((tag.category, tag.slug.as_str()), (Category::Port, "ab"));
+        assert_eq!(tag.target, host("10.0.0.1"));
+
+        // Clear is an edit of every field.
+        let mut r = early_note();
+        r.key(Key::Soft(1));
+        arrives(&mut r, "b", port_tag(host("10.0.0.1")));
+        r.key(Key::Soft(4));
+        assert!(written(&r).is_empty());
+
+        // The memo reads the photo again, which changes nothing in the note.
+        let mut r = early_note();
+        arrives(&mut r, "b", port_tag(None));
+        r.key(Key::Backspace);
+        r.key(Key::Soft(2));
+        arrives(&mut r, "b", port_tag(None));
+        assert_eq!((r.m.view, r.m.note.tag.slug.as_str()), (View::Voice, "sw"));
+    }
+
+    #[test]
+    fn enter_links_the_target_in_the_frame() {
+        let mut r = Rig::reviewing(port_tag(None));
+        r.key(Key::Soft(3));
+        hub(&mut r);
+        r.key(Key::Enter);
+        assert_eq!(written(&r).target, host("10.0.0.1"));
+        assert_eq!(written(&r).slug, "sw1");
+        assert_eq!((r.m.view, r.m.toast()), (View::Review, "Linked 10.0.0.1"));
+
+        // Another one is linked: only a target that the user went to replaces it.
+        for (keys, target) in [
+            (vec![], "10.0.0.9"),
+            (vec![Key::Down], "10.0.0.2"),
+            (vec![Key::Down, Key::Char('x')], "10.0.0.9"),
+            (vec![Key::Char('x'), Key::Down], "10.0.0.2"),
+        ] {
+            let mut r = Rig::reviewing(port_tag(host("10.0.0.9")));
+            r.key(Key::Soft(3));
+            hub(&mut r);
+            for key in &keys {
+                r.key(*key);
+            }
+            r.key(Key::Enter);
+            assert_eq!(written(&r).target, host(target), "{keys:?}");
+        }
+
+        // A typed name, an unlinked target and the Apply key say what they mean.
+        for keys in [
+            vec![Key::Char('a'), Key::Enter],
+            vec![Key::Soft(3), Key::Soft(3), Key::Enter],
+            vec![Key::Down, Key::Soft(4)],
+        ] {
+            let mut r = Rig::ready();
+            r.key(Key::Soft(2));
+            hub(&mut r);
+            for key in &keys {
+                r.key(*key);
+            }
+            assert_eq!((r.m.view, &r.m.tag.target), (View::Live, &None), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn q_goes_back_but_is_a_letter_in_a_name() {
+        let mut r = Rig::new(Storage::Blocked(cz_hub::vault::LOCKED.into()));
+        assert!(r.key(Key::Char('q')).contains("Quit"));
+        let mut r = Rig::reviewing(Details::default());
+        r.key(Key::Soft(3));
+        r.key(Key::Char('q'));
+        assert_eq!((r.m.view, r.m.note.tag.slug.as_str()), (View::Note, "q"));
+        r.key(Key::Soft(2));
+        r.key(Key::Char('Q'));
+        assert_eq!(r.m.view, View::Note);
+        r.key(Key::Esc);
+        r.key(Key::Char('q'));
+        assert_eq!(r.m.view, View::Live);
+        assert!(r.key(Key::Char('Q')).contains("Quit"));
     }
 
     #[test]
