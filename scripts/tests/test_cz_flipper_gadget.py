@@ -101,7 +101,7 @@ class Rig(BuiltGate):
 class Modes(Rig):
     def test_each_mode_has_its_functions(self):
         for args, product, number, functions in (
-            (["net"], "CardputerZero Kali Flipper Net", "0x0104", ["ncm.usb0"]),
+            (["net"], "CardputerZero Kali Net", "0x0104", ["ncm.usb0"]),
             (["router-lan"], "CardputerZero Kali Router LAN", "0x0104", ["ncm.usb0"]),
             (["hid"], "CardputerZero Kali HID", "0x0105", ["hid.usb0"]),
             (["combo"], "CardputerZero Kali Net+HID", "0x0106", ["hid.usb0", "ncm.usb0"]),
@@ -192,6 +192,10 @@ class Images(Rig):
                 self.assertIn(f"gadget active: /home/kali/isos/{name}", out)
                 self.assertRegex(self.read(self.LUN + "file"), r"^/proc/self/fd/[0-9]+$")
                 self.assertEqual((self.read(self.LUN + "cdrom"), self.read(self.LUN + "ro")), (is_iso, is_read_only))
+                inquiry = (self.gadget / (self.LUN + "inquiry_string")).read_text().rstrip("\n")
+                self.assertEqual((len(inquiry), inquiry[:8], inquiry[8:24], inquiry[24:28]),
+                                 (28, "Kali    ", "CardputerZero   ", "0100"))
+                self.assertNotIn("Flipper", inquiry)
                 self.assertEqual(self.functions(), ["hid.usb0", "mass_storage.0", "ncm.usb0"])
 
     def test_a_refused_image_leaves_the_gadget_alone(self):

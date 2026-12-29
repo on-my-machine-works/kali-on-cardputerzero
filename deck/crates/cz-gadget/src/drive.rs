@@ -12,6 +12,9 @@ use cz_os::{files, out};
 
 use super::{on, Device, Result, OWNER};
 
+/// `f_mass_storage` inquiry payload (`%-8s%-16s%04x`): 8-byte vendor, 16-byte product, 4-byte rev.
+pub const SCSI_INQUIRY: &str = "Kali    CardputerZero   0100";
+
 pub struct Drive {
     /// The kernel opens this. For a user it is `file`, so a link that comes later changes nothing.
     path: PathBuf,
@@ -80,7 +83,7 @@ impl Device {
         self.write(&lun.join("removable"), "1")?;
         self.write(&lun.join("cdrom"), flag(drive.is_iso))?;
         self.write(&lun.join("ro"), flag(drive.is_read_only))?;
-        self.write(&lun.join("inquiry_string"), "Kali Flipper Drive")?;
+        self.write(&lun.join("inquiry_string"), SCSI_INQUIRY)?;
         let image = lun.join("file");
         let line = [drive.path.as_os_str().as_bytes(), b"\n"].concat();
         fs::write(&image, line).map_err(on(&image))?;
@@ -142,5 +145,19 @@ impl Device {
         }
         out::line(format!("Created FAT32 loot image: {shown}"));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scsi_inquiry_respects_f_mass_storage_vendor_and_product_fields() {
+        assert_eq!(SCSI_INQUIRY.len(), 28);
+        assert_eq!(&SCSI_INQUIRY[..8], "Kali    ");
+        assert_eq!(&SCSI_INQUIRY[8..24], "CardputerZero   ");
+        assert_eq!(&SCSI_INQUIRY[24..28], "0100");
+        assert!(!SCSI_INQUIRY.contains("Flipper"));
     }
 }

@@ -178,7 +178,7 @@ impl Device {
     }
 
     fn start_net(&self) -> Result {
-        self.start("CardputerZero Kali Flipper Net", "0x0104", &[Function::Net])?;
+        self.start("CardputerZero Kali Net", "0x0104", &[Function::Net])?;
         self.net_up(true)
     }
 
