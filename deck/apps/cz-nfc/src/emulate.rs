@@ -20,8 +20,6 @@ const REPORT_EVERY: Duration = Duration::from_millis(100);
 const ACK: u8 = 0x0A;
 const NACK: u8 = 0x00;
 const HLTA: [u8; 2] = [0x50, 0x00];
-/// More does not fit into the FIFO of the chip together with the CRC.
-const MAX_FAST_PAGES: usize = 127;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -192,7 +190,7 @@ impl Type2 {
             }
             [0x3A, first, last] => {
                 let pages = usize::from(first)..usize::from(last) + 1;
-                (!pages.is_empty() && pages.end <= total && pages.len() <= MAX_FAST_PAGES)
+                (!pages.is_empty() && pages.end <= total)
                     .then(|| pages.flat_map(|p| self.shown(p)).collect())
             }
             [0x39, 0x02] => self.counter.map(|n| n.to_le_bytes()[..3].to_vec()),
@@ -416,18 +414,26 @@ impl Card {
     fn on_frame<B: NfcBackend>(&mut self, chip: &mut B, frame: Vec<u8>) {
         if self.link.is_none() && frame == HLTA {
             self.halted = true;
-            self.deselect(chip);
+            chip.target_note_halted();
             return;
         }
         match &mut self.memory {
-            Memory::Type2(card) => match card.answer(&frame) {
-                Answer::Data(data) => self.stats.reads += u32::from(chip.target_tx_crc_a(&data)),
-                Answer::Ack => self.stats.writes += u32::from(chip.target_tx_bits4(ACK)),
-                Answer::Nack => {
-                    chip.target_tx_bits4(NACK);
-                    self.deselect(chip);
+            Memory::Type2(card) => {
+                let (sent, count) = match card.answer(&frame) {
+                    Answer::Data(data) => (chip.target_tx_crc_a(&data), &mut self.stats.reads),
+                    Answer::Ack => (chip.target_tx_bits4(ACK), &mut self.stats.writes),
+                    Answer::Nack => {
+                        chip.target_tx_bits4(NACK);
+                        self.deselect(chip);
+                        return;
+                    }
+                };
+                *count += u32::from(sent);
+                if !sent {
+                    // The end of an answer turns the receiver on again, and there was none.
+                    chip.target_unmask_rx();
                 }
-            },
+            }
             Memory::Type4 { files, ats } => {
                 let open = match (&mut self.link, &frame[..]) {
                     (Some(link), _) => {
@@ -571,6 +577,25 @@ mod tests {
         TargetEvent::RxFrame(frame.to_vec())
     }
 
+    /// Leaves the channel as it is, for a look at what the card did with the chip.
+    fn play_on(tag: &NfcTag, reader: &MockTargetChannel, events: Vec<TargetEvent>) -> usize {
+        let mut chip = MockNfcBackend {
+            target: reader.clone(),
+            ..MockNfcBackend::default()
+        };
+        for ev in events {
+            reader.push_event(ev);
+        }
+        let resets = Cell::new(0);
+        let go = || {
+            let st = reader.state.lock().unwrap();
+            resets.set(st.resets);
+            !st.rx_queue.is_empty()
+        };
+        assert!(Card::new(tag).unwrap().run(&mut chip, go, |_| {}));
+        resets.get()
+    }
+
     fn ask(tag: &NfcTag, frames: &[&[u8]]) -> Vec<Vec<u8>> {
         let events = frames.iter().flat_map(|f| [TargetEvent::Activated, rx(f)]);
         play(tag, events.collect()).0
@@ -597,7 +622,7 @@ mod tests {
                 &[0x60],
                 &[0x30, 0],
                 &[0x30, 131],
-                &[0x3A, 0, 126],
+                &[0x3A, 0, 134],
                 &[0x39, 2],
                 &[0x3C, 0],
                 &[0x1B, 1, 2, 3, 4],
@@ -607,7 +632,7 @@ mod tests {
         assert_eq!(got[1], tag.pages[..4].concat());
         // The password reads as zeros, and after the last page comes page 0.
         assert_eq!(got[2], [tag.pages[131], tag.pages[132], [0; 4], [0; 4]].concat());
-        assert_eq!(got[3], tag.pages[..127].concat());
+        assert_eq!(got[3], [&tag.pages[..133].concat()[..], &[0; 8]].concat());
         assert_eq!(got[4], [0x02, 0x01, 0x00]);
         assert_eq!(got[5], (0..32).collect::<Vec<u8>>());
         assert_eq!(got[6], [0x80, 0x81]);
@@ -617,10 +642,9 @@ mod tests {
     #[test]
     fn a_type2_tag_refuses_with_four_bits_and_can_be_selected_again() {
         let tag = ntag215();
-        let refused: [&[u8]; 9] = [
+        let refused: [&[u8]; 8] = [
             &[0x30, 135],
             &[0x3A, 5, 4],
-            &[0x3A, 0, 127],
             &[0x3A, 130, 135],
             &[0x39, 0],
             &[0x1B, 9, 9, 9, 9],
@@ -639,6 +663,44 @@ mod tests {
         let got = ask(&old, &[&[0x60], &[0x30, 14]]);
         assert_eq!(got[0], [NACK]);
         assert_eq!(got[1], [old.pages[14], old.pages[15], old.pages[0], old.pages[1]].concat());
+    }
+
+    #[test]
+    fn a_reader_with_two_passes_gets_everything_and_the_chip_is_never_stopped() {
+        let tag = ntag215();
+        let reader = MockTargetChannel::new(false);
+        let resets = play_on(
+            &tag,
+            &reader,
+            vec![
+                TargetEvent::Activated,
+                rx(&HLTA),
+                TargetEvent::Activated,
+                rx(&[0x60]),
+                rx(&[0x30, 0]),
+                rx(&[0x3A, 0x00, 0x86]),
+                rx(&[0x3C, 0x00]),
+            ],
+        );
+        let st = reader.state.lock().unwrap();
+        assert_eq!(resets, 0, "a stop would lose the second pass");
+        let got: Vec<_> = st.tx_frames.iter().cloned().collect();
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0], [0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03]);
+        assert_eq!(got[1], tag.pages[..4].concat());
+        assert_eq!((got[2].len(), &got[2][..532]), (540, &tag.pages[..133].concat()[..]));
+        assert_eq!(got[3].len(), 32);
+    }
+
+    #[test]
+    fn an_answer_that_did_not_go_out_leaves_the_receiver_on() {
+        let reader = MockTargetChannel::new(false);
+        reader.state.lock().unwrap().refuse_tx = 2;
+        let write = [0xA2, 20, 9, 8, 7, 6];
+        let events = vec![TargetEvent::Activated, rx(&[0x60]), rx(&write), rx(&[0x60])];
+        play_on(&ntag215(), &reader, events);
+        let st = reader.state.lock().unwrap();
+        assert_eq!((st.unmasked, st.tx_frames.len()), (2, 1));
     }
 
     #[test]
