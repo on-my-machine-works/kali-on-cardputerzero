@@ -96,6 +96,14 @@ pub fn encode_want_config(nonce: u32) -> Vec<u8> {
     frame_tcp(&pb)
 }
 
+/// The service answers it, and keeps the texts that wait for a client. After a request for the
+/// config it sends them too, and each only once.
+pub fn encode_heartbeat() -> Vec<u8> {
+    let mut pb = Vec::with_capacity(2);
+    push_bytes(&mut pb, 7, &[]);
+    frame_tcp(&pb)
+}
+
 pub fn encode_text(text: &str, to: u32, channel: u8, id: u32) -> Vec<u8> {
     let mut data = Vec::with_capacity(text.len() + 6);
     push_varint_field(&mut data, 1, PORT_TEXT_MESSAGE_APP);

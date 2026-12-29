@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::bus::{check_bus, BusFault};
 use crate::gnss::gpsd_addr;
+use crate::mesh::link::port_has_client;
+use crate::mesh::proto::encode_heartbeat;
 use crate::pins::UART_DEV;
 use crate::probe::{mock_from_env, run_probe_in, run_probe_until, CapKind, ProbeOptions};
 use crate::setup::{
@@ -335,11 +337,7 @@ fn meshtastic_stream_alive_at(addr: &str) -> bool {
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    // Framed `ToRadio { want_config_id: 101 }` (read-only state handshake, zero RF TX).
-    if stream
-        .write_all(&[0x94, 0xC3, 0x00, 0x02, 0x18, 0x65])
-        .is_err()
-    {
+    if stream.write_all(&encode_heartbeat()).is_err() {
         return false;
     }
     let mut magic = [0u8; 2];
@@ -350,7 +348,8 @@ fn meshtastic_radio_live() -> bool {
     if spidev_nfc_present() && usb_serial_nodes().is_empty() {
         return false;
     }
-    meshtastic_stream_alive_at("127.0.0.1:4403")
+    // The service would end the connection of that client for ours.
+    port_has_client(4403) || meshtastic_stream_alive_at("127.0.0.1:4403")
 }
 
 fn cap_kind_name(kind: &CapKind) -> &'static str {
@@ -1039,7 +1038,8 @@ mod tests {
         let t2 = thread::spawn(move || {
             let (mut conn, _) = live.accept().unwrap();
             let mut req = [0u8; 6];
-            let _ = conn.read_exact(&mut req);
+            conn.read_exact(&mut req).unwrap();
+            assert_eq!(req, [0x94, 0xC3, 0, 2, 0x3A, 0], "a request for the config takes texts");
             conn.write_all(&[0x94, 0xC3, 0x00, 0x02, 0x08, 0x01])
                 .unwrap();
         });

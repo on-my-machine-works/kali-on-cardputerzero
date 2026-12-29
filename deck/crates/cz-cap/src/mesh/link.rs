@@ -119,6 +119,25 @@ impl LinkStatus {
     }
 }
 
+/// Whether a program is connected to `port` of this device.
+pub fn port_has_client(port: u16) -> bool {
+    port_has_client_in(Path::new("/proc"), port)
+}
+
+fn port_has_client_in(proc: &Path, port: u16) -> bool {
+    const ESTABLISHED: &str = "01";
+    let port = format!(":{port:04X}");
+    ["net/tcp", "net/tcp6"].iter().any(|table| {
+        fs::read_to_string(proc.join(table)).is_ok_and(|table| {
+            table.lines().skip(1).any(|line| {
+                let mut words = line.split_whitespace().skip(1);
+                let local = words.next();
+                local.is_some_and(|l| l.ends_with(&port)) && words.nth(1) == Some(ESTABLISHED)
+            })
+        })
+    })
+}
+
 /// A text from the mesh, in the form of a line of the history of `cz-mesh`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename = "chat")]
@@ -393,6 +412,26 @@ mod tests {
         assert!(held(5));
         assert!(!held(0) && !held(6) && !held(7), "nobody, the pipe, a pid that was given again");
         assert!(!held(8), "ended");
+    }
+
+    #[test]
+    fn a_client_of_the_port_is_seen_from_the_side_of_the_service() {
+        let d = Dir::new("port");
+        fs::create_dir(d.0.join("net")).unwrap();
+        let seen = |file: &str, local: &str, remote: &str, state: &str| {
+            let row = format!("  sl  local_address rem_address st\n 0: {local} {remote} {state} 0\n");
+            fs::write(d.0.join("net").join(file), row).unwrap();
+            let seen = port_has_client_in(&d.0, 4403);
+            fs::remove_file(d.0.join("net").join(file)).unwrap();
+            seen
+        };
+        let (here, there) = ("0100007F:1133", "0100007F:9A5E");
+        assert!(!port_has_client_in(&d.0, 4403), "no table");
+        assert!(seen("tcp", here, there, "01"));
+        assert!(seen("tcp6", "00000000000000000000000000000000:1133", there, "01"));
+        assert!(!seen("tcp", here, "00000000:0000", "0A"), "the service itself");
+        assert!(!seen("tcp", here, there, "08"), "a client that is gone");
+        assert!(!seen("tcp", there, here, "01"), "the side of the client");
     }
 
     #[test]
