@@ -1,7 +1,8 @@
 #![allow(unused_imports)]
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ struct JobState {
     running: bool,
     /// The payload that types, for [`JobState::stop`].
     payload: Option<Child>,
+    stopped: bool,
     title: String,
     lines: Vec<String>,
 }
@@ -42,8 +44,22 @@ impl JobState {
         // Only while it runs: after that, its number can belong to another program.
         if matches!(child.try_wait(), Ok(None)) {
             // SAFETY: a signal to a child that has not been waited for.
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            self.stopped = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } == 0;
         }
+    }
+
+    /// The last line: how the program ended.
+    fn end(&mut self, status: std::io::Result<ExitStatus>) {
+        self.push(match status {
+            Ok(s) if s.success() => "[OK] Completed.".into(),
+            // `cz-badusb` lets go of the keys and gives 128 and the signal.
+            Ok(s) if self.stopped && (s.code() == Some(143) || s.signal() == Some(15)) => {
+                "[STOP] Payload stopped".into()
+            }
+            Ok(s) => format!("[ERR] Exited with {s}"),
+            Err(e) => format!("[ERR] {e}"),
+        });
+        self.running = false;
     }
 }
 
@@ -127,6 +143,7 @@ impl UsbArsenal {
                 return;
             }
             st.running = true;
+            st.stopped = false;
             st.title = title.into();
             st.lines = vec![format!("$ {} {}", prog, args.join(" "))];
         }
@@ -195,14 +212,8 @@ impl UsbArsenal {
                     }
                     let taken = job.lock().ok().and_then(|mut st| st.payload.take());
                     let status = taken.or(child).map(|mut child| child.wait());
-                    if let Ok(mut st) = job.lock() {
-                        match status {
-                            Some(Ok(s)) if s.success() => st.push("[OK] Completed.".into()),
-                            Some(Ok(s)) => st.push(format!("[ERR] Exited with {s}")),
-                            Some(Err(e)) => st.push(format!("[ERR] {e}")),
-                            None => {}
-                        }
-                        st.running = false;
+                    if let (Ok(mut st), Some(status)) = (job.lock(), status) {
+                        st.end(status);
                     }
                 }
                 Err(e) => {
@@ -691,13 +702,45 @@ mod tests {
         assert!(app.running().0, "only Stop stops it");
         app.key(Key::Run, &mut ui);
         wait_for(&app, |st| !st.running);
-        assert!(app.job.lock().unwrap().lines.last().unwrap().contains("signal: 15"));
+        assert_eq!(app.job.lock().unwrap().lines.last().unwrap(), "[STOP] Payload stopped");
         assert_eq!(app.buttons()[4], "Done");
         std::fs::remove_dir_all(dir).unwrap();
 
         let (mut app, dir) = typing("close");
         app.close();
         wait_for(&app, |st| !st.running);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_stop_by_the_user_is_no_error() {
+        let (exit_143, sigterm, exit_1) = (143 << 8, 15, 1 << 8);
+        for (stopped, status, line) in [
+            (true, exit_143, "[STOP] Payload stopped"),
+            (true, sigterm, "[STOP] Payload stopped"),
+            (true, 0, "[OK] Completed."),
+            (true, exit_1, "[ERR] Exited with exit status: 1"),
+            (false, exit_143, "[ERR] Exited with exit status: 143"),
+            (false, sigterm, "[ERR] Exited with signal: 15 (SIGTERM)"),
+        ] {
+            let mut st = JobState { running: true, stopped, ..Default::default() };
+            st.end(Ok(ExitStatus::from_raw(status)));
+            assert_eq!((st.lines.last().unwrap().as_str(), st.running), (line, false));
+        }
+    }
+
+    #[test]
+    fn a_stop_does_not_count_for_the_next_payload() {
+        let mut ui = Ui::default();
+        let (mut app, dir) = typing("again");
+        app.key(Key::Run, &mut ui);
+        wait_for(&app, |st| !st.running);
+        let tool = dir.join("cz-badusb");
+        std::fs::write(&tool, "#!/bin/sh\nexit 143\n").unwrap();
+        app.spawn_job("BadUSB: a.duck", &tool.to_string_lossy(), Vec::new());
+        wait_for(&app, |st| !st.running);
+        let last = app.job.lock().unwrap().lines.last().unwrap().clone();
+        assert_eq!(last, "[ERR] Exited with exit status: 143");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
