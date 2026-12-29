@@ -36,7 +36,7 @@ use cc1101::TxPermit;
 use cc1101::{utc_hms, Cc1101Radio};
 pub use ook::{OokBurst, OokEncoding, OokProfile, PulsePair, Rtl433Decode};
 #[cfg(feature = "gui")]
-use replay::{check_tx, TxError};
+use replay::{check_tx, Capture, TxError};
 #[cfg(feature = "gui")]
 use state::{Effect, Model, View, TITLE};
 
@@ -665,6 +665,25 @@ mod gui {
                 });
             });
         }
+
+        fn replay(&mut self, capture: Capture) {
+            let rx = (self.model.band, self.model.preset);
+            self.transmit(capture.freq_hz(), "Replaying..", move |radio, permit| match capture {
+                Capture::Frame(p) => radio
+                    .tx_fifo_packet(&p, permit, rx)
+                    .map(|()| format!("Replayed {} bytes", p.payload.len())),
+                Capture::Burst(b) => {
+                    radio.tx_ook_burst(b.freq_hz, &b.pulses, permit, rx).map(|whole| {
+                        if whole {
+                            format!("Replayed {} pulses", b.pulses.len())
+                        } else {
+                            "Replayed only 1.5 s".into()
+                        }
+                    })
+                }
+            });
+        }
+
         /// Does not wait: the radio is free when the worker has seen its flag.
         fn stop_worker(&mut self) {
             self.rx_no = self.rx_no.wrapping_add(1);
@@ -835,6 +854,7 @@ mod gui {
                             radio.tx_test_ping(permit, (band, preset)).map(|()| "Ping sent".into())
                         });
                     }
+                    Effect::Replay(capture) => self.replay(capture),
                     Effect::SaveSnapshot => match save_snapshot(&self.model) {
                         Ok((path, dir)) => {
                             self.model.toast = dir.mode.saved().into();

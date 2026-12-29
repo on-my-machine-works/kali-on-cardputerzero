@@ -16,6 +16,7 @@ use crate::ook::{
     build_wave_bars, FixedCode24, OokBadge, OokBurst, Rtl433Decode, WaveBar, MAX_BURST_PULSES,
     MAX_OOK_BURSTS,
 };
+use crate::replay::Capture;
 
 pub const APP: &str = "cz-subghz";
 pub const TITLE: &str = "Sub-GHz Scout";
@@ -52,6 +53,7 @@ pub enum Effect {
     BandChanged(BandPreset),
     PresetChanged(FifoPreset),
     SendTestPing(BandPreset, FifoPreset),
+    Replay(Capture),
     SaveSnapshot,
     SaveSinglePacket(FifoPacket),
     SaveOokBurst(Box<OokBurst>),
@@ -177,6 +179,8 @@ pub struct Model {
     pub qr_from_ook: bool,
     pub qr_frame_idx: usize,
     pub interlock: TxInterlock,
+    /// It is sent as soon as its antenna is confirmed.
+    pub pending_replay: Option<Capture>,
     pub transmitting: bool,
     pub loot: Option<LootDir>,
     pub toast: String,
@@ -204,7 +208,7 @@ impl Model {
         let mut tx_nav = ListNav::detail();
         tx_nav.set_len(4);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(6);
+        help_nav.set_len(7);
         let root = if preflight.ready {
             View::BandActivity
         } else {
@@ -236,6 +240,7 @@ impl Model {
             qr_from_ook: false,
             qr_frame_idx: 0,
             interlock: TxInterlock::new(),
+            pending_replay: None,
             transmitting: false,
             loot,
             toast: String::new(),
@@ -291,8 +296,96 @@ impl Model {
                 .replace_in_place(View::Preflight, View::BandActivity);
         } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
             self.stack.reset(View::Preflight);
+            self.pending_replay = None;
             self.popup = None;
         }
+    }
+
+    fn open_capture(&mut self, capture: Capture) {
+        match capture {
+            Capture::Frame(p) => {
+                self.selected_packet = Some(p);
+                self.detail_nav.set_len(5);
+                self.detail_nav.select(0);
+                self.stack.push(View::PacketDetail);
+            }
+            Capture::Burst(b) => {
+                self.selected_ook = Some(*b);
+                self.ook_detail_nav.set_len(6);
+                self.ook_detail_nav.select(0);
+                self.stack.push(View::OokDetail);
+            }
+        }
+    }
+
+    fn open_one(&self) -> Option<Capture> {
+        match self.stack.current() {
+            View::PacketDetail => self.selected_packet.clone().map(Capture::Frame),
+            View::OokDetail => self.selected_ook.clone().map(|b| Capture::Burst(Box::new(b))),
+            _ => None,
+        }
+    }
+
+    /// Sends the open capture once, or asks for its antenna first.
+    fn request_replay(&mut self) -> Vec<Effect> {
+        let Some(capture) = self.open_one() else {
+            return Vec::new();
+        };
+        if self.passive {
+            self.toast = "Locked by Passive".into();
+        } else if let Err(why) = capture.sendable() {
+            self.toast = why.into();
+        } else if !self.transmitting {
+            if self.interlock.is_armed_for(capture.antenna()) {
+                return vec![Effect::Replay(capture)];
+            }
+            self.pending_replay = Some(capture);
+            self.tx_nav.select(0);
+            self.stack.push(View::TxConfirm);
+        }
+        Vec::new()
+    }
+
+    fn replay_key(&self) -> Softkey {
+        if self.passive {
+            Softkey::probe("Replay", true)
+        } else {
+            let ready = self.open_one().is_some_and(|c| c.sendable().is_ok());
+            Softkey::new("Replay").enabled(ready && !self.transmitting)
+        }
+    }
+
+    /// The antenna that the TX view asks for.
+    fn wanted_antenna(&self) -> &'static str {
+        self.pending_replay
+            .as_ref()
+            .map_or_else(|| self.band.antenna_label(), Capture::antenna)
+    }
+
+    fn hub_target(&self) -> Option<Target> {
+        let (value, label) = if self.qr_from_ook {
+            let b = self.selected_ook.as_ref()?;
+            let label = b.rtl433.as_ref().map_or_else(
+                || {
+                    format!(
+                        "{} Te {}us {}p",
+                        b.profile.encoding.label(),
+                        b.profile.te_us,
+                        b.profile.pulse_count
+                    )
+                },
+                Rtl433Decode::telemetry_summary,
+            );
+            let value =
+                format!("{} {}dBm {}", format_mhz(b.freq_hz), b.peak_rssi_dbm, b.row_title());
+            (value, label)
+        } else {
+            let p = self.selected_packet.as_ref()?;
+            let value =
+                format!("{} {}dBm {}", format_mhz(p.freq_hz), p.rssi_dbm, p.hex_preview());
+            (value, p.ascii_preview())
+        };
+        Some(Target::new(Kind::Serial, value, APP, label))
     }
 
     fn inspect_advanced(&self) -> Option<InspectPopup> {
@@ -493,6 +586,9 @@ impl Model {
     fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
         let leaving = self.stack.current();
         if self.stack.pop() {
+            if leaving == View::TxConfirm {
+                self.pending_replay = None;
+            }
             if leaving == View::Packets {
                 self.running = self.sweep_was_live;
                 return vec![if self.running {
@@ -577,16 +673,10 @@ impl Model {
                 DeckKey::Enter => {
                     if self.preset.is_ook() {
                         if let Some(b) = self.ook_bursts.get(self.ook_nav.sel).cloned() {
-                            self.selected_ook = Some(b);
-                            self.ook_detail_nav.set_len(6);
-                            self.ook_detail_nav.select(0);
-                            self.stack.push(View::OokDetail);
+                            self.open_capture(Capture::Burst(Box::new(b)));
                         }
                     } else if let Some(p) = self.packets.get(self.pkt_nav.sel).cloned() {
-                        self.selected_packet = Some(p);
-                        self.detail_nav.set_len(5);
-                        self.detail_nav.select(0);
-                        self.stack.push(View::PacketDetail);
+                        self.open_capture(Capture::Frame(p));
                     }
                     Vec::new()
                 }
@@ -623,23 +713,7 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => {
-                    if let Some(pkt) = &self.selected_packet {
-                        vec![Effect::PushHub(Target::new(
-                            Kind::Serial,
-                            format!(
-                                "{} {}dBm {}",
-                                format_mhz(pkt.freq_hz),
-                                pkt.rssi_dbm,
-                                pkt.hex_preview()
-                            ),
-                            APP,
-                            pkt.ascii_preview(),
-                        ))]
-                    } else {
-                        Vec::new()
-                    }
-                }
+                DeckKey::Soft(2) => self.request_replay(),
                 DeckKey::Soft(3) => {
                     self.open_advanced();
                     Vec::new()
@@ -667,34 +741,7 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => {
-                    if let Some(b) = &self.selected_ook {
-                        let detail = b.rtl433.as_ref().map_or_else(
-                            || {
-                                format!(
-                                    "{} Te {}us {}p",
-                                    b.profile.encoding.label(),
-                                    b.profile.te_us,
-                                    b.profile.pulse_count
-                                )
-                            },
-                            Rtl433Decode::telemetry_summary,
-                        );
-                        vec![Effect::PushHub(Target::new(
-                            Kind::Serial,
-                            format!(
-                                "{} {}dBm {}",
-                                format_mhz(b.freq_hz),
-                                b.peak_rssi_dbm,
-                                b.row_title()
-                            ),
-                            APP,
-                            detail,
-                        ))]
-                    } else {
-                        Vec::new()
-                    }
-                }
+                DeckKey::Soft(2) => self.request_replay(),
                 DeckKey::Soft(3) => {
                     self.open_advanced();
                     Vec::new()
@@ -710,6 +757,9 @@ impl Model {
                 DeckKey::Right => {
                     self.qr_frame_idx = self.qr_frame_idx.wrapping_add(1);
                     Vec::new()
+                }
+                DeckKey::Soft(2) => {
+                    self.hub_target().map(Effect::PushHub).into_iter().collect()
                 }
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.qr_from_ook {
@@ -763,6 +813,11 @@ impl Model {
                         self.toast = "Locked by Passive".into();
                         return Vec::new();
                     }
+                    if let Some(capture) = self.pending_replay.take() {
+                        self.interlock.confirm_antenna(capture.antenna());
+                        self.stack.pop();
+                        return vec![Effect::Replay(capture)];
+                    }
                     if self.tx_armed_for_band() {
                         self.interlock.disarm();
                     } else {
@@ -770,8 +825,10 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => {
-                    if self.tx_armed_for_band() {
+                DeckKey::Soft(2) if self.pending_replay.is_none() => {
+                    if self.transmitting {
+                        Vec::new()
+                    } else if self.tx_armed_for_band() {
                         vec![Effect::SendTestPing(self.band, self.preset)]
                     } else {
                         self.toast = "Confirm whip first".into();
@@ -835,6 +892,14 @@ impl Model {
         }
     }
 
+    /// A replay can arm another band than the one of the receiver.
+    fn tx_state_row(&self) -> Kv {
+        match self.interlock.state() {
+            TxState::Armed { band } => Kv::new("TX State", format!("ARMED {band}")).tone(Tone::Warn),
+            TxState::SafeRxOnly => Kv::new("TX State", "SAFE RX ONLY").tone(Tone::Ok),
+        }
+    }
+
     fn advanced_items(&self) -> Vec<Kv> {
         let sw = self.band.switch_path();
         let mut items = vec![
@@ -861,19 +926,7 @@ impl Model {
                     sw.iocfg2_gdo2
                 ),
             ),
-            Kv::new(
-                "TX State",
-                if self.tx_armed_for_band() {
-                    "ARMED"
-                } else {
-                    "SAFE RX ONLY"
-                },
-            )
-            .tone(if self.tx_armed_for_band() {
-                Tone::Warn
-            } else {
-                Tone::Ok
-            }),
+            self.tx_state_row(),
             if self.preset.is_ook() {
                 let last = self.last_burst().map(OokBurst::row_title);
                 Kv::new("Last OOK", last.unwrap_or_else(|| "-".into()))
@@ -1004,7 +1057,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::new("QR").enabled(self.selected_packet.is_some()),
-                        Softkey::new("ToHub"),
+                        self.replay_key(),
                         Softkey::new("Adv"),
                         Softkey::new("Save"),
                     ],
@@ -1085,7 +1138,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::new("QR").enabled(self.selected_ook.is_some()),
-                        Softkey::new("ToHub"),
+                        self.replay_key(),
                         Softkey::new("Adv"),
                         Softkey::new("Save"),
                     ],
@@ -1158,7 +1211,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::none(),
-                        Softkey::none(),
+                        Softkey::new("ToHub"),
                         Softkey::none(),
                         Softkey::new("Save"),
                     ],
@@ -1187,13 +1240,10 @@ impl Model {
                 }
             }
             View::TxConfirm => {
-                let armed = self.tx_armed_for_band();
+                let armed = self.pending_replay.is_none() && self.tx_armed_for_band();
+                let antenna = self.wanted_antenna();
                 let items = vec![
-                    Kv::new(
-                        "Whip",
-                        format!("Attach {} antenna", self.band.antenna_label()),
-                    )
-                    .tone(Tone::Warn),
+                    Kv::new("Whip", format!("Attach {antenna} antenna")).tone(Tone::Warn),
                     Kv::new(
                         "Passive",
                         if self.passive {
@@ -1203,8 +1253,11 @@ impl Model {
                         },
                     )
                     .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
-                    Kv::new("TX State", if armed { "ARMED" } else { "SAFE RX ONLY" })
-                        .tone(if armed { Tone::Warn } else { Tone::Ok }),
+                    match &self.pending_replay {
+                        Some(c) => Kv::new("Replay", format!("Once: {}", c.summary()))
+                            .tone(Tone::Accent),
+                        None => self.tx_state_row(),
+                    },
                     Kv::new("Warning", "Never TX without a matched RP-SMA load"),
                 ];
                 let arm = if self.passive {
@@ -1214,12 +1267,12 @@ impl Model {
                 } else {
                     Softkey::new("Confirm")
                 };
-                let ping = if self.passive {
+                let ping = if self.pending_replay.is_some() {
+                    Softkey::none()
+                } else if self.passive {
                     Softkey::probe("Test Ping", true)
-                } else if armed {
-                    Softkey::new("Test Ping")
                 } else {
-                    Softkey::disabled("Test Ping")
+                    Softkey::new("Test Ping").enabled(armed && !self.transmitting)
                 };
                 Screen {
                     title: "TX Safety".into(),
@@ -1228,7 +1281,7 @@ impl Model {
                     toast: self.toast.clone(),
                     body: Body::Detail(
                         Detail::windowed(
-                            format!("Match Whip: {}", self.band.antenna_label()),
+                            format!("Match Whip: {antenna}"),
                             &self.tx_nav,
                             &items,
                         )
@@ -1244,6 +1297,7 @@ impl Model {
                     Kv::new("Antennas", "315 / 433 / 868-915 MHz RP-SMA whips"),
                     Kv::new("Keys", "Left/Right band, Up/Down squelch"),
                     Kv::new("Enter", "Shows an open frame or a log line in full"),
+                    Kv::new("Replay", "[6] on a frame sends it once"),
                     Kv::new("Safety", "RX-only until you confirm antenna"),
                 ];
                 Screen {
@@ -1435,6 +1489,81 @@ mod tests {
         let popup = m.popup.as_ref().unwrap();
         assert!(m.render().text().contains(&format!("[{} 1-", popup.title)));
         popup.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_replay_asks_for_the_antenna_and_is_then_sent_once() {
+        let mut m = listening();
+        m.on_key(DeckKey::Enter);
+        let frame = Capture::Frame(m.packets[0].clone());
+        assert!(m.render().softkeys[2].label == "Replay" && m.render().softkeys[2].usable());
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty());
+        let ask = m.render();
+        assert!(ask.text().contains("Replay: Once: 8 bytes at 433.92 MHz"), "{}", ask.text());
+        assert_eq!((m.view(), ask.softkeys[2].label.as_str()), (View::TxConfirm, ""));
+
+        // The way back drops it, and arming later sends nothing.
+        m.on_key(DeckKey::Back);
+        assert!(m.view() == View::PacketDetail && m.pending_replay.is_none());
+        m.on_key(DeckKey::Soft(3));
+        m.on_key(DeckKey::Soft(2));
+        assert!(m.render().softkeys[2].label == "Test Ping" && !m.render().softkeys[2].usable());
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty() && m.tx_armed_for_band());
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty() && !m.tx_armed_for_band());
+        m.on_key(DeckKey::Back);
+        m.on_key(DeckKey::Back);
+
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::Replay(frame.clone())]);
+        assert!(m.view() == View::PacketDetail && m.pending_replay.is_none());
+        m.transmitting = true;
+        assert!(!m.render().softkeys[2].usable() && m.on_key(DeckKey::Soft(2)).is_empty());
+        assert_eq!(m.view(), View::PacketDetail);
+        m.transmitting = false;
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::Replay(frame)], "it is armed now");
+
+        m.passive = true;
+        assert!(m.render().softkeys[2].locked && m.on_key(DeckKey::Soft(2)).is_empty());
+        assert_eq!(m.toast, "Locked by Passive");
+    }
+
+    #[test]
+    fn a_capture_of_another_band_needs_the_antenna_of_that_band() {
+        let mut m = listening();
+        m.interlock.confirm_antenna(m.band.antenna_label());
+        let mut burst = crate::ook::demo_ook_bursts(BandPreset::Mhz315).remove(1);
+        m.open_capture(Capture::Burst(Box::new(burst.clone())));
+        assert_eq!(m.view(), View::OokDetail);
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty());
+        assert!(m.render().text().contains("Attach 315 MHz antenna"));
+
+        // Passive can come on while the question is open.
+        m.passive = true;
+        assert!(m.on_key(DeckKey::Enter).is_empty() && m.pending_replay.is_some());
+        m.passive = false;
+        assert!(matches!(m.on_key(DeckKey::Enter)[..], [Effect::Replay(Capture::Burst(_))]));
+        assert!(m.interlock.is_armed_for("315 MHz") && !m.tx_armed_for_band());
+        assert_eq!(m.band, BandPreset::Mhz433, "the receiver stays where it was");
+        m.on_key(DeckKey::Soft(3));
+        assert!(m.render().text().contains("ARMED 315 MHz"));
+        m.on_key(DeckKey::Back);
+
+        burst.freq_hz = 370_000_000;
+        m.open_capture(Capture::Burst(Box::new(burst)));
+        assert!(!m.render().softkeys[2].usable() && m.on_key(DeckKey::Soft(2)).is_empty());
+        assert_eq!(m.toast, "Outside the CC1101 bands");
+        let fits = |toast: &str| cz_kit::geometry::fit_title_px(toast, cz_kit::screen::TOAST_PX) == toast;
+        assert!(fits(&m.toast) && fits("Replayed 2048 pulses") && fits("Stopped by Passive"));
+    }
+
+    #[test]
+    fn a_lost_radio_drops_a_waiting_replay() {
+        let mut m = listening();
+        m.on_key(DeckKey::Enter);
+        m.on_key(DeckKey::Soft(2));
+        assert!(m.pending_replay.is_some());
+        m.set_preflight(PreflightCheck::default());
+        assert!(m.view() == View::Preflight && m.pending_replay.is_none());
     }
 
     #[test]

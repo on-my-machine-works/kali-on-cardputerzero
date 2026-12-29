@@ -171,6 +171,20 @@ fn subghz_progressive_flow_and_shots() {
     shot::press(w, DeckKey::Enter);
     shot::press(w, DeckKey::Soft(0)); // -> Packets
 
+    shot::press(w, DeckKey::Enter); // -> OokDetail
+    let quiet = || app.inspect(|m| m.toast.is_empty()).unwrap();
+    assert!(shot::pump_until(quiet, Duration::from_secs(5)));
+
+    // [6] Replay asks for the antenna, and the demo sends nothing.
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
+    save("2j_replay_confirm");
+    shot::press(w, DeckKey::Soft(4));
+    let after = app.inspect(|m| (m.view(), m.toast.clone())).unwrap();
+    assert_eq!(after, (View::OokDetail, "Sent (demo)".into()));
+    save("2k_replayed");
+    shot::press(w, DeckKey::Soft(0)); // -> Packets
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Packets);
     shot::press(w, DeckKey::Soft(1)); // -> back to FSK mode
 
     // Advanced drawer via [7] Adv.
