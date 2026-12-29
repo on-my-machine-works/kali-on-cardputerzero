@@ -601,25 +601,37 @@ pub fn passive_preflight(hw: ExpectedHardware) -> Option<PreflightCheck> {
 
     let lock = lock_status();
     if lock.locked {
-        let holder = lock
+        let is_self = lock
             .owner
             .as_ref()
-            .map(|o| o.summary())
-            .or(lock.holder)
-            .unwrap_or_else(|| "another Cap app".into());
-        let is_mesh = holder.contains("mesh") || matches!(hw, ExpectedHardware::Lora1262);
-        return Some(PreflightCheck {
-            can_pause_mesh: is_mesh && matches!(hw, ExpectedHardware::Lora1262),
-            ..PreflightCheck::blocked(
-                format!("Exclusive access to {}", hw.label()),
-                format!("Busy: {holder}"),
-                if is_mesh {
-                    "Pause Meshtastic to inspect raw RF"
-                } else {
-                    "Close the other Cap app & retry"
-                },
-            )
-        });
+            .is_some_and(|o| o.pid == std::process::id());
+        if !is_self {
+            let holder = lock
+                .owner
+                .as_ref()
+                .map(|o| o.summary())
+                .or(lock.holder)
+                .unwrap_or_else(|| "another Cap app".into());
+            let is_mesh = lock
+                .owner
+                .as_ref()
+                .map_or(holder.as_str(), |o| o.app.as_str())
+                .to_ascii_lowercase()
+                .contains("mesh");
+            let can_pause_mesh = is_mesh && matches!(hw, ExpectedHardware::Lora1262);
+            return Some(PreflightCheck {
+                can_pause_mesh,
+                ..PreflightCheck::blocked(
+                    format!("Exclusive access to {}", hw.label()),
+                    format!("Busy: {holder}"),
+                    if can_pause_mesh {
+                        "Pause Meshtastic to inspect raw RF"
+                    } else {
+                        "Close the other Cap app & retry"
+                    },
+                )
+            });
+        }
     }
 
     if matches!(hw, ExpectedHardware::Lora1262) && meshtastic_radio_live() {
@@ -1045,5 +1057,72 @@ mod tests {
         });
         assert!(meshtastic_stream_alive_at(&live_addr));
         t2.join().unwrap();
+    }
+
+    #[test]
+    fn passive_preflight_ignores_own_lock_and_does_not_misidentify_other_apps_as_mesh() {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+
+        let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("cz-preflight-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sys/class/leds/ext_5v_out")).unwrap();
+        std::fs::create_dir_all(dir.join("sys/class/leds/ext_usb_gpio_fun")).unwrap();
+        std::fs::write(dir.join("sys/class/leds/ext_5v_out/brightness"), "0").unwrap();
+        std::fs::write(dir.join("sys/class/leds/ext_usb_gpio_fun/brightness"), "0").unwrap();
+        let lock_path = dir.join("cz-cap.lock");
+        std::env::set_var("CZ_CAP_SYSFS_ROOT", &dir);
+        std::env::set_var("CZ_CAP_LOCK", &lock_path);
+
+        let own = crate::CapLock::acquire("cz-loramon").unwrap();
+        let own_chk = passive_preflight(ExpectedHardware::Lora1262);
+        assert!(
+            own_chk.as_ref().is_none_or(|c| !c.detected.starts_with("Busy:")),
+            "own CapLock must not report busy: {own_chk:?}"
+        );
+        drop(own);
+
+        let mut foreign = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&lock_path)
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::flock(foreign.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        writeln!(
+            foreign,
+            "{{\"pid\":999999,\"app\":\"cz-loramon\",\"cap\":\"lora1262\",\"ts\":1}}"
+        )
+        .unwrap();
+        foreign.flush().unwrap();
+        let chk = passive_preflight(ExpectedHardware::Lora1262).expect("blocked by foreign lock");
+        assert!(!chk.can_pause_mesh, "{chk:?}");
+        assert!(chk.detected.contains("cz-loramon"), "{}", chk.detected);
+        assert_eq!(chk.fix_hint, "Close the other Cap app & retry");
+
+        foreign.set_len(0).unwrap();
+        writeln!(
+            foreign,
+            "{{\"pid\":999999,\"app\":\"meshtasticd\",\"cap\":\"lora1262\",\"ts\":1}}"
+        )
+        .unwrap();
+        foreign.flush().unwrap();
+        let mesh_chk = passive_preflight(ExpectedHardware::Lora1262).expect("blocked by mesh lock");
+        assert!(mesh_chk.can_pause_mesh, "{mesh_chk:?}");
+        assert_eq!(mesh_chk.fix_hint, "Pause Meshtastic to inspect raw RF");
+
+        unsafe {
+            libc::flock(foreign.as_raw_fd(), libc::LOCK_UN);
+        }
+        drop(foreign);
+        std::env::remove_var("CZ_CAP_SYSFS_ROOT");
+        std::env::remove_var("CZ_CAP_LOCK");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

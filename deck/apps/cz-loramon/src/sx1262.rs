@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -850,39 +851,110 @@ impl Sx1262Radio {
         interlock: &TxInterlock,
         passive: bool,
     ) -> Result<(), String> {
-        interlock
-            .check_tx("868/915 MHz", passive)
-            .map_err(|e| e.to_string())?;
-        let payload = b"CZ-LORA-PING";
-        self.cmd(&mut [CMD_SET_STANDBY, 0x00])?;
-        self.cmd(&mut [CMD_SET_PA_CONFIG, 0x04, 0x07, 0x00, 0x01])?;
-        self.cmd(&mut [CMD_SET_TX_PARAMS, 14, 0x04])?;
-        self.cmd(&mut [
-            CMD_SET_PKT_PARAMS,
-            0x00,
-            0x08,
-            0x00,
-            payload.len() as u8,
-            0x01,
-            0x00,
-        ])?;
-        let mut wbuf = Vec::with_capacity(payload.len() + 2);
-        wbuf.push(CMD_WRITE_BUFFER);
-        wbuf.push(0x00);
-        wbuf.extend_from_slice(payload);
-        self.cmd(&mut wbuf)?;
-        self.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF])?;
-        self.cmd(&mut [CMD_SET_TX, 0x00, 0x00, 0x00])?;
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(800) {
-            if self.irq_status().is_ok_and(|irq| irq & IRQ_TX_DONE != 0) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let _ = self.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF]);
-        self.configure(cfg)
+        self.tx_ping_until(cfg, interlock, passive, None)
     }
+
+    pub fn tx_ping_until(
+        &mut self,
+        cfg: RadioConfig,
+        interlock: &TxInterlock,
+        passive: bool,
+        stop: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        let mut bus = LiveTxBus {
+            radio: self,
+            interlock,
+            passive,
+            stop,
+        };
+        tx_ping_on(&mut bus, cfg)
+    }
+}
+
+pub(crate) trait Sx1262TxBus {
+    fn cmd(&mut self, buf: &mut [u8]) -> Result<(), String>;
+    fn irq_status(&mut self) -> Result<u16, String>;
+    fn check_ready(&mut self) -> Result<(), String>;
+    fn pause(&mut self);
+    fn restore_rx(&mut self, cfg: RadioConfig) -> Result<(), String>;
+}
+
+struct LiveTxBus<'a> {
+    radio: &'a mut Sx1262Radio,
+    interlock: &'a TxInterlock,
+    passive: bool,
+    stop: Option<&'a AtomicBool>,
+}
+
+impl Sx1262TxBus for LiveTxBus<'_> {
+    fn cmd(&mut self, buf: &mut [u8]) -> Result<(), String> {
+        self.radio.cmd(buf)
+    }
+
+    fn irq_status(&mut self) -> Result<u16, String> {
+        self.radio.irq_status()
+    }
+
+    fn check_ready(&mut self) -> Result<(), String> {
+        if self.stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return Err("TX cancelled".into());
+        }
+        self.interlock
+            .check_tx("868/915 MHz", self.passive || cz_cap::passive_enabled())
+            .map_err(|e| e.to_string())
+    }
+
+    fn pause(&mut self) {
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    fn restore_rx(&mut self, cfg: RadioConfig) -> Result<(), String> {
+        self.radio.configure(cfg)
+    }
+}
+
+pub(crate) fn tx_ping_on(bus: &mut impl Sx1262TxBus, cfg: RadioConfig) -> Result<(), String> {
+    bus.check_ready()?;
+    let payload = b"CZ-LORA-PING";
+    bus.cmd(&mut [CMD_SET_STANDBY, 0x00])?;
+    bus.cmd(&mut [CMD_SET_PA_CONFIG, 0x04, 0x07, 0x00, 0x01])?;
+    bus.cmd(&mut [CMD_SET_TX_PARAMS, 14, 0x04])?;
+    bus.cmd(&mut [
+        CMD_SET_PKT_PARAMS,
+        0x00,
+        0x08,
+        0x00,
+        payload.len() as u8,
+        0x01,
+        0x00,
+    ])?;
+    let mut wbuf = Vec::with_capacity(payload.len() + 2);
+    wbuf.push(CMD_WRITE_BUFFER);
+    wbuf.push(0x00);
+    wbuf.extend_from_slice(payload);
+    bus.cmd(&mut wbuf)?;
+    bus.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF])?;
+    if let Err(err) = bus.check_ready() {
+        let _ = bus.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF]);
+        let _ = bus.restore_rx(cfg);
+        return Err(err);
+    }
+    bus.cmd(&mut [CMD_SET_TX, 0x00, 0x00, 0x00])?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(800) {
+        if let Err(err) = bus.check_ready() {
+            let _ = bus.cmd(&mut [CMD_SET_STANDBY, 0x00]);
+            let _ = bus.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF]);
+            let _ = bus.restore_rx(cfg);
+            return Err(err);
+        }
+        if bus.irq_status().is_ok_and(|irq| irq & IRQ_TX_DONE != 0) {
+            break;
+        }
+        bus.pause();
+    }
+    let _ = bus.cmd(&mut [CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF]);
+    bus.restore_rx(cfg)
 }
 
 impl Drop for Sx1262Radio {
@@ -1040,5 +1112,86 @@ mod tests {
         let fast = RadioConfig { sf: 7, ..cfg };
         assert_eq!(CadScan::of(fast).command(fast)[1..3], [1, 22]);
         assert!(CadScan::of(fast).duration(fast) < Duration::from_millis(8));
+    }
+
+    #[test]
+    fn tx_ping_aborts_before_cmd_set_tx_when_passive_or_cancel_flips_mid_setup() {
+        struct MockTxBus {
+            opcodes: Vec<u8>,
+            flip_passive_on_clear_irq: bool,
+            flip_cancel_on_clear_irq: bool,
+            passive: bool,
+            cancelled: bool,
+            restored: bool,
+        }
+
+        impl Sx1262TxBus for MockTxBus {
+            fn cmd(&mut self, buf: &mut [u8]) -> Result<(), String> {
+                let op = buf[0];
+                self.opcodes.push(op);
+                if op == CMD_CLEAR_IRQ_STATUS {
+                    if self.flip_passive_on_clear_irq {
+                        self.passive = true;
+                    }
+                    if self.flip_cancel_on_clear_irq {
+                        self.cancelled = true;
+                    }
+                }
+                Ok(())
+            }
+
+            fn irq_status(&mut self) -> Result<u16, String> {
+                Ok(IRQ_TX_DONE)
+            }
+
+            fn check_ready(&mut self) -> Result<(), String> {
+                if self.cancelled {
+                    return Err("TX cancelled".into());
+                }
+                if self.passive {
+                    return Err("TX blocked: Passive mode is active".into());
+                }
+                Ok(())
+            }
+
+            fn pause(&mut self) {}
+
+            fn restore_rx(&mut self, _cfg: RadioConfig) -> Result<(), String> {
+                self.restored = true;
+                Ok(())
+            }
+        }
+
+        let cfg = RadioConfig::default();
+
+        let mut passive_race = MockTxBus {
+            opcodes: Vec::new(),
+            flip_passive_on_clear_irq: true,
+            flip_cancel_on_clear_irq: false,
+            passive: false,
+            cancelled: false,
+            restored: false,
+        };
+        let err = tx_ping_on(&mut passive_race, cfg).unwrap_err();
+        assert!(err.contains("Passive"), "{err}");
+        assert!(
+            !passive_race.opcodes.contains(&CMD_SET_TX),
+            "CMD_SET_TX must never be sent after Passive flips: {:?}",
+            passive_race.opcodes
+        );
+        assert!(passive_race.restored);
+
+        let mut cancel_race = MockTxBus {
+            opcodes: Vec::new(),
+            flip_passive_on_clear_irq: false,
+            flip_cancel_on_clear_irq: true,
+            passive: false,
+            cancelled: false,
+            restored: false,
+        };
+        let err = tx_ping_on(&mut cancel_race, cfg).unwrap_err();
+        assert_eq!(err, "TX cancelled");
+        assert!(!cancel_race.opcodes.contains(&CMD_SET_TX));
+        assert!(cancel_race.restored);
     }
 }

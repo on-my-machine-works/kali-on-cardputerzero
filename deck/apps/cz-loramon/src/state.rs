@@ -302,9 +302,12 @@ impl Model {
             Kv::new("Detected", check.detected.clone()).tone(Tone::Warn),
         ];
         if check.can_pause_mesh {
-            // Passive does not let the service start again.
-            let end = if self.passive { "Passive ends" } else { "you leave" };
-            items.push(Kv::new("Takeover", format!("Mesh is off until {end}")).tone(Tone::Ok));
+            let takeover = if self.passive {
+                "Stays off on exit (Passive is on)"
+            } else {
+                "Resumes on exit unless Passive is on"
+            };
+            items.push(Kv::new("Takeover", takeover).tone(Tone::Ok));
             items.push(Kv::new("StopMesh", "Mesh stays off after you leave"));
         } else {
             items.push(Kv::new("Next Step", check.fix_hint.clone()));
@@ -1145,9 +1148,16 @@ mod tests {
         let setup = m.render();
         let labels: Vec<_> = setup.softkeys.iter().map(|k| k.label.as_str()).collect();
         assert_eq!(labels, ["Close", "StopMesh", "Demo", "", "Takeover"]);
-        assert!(setup.text().contains("Takeover: Mesh is off until you leave"));
+        assert!(setup
+            .text()
+            .contains("Takeover: Resumes on exit unless Passive is on"));
         assert!(setup.text().contains("StopMesh: Mesh stays off after you leave"));
         assert!(!paused(&m));
+
+        let passive_setup = Model::new(false, true, busy.clone(), None).render();
+        assert!(passive_setup
+            .text()
+            .contains("Takeover: Stays off on exit (Passive is on)"));
 
         m.mesh_stopped(true);
         m.set_preflight(ready());

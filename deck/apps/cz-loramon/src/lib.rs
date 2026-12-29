@@ -22,7 +22,7 @@ use cz_cap::{
     atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
     ExpectedHardware, StorageMode, TxInterlock, Worker, EXIT_WAIT,
 };
-use cz_cap::{exit_code_for_msg, passive_enabled};
+use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
@@ -210,7 +210,7 @@ pub fn rx_once(cfg: RadioConfig, hop: HopPlan, timeout_ms: u64, mock: bool) -> R
     let mut packets = Vec::new();
     let (mut stops, mut holds) = (0usize, 0u32);
     let start = Instant::now();
-    let over = || start.elapsed() >= Duration::from_millis(timeout_ms) || passive_enabled();
+    let over = || start.elapsed() >= Duration::from_millis(timeout_ms);
     while !over() {
         if hop != HopPlan::Off {
             match radio.hop_visit(hop.config_at(stops, cfg), &over) {
@@ -602,19 +602,8 @@ mod gui {
                 let mut ticks = 0u32;
                 let mut stops = 0usize;
                 let mut rssi_at = Instant::now();
-                let quit = || stop.load(Ordering::Relaxed) || passive_enabled();
+                let quit = || stop.load(Ordering::Relaxed);
                 while !stop.load(Ordering::Relaxed) {
-                    if let Some(blocked) =
-                        passive_enabled().then(|| passive_preflight(hw)).flatten()
-                    {
-                        drop(radio);
-                        return post(no, move |i| {
-                            i.model.running = false;
-                            i.model.passive = true;
-                            i.model.toast = "Stopped by Passive".into();
-                            i.model.set_preflight(blocked);
-                        });
-                    }
                     if hop != HopPlan::Off {
                         match radio.hop_visit(hop.config_at(stops, cfg), &quit) {
                             Ok(visit) => {
@@ -737,9 +726,19 @@ mod gui {
                             self.stop_worker();
                             let no = self.rx_no;
                             self.model.toast = "Sending ping..".into();
-                            WORKER.start(move |_| {
-                                let res = Sx1262Radio::open(cfg)
-                                    .and_then(|mut r| r.tx_ping(cfg, &lock, passive));
+                            WORKER.start(move |stop| {
+                                let res = if stop.load(Ordering::Acquire) {
+                                    Err("TX cancelled".into())
+                                } else if let Err(e) = lock.check_tx(
+                                    "868/915 MHz",
+                                    passive || cz_kit::system::passive_enabled(),
+                                ) {
+                                    Err(e.to_string())
+                                } else {
+                                    Sx1262Radio::open(cfg).and_then(|mut r| {
+                                        r.tx_ping_until(cfg, &lock, passive, Some(stop))
+                                    })
+                                };
                                 let _ = slint::invoke_from_event_loop(move || {
                                     with(|i| {
                                         match res {
