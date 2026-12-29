@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 fn draft(version: Version) -> Editor {
     let details =
-        parse_details("Home", "ipv4.method:auto\nipv6.method:auto\nIP4.ADDRESS[1]:10.0.0.208/24");
+        parse_details("Home", "ipv4.method:auto\nipv6.method:auto\nIP4.ADDRESS[1]:192.0.2.10/24");
     Editor::open(&details, version, true).unwrap()
 }
 

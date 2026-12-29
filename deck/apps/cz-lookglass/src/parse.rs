@@ -433,7 +433,7 @@ mod tests {
         // Cut at the first destination hop (index 8), not the TTL overshoot.
         assert_eq!(hops.len(), 9);
         let h1 = &hops[1];
-        assert_eq!(h1.ip.as_deref(), Some("110.110.7.218"));
+        assert_eq!(h1.ip.as_deref(), Some("198.51.100.18"));
         assert!(h1.avg_ms().unwrap() > 200.0);
         assert!(h1.worst_ms().unwrap() >= h1.avg_ms().unwrap());
         assert!(hops.iter().all(|h| (0.0..=100.0).contains(&h.loss_pct())));

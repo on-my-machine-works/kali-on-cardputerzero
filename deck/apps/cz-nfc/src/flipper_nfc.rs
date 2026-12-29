@@ -59,14 +59,14 @@ mod tests {
 filetype: Flipper NFC device
 Version: 4
 Device type: NTAG/Ultralight
-UID: 04 ed ba 63 d3 2a 81
+UID: 04 a1 b2 c3 d4 e5 80
 ATQA: 44 00
 SAK: 00
 Data format version: 2
 NTAG/Ultralight type: NTAG215
 Pages total: 135
 Pages read: 2
-Page 0: 04 ed ba 55
+Page 0: 04 a1 b2 9f
 Page 1: ?? ?? e5 f6
 ";
         let tag = parse_flipper_nfc(raw_ntag).unwrap();

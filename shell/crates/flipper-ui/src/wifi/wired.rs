@@ -92,7 +92,7 @@ mod tests {
             speed: Some(100),
             rx_bytes: 103_000_000,
             tx_bytes: 20_000_000,
-            mac: "00:e0:a1:07:6a:8d".into(),
+            mac: "02:00:5e:0a:0b:0c".into(),
             mtu: Some(1500),
             ..Iface::default()
         }
@@ -140,7 +140,7 @@ mod tests {
             )
         };
         let pick = |profiles: &[String]| {
-            choose(profiles.iter().cloned(), "lan0", "00:e0:a1:07:6a:8d").ipv4.method
+            choose(profiles.iter().cloned(), "lan0", "02:00:5e:0a:0b:0c").ipv4.method
         };
         let any = profile("", "yes", 0, 10, "auto");
         let recent = profile("lan0", "yes", 0, 20, "manual");
@@ -149,7 +149,7 @@ mod tests {
         assert_eq!(pick(&[any.clone(), profile("lan0", "no", 9, 90, "manual")]), "auto");
         assert_eq!(pick(&[recent, profile("lan0", "yes", -999, 90, "auto")]), "manual");
         let bound = |mac: &str| format!("802-3-ethernet.mac-address:{mac}\nipv4.method:manual");
-        assert_eq!(pick(&[bound(r"00\:E0\:A1\:07\:6A\:8D")]), "manual");
+        assert_eq!(pick(&[bound(r"02\:00\:5E\:0A\:0B\:0C")]), "manual");
         assert_eq!(pick(&[bound(r"02\:00\:00\:00\:00\:01")]), "auto");
         assert_eq!(pick(&[]), "auto");
     }

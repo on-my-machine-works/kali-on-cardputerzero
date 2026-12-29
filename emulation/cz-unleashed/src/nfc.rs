@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn parses_listen_and_answers() {
-        let l = parse_listen("listen a sense 7 04C7D763D32A810000004400040000").unwrap();
+        let l = parse_listen("listen a sense 7 04A1B2C3D4E5800000004400040000").unwrap();
         assert!(!l.sleep && l.id7);
         assert_eq!(
             (l.pt[0], l.pt[10], l.pt[11], l.pt[12]),
