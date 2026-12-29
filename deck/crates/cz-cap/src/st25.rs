@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::io::{GpioLine, GpioV2LineEvent, LineMode, Spi};
+use crate::nfc_trace::{Action, Rest, Trace};
 use crate::passive_enabled;
 use crate::pins::{GPIO_NFC_IRQ, SPI_CAP_PRIMARY, SPI_NFC};
 use crate::probe::lora1262_expander_present;
@@ -1148,7 +1149,9 @@ fn nrt_value(us: u64) -> (u16, bool) {
     }
 }
 
-fn drain_events(line: &mut GpioLine, ms: i32) {
+/// When the last of the taken edges was, by `CLOCK_MONOTONIC`.
+fn drain_events(line: &mut GpioLine, ms: i32) -> Option<u64> {
+    let mut last = None;
     let mut ev = Vec::<GpioV2LineEvent>::new();
     let mut wait = ms;
     loop {
@@ -1159,12 +1162,13 @@ fn drain_events(line: &mut GpioLine, ms: i32) {
         };
         // SAFETY: `p` is a valid stack `pollfd`.
         if unsafe { libc::poll(&mut p, 1, wait) } <= 0 || p.revents & libc::POLLIN == 0 {
-            return;
+            return last;
         }
         ev.clear();
         if !matches!(line.read_events(&mut ev), Ok(n) if n > 0) {
-            return;
+            return last;
         }
+        last = ev.last().map(|e| e.timestamp_ns);
         wait = 0;
     }
 }
@@ -1234,6 +1238,7 @@ pub struct St25 {
     listening: bool,
     was_active: bool,
     passive_checked: Instant,
+    trace: Option<Trace>,
 }
 
 /// What the chip tells about an emulated card, in one transfer.
@@ -1263,6 +1268,7 @@ impl St25 {
             listening: false,
             was_active: false,
             passive_checked: Instant::now(),
+            trace: None,
         }
     }
 
@@ -1392,7 +1398,9 @@ impl St25 {
             }
             let slice = left.min(Duration::from_millis(2));
             match self.irq.as_mut() {
-                Some(l) => drain_events(l, slice.as_millis().max(1) as i32),
+                Some(l) => {
+                    drain_events(l, slice.as_millis().max(1) as i32);
+                }
                 None => thread::sleep(slice.min(Duration::from_micros(500))),
             }
         }
@@ -2013,6 +2021,20 @@ impl St25 {
             || self.rd(REG_PASSIVE_TARGET_STATE) & 0x0F == PT_STATE_OFF
     }
 
+    fn note(&mut self, action: Action) {
+        if let Some(trace) = &mut self.trace {
+            trace.action(action);
+        }
+    }
+
+    pub fn start_trace(&mut self) {
+        self.trace = Some(Trace::default());
+    }
+
+    pub fn take_trace(&mut self) -> Option<Trace> {
+        self.trace.take()
+    }
+
     fn target_tx(&mut self, payload: &[u8], bits: usize, command: u8) -> bool {
         if !self.listening || !(1..=MAX_TARGET_TX).contains(&payload.len()) {
             return false;
@@ -2024,6 +2046,7 @@ impl St25 {
         if self.pending & (I_RXE | I_SELECTED) != 0
             || self.pending & I_EOF != 0 && self.field_is_gone()
         {
+            self.note(Action::NotSent);
             return false;
         }
         let (first, rest) = payload.split_at(payload.len().min(FIFO_LEN));
@@ -2038,6 +2061,9 @@ impl St25 {
             &[REG_NUM_TX1, high, low],
             &[command],
         ]);
+        if let Some(trace) = &mut self.trace {
+            trace.answer_starts(payload.len());
+        }
         let limit = Duration::from_micros((payload.len() as u64).saturating_mul(95) + 12_000);
         let started = Instant::now();
         if !self.feed_fifo(rest) {
@@ -2051,6 +2077,9 @@ impl St25 {
             let hit = self.wait_irq(I_TXE | I_EOF, limit.saturating_sub(started.elapsed()));
             self.pending |= hit & I_EOF;
             if hit & I_TXE != 0 {
+                if let Some(trace) = &mut self.trace {
+                    trace.answer_ended();
+                }
                 return true;
             }
             if hit == 0 || self.field_is_gone() {
@@ -2088,6 +2117,9 @@ impl St25 {
         ]);
         self.was_active = false;
         self.pending &= I_EOF;
+        if let Some(trace) = &mut self.trace {
+            trace.rest(if sleep { Rest::Halt } else { Rest::Idle });
+        }
     }
 }
 
@@ -2517,9 +2549,7 @@ impl NfcBackend for St25 {
             self.listen_stop();
             return TargetEvent::FieldLost;
         }
-        if let Some(l) = self.irq.as_mut() {
-            drain_events(l, 0);
-        }
+        let edge = self.irq.as_mut().and_then(|l| drain_events(l, 0));
         let mut now = self.target_status();
         // The line stays high when the next interrupt comes while the last one is read. Then
         // there is no edge that ends a wait.
@@ -2534,6 +2564,9 @@ impl NfcBackend for St25 {
             }
             return TargetEvent::Idle;
         }
+        if let Some(trace) = &mut self.trace {
+            trace.interrupt(edge, irqs);
+        }
 
         if irqs & I_SELECTED != 0 {
             // No register is written here: the first command can come 86 us after the SAK, and
@@ -2545,11 +2578,13 @@ impl NfcBackend for St25 {
             if (irqs & I_RXE) == 0 {
                 self.pending &= !I_RX_BAD;
             }
+            self.note(Action::Selected);
             return TargetEvent::Activated;
         }
 
         if (irqs & I_EOF) != 0 && self.field_is_gone() {
             self.was_active = false;
+            self.note(Action::FieldLost);
             return TargetEvent::FieldLost;
         }
 
@@ -2559,14 +2594,19 @@ impl NfcBackend for St25 {
                 return TargetEvent::Idle;
             }
             let mut rd = self.read_fifo_bytes(now.bytes);
+            if let Some(trace) = &mut self.trace {
+                trace.frame(&rd);
+            }
             // A call has no CRC, and the chip can count that as an error.
             if now.last_bits == 7 && matches!(rd[..], [0x26 | 0x52]) && irqs & I_ERR1 == 0 {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
+                self.note(Action::Called);
                 return TargetEvent::Called;
             }
             drop_crc_a(&mut rd);
             if (irqs & I_RX_BAD) != 0 || now.last_bits != 0 || rd.is_empty() {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
+                self.note(Action::BadFrame);
                 return TargetEvent::BadFrame;
             }
             return TargetEvent::RxFrame(rd);
@@ -2605,6 +2645,9 @@ impl NfcBackend for St25 {
         // still, and without the command it would not answer the next wake-up.
         if now.state & !PT_STATE_STAR == PT_STATE_ACTIVE {
             self.send_all(&[&[CMD_GOTO_SLEEP], ready[0], ready[1]]);
+            if let Some(trace) = &mut self.trace {
+                trace.rest(Rest::Halt);
+            }
         } else {
             self.send_all(&ready);
         }
@@ -3196,6 +3239,41 @@ pub(crate) mod target_tests {
         assert!(!st25.target_listening() && !st25.target_tx_crc_a(&[1; 8]));
         assert!(!st25.target_start_a(true, &[0; 15]));
         std::env::remove_var("CZ_STEALTH");
+    }
+
+    #[test]
+    fn a_trace_tells_what_was_said() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        st25.start_trace();
+        chip.borrow_mut().play([
+            Reader::Selects,
+            Reader::Sends(vec![0x60]),
+            Reader::Sends(vec![0x39, 0x00]),
+            Reader::Selects,
+            Reader::Sends(vec![0x50, 0x00]),
+        ]);
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x60]));
+        assert!(st25.target_tx_crc_a(&[1; 8]));
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x39, 0x00]));
+        assert!(st25.target_tx_bits4(0));
+        st25.target_sense();
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x50, 0x00]));
+        st25.target_note_halted();
+        let trace = st25.take_trace().unwrap();
+        let said: Vec<_> =
+            trace.events().map(|e| (e.rx[0], e.tx_len, e.action, e.rest)).collect();
+        let want = [
+            (0x00, 0, Action::Selected, Rest::Stays),
+            (0x60, 8, Action::Sent, Rest::Stays),
+            (0x39, 1, Action::Sent, Rest::Idle),
+            (0x00, 0, Action::Selected, Rest::Stays),
+            (0x50, 0, Action::None, Rest::Halt),
+        ];
+        assert_eq!(said, want);
+        assert!(st25.take_trace().is_none());
     }
 
     #[test]

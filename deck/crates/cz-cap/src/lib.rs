@@ -11,6 +11,7 @@ pub mod mesh;
 pub mod mfc;
 pub mod nfc_deep;
 pub mod nfc_fmt;
+pub mod nfc_trace;
 pub mod pi4ioe;
 pub mod picc;
 pub mod pins;
