@@ -355,6 +355,7 @@ pub enum Act {
     /// `Security -> Lock at Boot`.
     LockAtBoot,
     ShowClock,
+    Speaker,
     TimeZone,
     TimeFormat,
     AutoTime,
@@ -507,6 +508,7 @@ pub enum Stat {
     AutoLock,
     LockAtBoot,
     ShowClock,
+    Speaker,
     TimeZone,
     TimeFormat,
     AutoTime,
@@ -979,7 +981,7 @@ pub fn card_menu(title: &str) -> Option<&'static Menu> {
         .find(|menu| menu.title == title)
 }
 
-/// Display brightness/timeout, speaker volume, theme, and Flipper app scaling
+/// Display brightness/timeout, volume and speaker, theme, and Flipper app scaling
 /// (`Settings -> Display & Sound`).
 #[rustfmt::skip]
 pub static SETTINGS_DISPLAY: Menu = Menu {
@@ -988,6 +990,7 @@ pub static SETTINGS_DISPLAY: Menu = Menu {
         Row { label: "LCD Backlight", icon: 32, frames: 1, stat: Stat::Backlight, act: Act::Backlight },
         Row { label: "LCD Timeout", icon: 40, frames: 1, stat: Stat::LcdTimeout, act: Act::LcdTimeout },
         Row { label: "Audio Volume", icon: 39, frames: 1, stat: Stat::Audio, act: Act::Audio },
+        Row { label: "Speaker", icon: 39, frames: 1, stat: Stat::Speaker, act: Act::Speaker },
         Row { label: "UI Theme", icon: 32, frames: 1, stat: Stat::Theme, act: Act::Theme },
         Row { label: "App Scaling", icon: 32, frames: 1, stat: Stat::AppScale, act: Act::AppScale },
     ],
@@ -1231,6 +1234,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::AutoLock => super::security::auto_lock_status(),
         Stat::LockAtBoot => super::security::lock_at_boot_status(),
         Stat::ShowClock => if flipper_ui::clock::shown() { "< ON >" } else { "< OFF >" }.into(),
+        Stat::Speaker => if cz_hub::speaker::on() { "< ON >" } else { "< OFF >" }.into(),
         Stat::TimeZone => super::dropdown::Choice::TimeZone.status(),
         Stat::TimeFormat => {
             if flipper_ui::clock::twelve_hour() { "< 12h >" } else { "< 24h >" }.into()
@@ -1293,6 +1297,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::CapUart
             | Act::LockAtBoot
             | Act::ShowClock
+            | Act::Speaker
             | Act::AutoTime => "Toggle",
             Act::DesktopAudioSink => "Switch",
             Act::LockMode

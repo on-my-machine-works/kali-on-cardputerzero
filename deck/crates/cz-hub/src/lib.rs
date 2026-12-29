@@ -13,6 +13,7 @@ pub mod loot;
 pub mod posture;
 pub mod recent;
 pub mod session;
+pub mod speaker;
 pub mod target;
 pub mod time;
 pub mod vault;

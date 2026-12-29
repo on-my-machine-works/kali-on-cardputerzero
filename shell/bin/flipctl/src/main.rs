@@ -5133,6 +5133,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut cz = cz::CzState::new(headless, wayland);
     // An older version saved timeouts that the M5 Launcher does not know.
     flipper_ui::leds::cz::reload_lcd_timeout();
+    if !headless && !wayland {
+        std::thread::spawn(cz_hub::speaker::follow);
+    }
 
     // The browser view is a second sink over the same frames and a second source
     // of the same key events, so nothing downstream can tell a remote click from
@@ -10923,6 +10926,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::CapUart
                     | menus::Act::LockAtBoot
                     | menus::Act::ShowClock
+                    | menus::Act::Speaker
                     | menus::Act::AutoTime
             ) || matches!(row.act, menus::Act::Vault(v) if v.toggles());
             let is_step = matches!(
@@ -11026,6 +11030,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         menus::Act::ShowClock => flipper_ui::clock::toggle(),
+                        menus::Act::Speaker => cz::speaker::toggle(),
                         menus::Act::AutoTime => run_job!(cz::datetime::toggle_automatic()),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
                         menus::Act::CapUart => {
@@ -11206,6 +11211,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::LockAtBoot => cz::security::toggle_lock_at_boot(),
                         menus::Act::ShowClock => flipper_ui::clock::toggle(),
+                        menus::Act::Speaker => cz::speaker::toggle(),
                         menus::Act::AutoTime => run_job!(cz::datetime::toggle_automatic()),
                         menus::Act::Vault(row) => cz::vault::toggle(row),
                         menus::Act::CapUart => {
@@ -12922,6 +12928,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | menus::Act::AutoLock
                         | menus::Act::LockAtBoot
                         | menus::Act::ShowClock
+                        | menus::Act::Speaker
                         | menus::Act::TimeZone
                         | menus::Act::TimeFormat
                         | menus::Act::AutoTime

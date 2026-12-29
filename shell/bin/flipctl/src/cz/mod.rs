@@ -59,6 +59,8 @@ pub mod session;
 #[cfg(feature = "slint")]
 pub mod soft_keys;
 #[cfg(feature = "slint")]
+pub mod speaker;
+#[cfg(feature = "slint")]
 pub mod text_editor;
 #[cfg(feature = "slint")]
 pub mod tunnel;

@@ -83,7 +83,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 - **Engagement Session (`Menu -> Engagement Session`)**:
   - Keeps the commands and files of one job in one folder, with a report (see [Engagement Sessions](field-tools.md#engagement-sessions)). It is also in `Kali Arsenal -> CLI Toolsets`.
 - **Settings (`Menu -> Settings`)**:
-  - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
+  - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, [`Speaker`](#speaker), `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
   - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard), [`Hold Esc to Quit`](#hold-esc-to-quit), and [`Text Editor`](#text-editor-and-extra-packages).
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
   - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
@@ -143,6 +143,14 @@ Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`,
 - A shorter press goes to the program, as usual.
 - Your shells keep running when you leave the terminal. An app that you close this way stops, so save your work first.
 - The longest time is `2.8s` because the M5 Launcher uses a hold of 3 seconds to go to its own home screen.
+
+## Speaker
+
+**`Speaker`** (`Settings -> Display & Sound`) turns the built-in speaker on or off for all programs. It is `ON` until you change it, and it stays as you set it after a restart.
+
+- Headphones in the 3.5 mm jack always turn the speaker off. When you remove them, the speaker goes back to this setting.
+- [Voice memos](camera.md#tags-and-voice-memos) and [`Radio SDR`](radio.md) never play on the speaker in `Stealth` or `Passive`, also when the setting is `ON`.
+- To make all sound quiet, also in headphones, mute `Audio Volume` with `OK`.
 
 ## Settings After a Restart
 
