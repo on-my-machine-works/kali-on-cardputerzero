@@ -939,6 +939,7 @@ link_unit cz-boot-status.service sysinit.target
 link_unit czctl.service sysinit.target multi-user.target graphical.target
 link_unit cz-desktop.service graphical.target
 link_unit cz-desktop-deps.service multi-user.target
+link_unit cz-mesh-listen.service meshtasticd.service
 
 # Install bundled zero-churn core Sway packages (`seatd`, `swaybg`, `grim`, `wl-clipboard`, `earlyoom`)
 # immediately offline if upgrading from an earlier LXDE image
@@ -1020,6 +1021,10 @@ done
 systemctl --no-block start cz-hdmi-hotplug.service 2>/dev/null || true
 systemctl --no-block start cz-desktop-deps.service 2>/dev/null || true
 systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
+# meshtasticd starts it from now on, but can be running already.
+if systemctl is-active --quiet meshtasticd.service; then
+    systemctl --no-block restart cz-mesh-listen.service || true
+fi
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
 if [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1; then
     setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
@@ -1186,6 +1191,7 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$PAYLOAD/etc/
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-board.service" "$PAYLOAD/etc/systemd/system/cz-board.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$PAYLOAD/etc/systemd/system/cz-vault-shutdown.service"
+install -m 644 "$REPO_ROOT/overlays/systemd/cz-mesh-listen.service" "$PAYLOAD/etc/systemd/system/cz-mesh-listen.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ssh@.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-tor@.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-hev@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-hev@.service"

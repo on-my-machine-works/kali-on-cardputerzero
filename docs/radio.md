@@ -243,10 +243,12 @@ For a region that is not in the list, use a Meshtastic client, as in the [Meshta
 - `5` (`Save`) in `Nodes` (or `6` `Save` on a node page, `7` `Save` on `Adv`) writes the active region, heard nodes, and recent chat messages to a `.jsonl` file in `~/captures/cz-mesh` (or `/run/user/1000/cz-loot/cz-mesh` while the vault is locked). On a node page, `5` (`QR`) shows a summary QR code.
 - `6` (`Stop Svc`) in `Adv` stops the Meshtastic service, so that another app can use the radio. This also works in `Passive`. The app then shows the `Setup` page, where `8` (`Start`) starts the service again.
 - The app keeps the last 64 messages and 128 nodes in `mesh_history.jsonl`, and shows them again when you open it. While the vault is locked, this file is only in RAM. When you unlock the vault, the app adds it to the history in `~/captures/cz-mesh`. An engagement session does not change this place.
-- `Mesh` continues to receive messages when you open another app or the home screen. The [badge](controls.md#physical-keymap--gestures) on the home screen shows how many you have not read. Open `Chat` to read them. To save battery, use `Stop Svc` when you do not need it.
+- Messages continue to arrive when you open another app or quit `Mesh`, as long as the Meshtastic service runs. This includes direct messages. The [badge](controls.md#physical-keymap--gestures) on the home screen shows how many you have not read. Open `Chat` to read them. To save battery, use `Stop Svc` when you do not need it.
 - `Alert Pipe` sends a mesh message when `Wardrive` finds a device from your [watchlist](#wardrive). It sends at most one message each minute, and it does not repeat the same alert for five minutes.
 
-**Alerts from scripts**: `cz-mesh-pipe --send "text"` sends one message. `cz-mesh-pipe --daemon` sends the watchlist alerts without the app. It also counts and keeps the messages that arrive, and `Mesh` shows them when you open it. `meshtasticd` accepts one program at a time. While `Mesh` is open, both commands send through it, so `Mesh` stays connected.
+**Alerts from scripts**: `cz-mesh-pipe --send "text"` sends one message. `cz-mesh-pipe --daemon` sends the watchlist alerts without the app. While `Mesh` is open, both commands send through it, so `Mesh` stays connected.
+
+`meshtasticd` accepts one program at a time. When `Mesh` is closed, `cz-mesh-listen.service` has the connection: it counts the messages and keeps the last 64 in RAM until you open `Mesh`. It waits while another program, such as a Meshtastic client on your phone or computer, is connected. That program then gets the messages, and `Mesh` does not show them. `cz-mesh-listen.service` starts and stops with `meshtasticd`.
 
 ## Wardrive
 

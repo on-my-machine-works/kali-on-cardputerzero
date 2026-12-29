@@ -106,16 +106,22 @@ impl LinkStatus {
         }
     }
 
-    /// Whether `cz-mesh` has the connection. A pid of an app that was killed can belong to
-    /// something else since.
+    /// Whether `cz-mesh` has the connection.
     pub fn held_by_app(&self) -> bool {
-        self.held_by_app_in(Path::new("/proc"))
+        self.holder(Path::new("/proc"))
+            .is_some_and(|name| name != "cz-mesh-pipe")
     }
 
-    fn held_by_app_in(&self, proc: &Path) -> bool {
-        let comm = fs::read_to_string(proc.join(self.holder_pid.to_string()).join("comm"));
-        self.holder_pid != 0
-            && comm.is_ok_and(|c| c.starts_with("cz-") && c.trim_end() != "cz-mesh-pipe")
+    /// Whether `cz-mesh` or another `cz-mesh-pipe` has the connection.
+    pub fn held_by_another(&self) -> bool {
+        self.holder_pid != std::process::id() && self.holder(Path::new("/proc")).is_some()
+    }
+
+    /// The name of the program that has the connection. A pid of one that was killed can belong
+    /// to something else since.
+    fn holder(&self, proc: &Path) -> Option<String> {
+        let comm = fs::read_to_string(proc.join(self.holder_pid.to_string()).join("comm")).ok()?;
+        (self.holder_pid != 0 && comm.starts_with("cz-")).then(|| comm.trim_end().into())
     }
 }
 
@@ -403,15 +409,16 @@ mod tests {
                 holder_pid: pid,
                 ..LinkStatus::default()
             }
-            .held_by_app_in(&d.0)
+            .holder(&d.0)
         };
         for (pid, comm) in [(0, "cz-deck"), (5, "cz-deck"), (6, "cz-mesh-pipe"), (7, "bash")] {
             fs::create_dir(d.0.join(pid.to_string())).unwrap();
             fs::write(d.0.join(pid.to_string()).join("comm"), format!("{comm}\n")).unwrap();
         }
-        assert!(held(5));
-        assert!(!held(0) && !held(6) && !held(7), "nobody, the pipe, a pid that was given again");
-        assert!(!held(8), "ended");
+        assert_eq!(held(5).as_deref(), Some("cz-deck"));
+        assert_eq!(held(6).as_deref(), Some("cz-mesh-pipe"));
+        assert_eq!((held(0), held(7)), (None, None), "nobody, and a pid that was given again");
+        assert_eq!(held(8), None, "ended");
     }
 
     #[test]

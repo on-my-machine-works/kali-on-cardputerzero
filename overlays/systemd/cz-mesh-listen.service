@@ -1,0 +1,15 @@
+[Unit]
+Description=Receive Meshtastic Messages While Mesh Is Closed
+BindsTo=meshtasticd.service
+After=meshtasticd.service
+
+[Service]
+User=kali
+Group=kali
+ExecStart=/usr/bin/cz-mesh-pipe --listen
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=meshtasticd.service

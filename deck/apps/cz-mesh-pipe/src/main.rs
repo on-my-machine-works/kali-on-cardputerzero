@@ -9,12 +9,14 @@ use std::process;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cz_cap::mesh::link::shared_dir;
 use cz_cap::passive_enabled;
 use link::{Link, DEFAULT_HOST};
 use rate::{GateVerdict, PipeState, DEFAULT_MIN_INTERVAL_SECS};
 use serde::Serialize;
 
 const MAX_ALERT_BYTES: usize = 180;
+const STEP: Duration = Duration::from_secs(2);
 
 fn runtime_dir() -> PathBuf {
     cz_cap::user_runtime_dir()
@@ -209,9 +211,20 @@ fn main() {
   cz-mesh-pipe --status [--json]
   cz-mesh-pipe --send <text> [--host HOST:PORT] [--rate-limit-secs N] [--dry-run] [--mock] [--json]
   cz-mesh-pipe --once [--input PATH] [--host HOST:PORT] [--rate-limit-secs N] [--dry-run] [--mock] [--json]
-  cz-mesh-pipe --daemon [--input PATH] [--host HOST:PORT] [--rate-limit-secs N] [--dry-run] [--mock]"
+  cz-mesh-pipe --daemon [--input PATH] [--host HOST:PORT] [--rate-limit-secs N] [--dry-run] [--mock]
+  cz-mesh-pipe --listen"
         );
         return;
+    }
+    if args.iter().any(|a| a == "--listen") {
+        if let Err(e) = shared_dir() {
+            eprintln!("cz-mesh-pipe: {e}");
+            process::exit(1);
+        }
+        let mut link = Link::to(DEFAULT_HOST);
+        loop {
+            link.listen(STEP);
+        }
     }
 
     let as_json = args.iter().any(|a| a == "--json");
@@ -307,7 +320,6 @@ fn main() {
 
     if args.iter().any(|a| a == "--daemon") {
         state.save(&state_path);
-        const STEP: Duration = Duration::from_secs(2);
         loop {
             if dry_run || mock {
                 thread::sleep(STEP);

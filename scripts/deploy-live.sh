@@ -226,6 +226,7 @@ overlays/systemd/cz-desktop-vnc.service
 overlays/systemd/cz-desktop-web.service
 overlays/systemd/cz-desktop.service
 overlays/systemd/cz-hdmi-hotplug.service
+overlays/systemd/cz-mesh-listen.service meshtasticd.service.wants/cz-mesh-listen.service
 overlays/systemd/cz-splash.service sysinit.target.wants/cz-splash.service
 overlays/systemd/cz-stealth.service multi-user.target.wants/cz-stealth.service
 overlays/systemd/cz-tunnel-ca-http.service
@@ -1342,6 +1343,10 @@ for unit in cz-desktop-vnc.service cz-desktop-web.service; do
     fi
 done
 systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
+if systemctl is-active --quiet meshtasticd.service &&
+    { ! systemctl is-active --quiet cz-mesh-listen.service || uses_changes cz-mesh-listen.service; }; then
+    systemctl restart cz-mesh-listen.service || true
+fi
 if (( new_settings || reload_units )) || changed 'usr/bin/cz-(stealth|share|sys|tunnel)'; then
     /usr/bin/cz-stealth apply >/dev/null 2>&1 || true
 fi

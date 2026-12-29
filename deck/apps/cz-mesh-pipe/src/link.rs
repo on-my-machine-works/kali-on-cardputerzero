@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cz_cap::mesh::link::{keep_for_app, send_through_app, shared_dir, HeardText, LinkStatus};
+use cz_cap::mesh::link::{
+    keep_for_app, port_has_client, send_through_app, shared_dir, HeardText, LinkStatus,
+};
 use cz_cap::mesh::proto::{
     encode_text, encode_want_config, FromRadioMsg, BROADCAST_ADDR, NONCE_ONLY_CONFIG,
 };
@@ -95,12 +97,12 @@ impl Link {
         }
     }
 
-    /// Keeps one connection for `step`, unless `cz-mesh` has it. The texts that come in are
-    /// counted, and kept for the chat of `cz-mesh`.
+    /// Keeps one connection for `step`, unless another program has it. The texts that come in
+    /// are counted, and kept for the chat of `cz-mesh`.
     pub fn listen(&mut self, step: Duration) {
         let until = Instant::now() + step;
         if let Some(dir) = self.shared.clone() {
-            if LinkStatus::read(&dir).held_by_app() {
+            if LinkStatus::read(&dir).held_by_another() {
                 self.frames = None;
             } else {
                 self.receive(&dir, until);
@@ -112,6 +114,11 @@ impl Link {
     fn receive(&mut self, dir: &std::path::Path, until: Instant) {
         if self.frames.is_none() {
             if Instant::now() < self.retry_at {
+                return;
+            }
+            // A phone or another tool. The service would end its connection for this one.
+            let port = self.host.rsplit(':').next().and_then(|p| p.parse().ok());
+            if port.is_some_and(port_has_client) {
                 return;
             }
             let ready = self.connect().and_then(|mut stream| {
@@ -267,6 +274,36 @@ mod tests {
         app.wait().unwrap();
         link.listen(STEP);
         assert!(service.accept().is_ok(), "until the app has ended");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn it_does_not_take_the_connection_of_another_program() {
+        let dir = temp("polite");
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut link = link_to(&service, &dir);
+
+        let phone = TcpStream::connect(service.local_addr().unwrap()).unwrap();
+        let (served, _) = service.accept().unwrap();
+        service.set_nonblocking(true).unwrap();
+        link.listen(STEP);
+        assert!(service.accept().is_err(), "a phone");
+        drop((phone, served));
+
+        std::os::unix::fs::symlink("/bin/sh", dir.join("cz-mesh-pipe")).unwrap();
+        let mut pipe = Command::new(dir.join("cz-mesh-pipe"))
+            .args(["-c", "read x"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        LinkStatus::update(&dir, |s| s.holder_pid = pipe.id()).unwrap();
+        link.listen(STEP);
+        assert!(service.accept().is_err(), "another cz-mesh-pipe");
+        pipe.kill().unwrap();
+        pipe.wait().unwrap();
+
+        link.listen(STEP);
+        assert!(service.accept().is_ok(), "both are gone");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
