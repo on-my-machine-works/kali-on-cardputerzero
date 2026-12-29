@@ -125,6 +125,7 @@ fn stop_active_mon() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        post(|i| i.tail_ext_tsv());
     }));
 }
 

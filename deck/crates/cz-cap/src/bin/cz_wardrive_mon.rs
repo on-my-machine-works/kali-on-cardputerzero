@@ -13,10 +13,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 const STATE_DIR_NAME: &str = "cz-wardrive-mon";
+const PERSISTENT_CACHE_PARENT: &str = "/var/cache";
 const TARGET_UID: u32 = 1000;
 const TARGET_GID: u32 = 1000;
 const TARGET_HOME: &str = "/home/kali";
 const LEAF: &str = "cz-wardrive";
+const TMPFS_CAPTURE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const DISK_CAPTURE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// How long hcxdumptool gets to fail. It refuses an adapter within this time.
 const HCX_SETTLE: Duration = Duration::from_millis(600);
 
@@ -25,6 +28,10 @@ struct MonState {
     iface: String,
     stamp: String,
     loot_dir: String,
+    #[serde(default)]
+    staging_dir: String,
+    #[serde(default)]
+    locked: bool,
     pcapng: String,
     tsv: String,
     nmea: String,
@@ -117,6 +124,48 @@ fn open_dir_nofollow(path: &Path) -> Result<File, String> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+fn verify_dir_uid(dir: &File, label: &str, expected_uid: u32) -> Result<(), String> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(dir.as_raw_fd(), &mut st) } != 0 {
+        return Err(format!(
+            "fstat dir {label}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(format!("'{label}' is not a directory"));
+    }
+    if st.st_uid != expected_uid {
+        return Err(format!(
+            "unexpected owner uid {} on '{label}' (expected {expected_uid})",
+            st.st_uid
+        ));
+    }
+    Ok(())
+}
+
+fn open_sub_dir_nofollow(parent_fd: RawFd, name: &str, expected_uid: u32) -> Result<File, String> {
+    let c = CString::new(name).map_err(|_| format!("invalid dir component '{name}'"))?;
+    // SAFETY: `openat` with `O_DIRECTORY | O_NOFOLLOW` refuses symlinks.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "openat dir {name}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: wrap immediately so descriptor closes on every error path.
+    let dir = unsafe { File::from_raw_fd(fd) };
+    verify_dir_uid(&dir, name, expected_uid)?;
+    Ok(dir)
+}
+
 fn open_or_create_dir_nofollow(
     parent_fd: RawFd,
     name: &str,
@@ -127,12 +176,15 @@ fn open_or_create_dir_nofollow(
     let c = CString::new(name).map_err(|_| format!("invalid dir component '{name}'"))?;
     // SAFETY: `parent_fd` is a valid open directory fd and `c` is NUL-terminated.
     let rc = unsafe { libc::mkdirat(parent_fd, c.as_ptr(), mode) };
-    if rc != 0 {
+    let created = if rc == 0 {
+        true
+    } else {
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::EEXIST) {
             return Err(format!("mkdirat {name}: {err}"));
         }
-    }
+        false
+    };
     // SAFETY: `openat` with `O_DIRECTORY | O_NOFOLLOW` guarantees a real directory, never a symlink.
     let fd = unsafe {
         libc::openat(
@@ -159,7 +211,12 @@ fn open_or_create_dir_nofollow(
     if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
         return Err(format!("'{name}' is not a directory"));
     }
-    if st.st_uid != 0 && st.st_uid != uid {
+    let expected = if created && unsafe { libc::geteuid() } == 0 {
+        0
+    } else {
+        uid
+    };
+    if st.st_uid != expected && st.st_uid != uid {
         return Err(format!("unexpected owner uid {} on '{name}'", st.st_uid));
     }
     // SAFETY: operating strictly on verified open directory fd.
@@ -170,7 +227,7 @@ fn open_or_create_dir_nofollow(
                 std::io::Error::last_os_error()
             ));
         }
-        if libc::geteuid() == 0 && libc::fchown(dir.as_raw_fd(), uid, gid) != 0 {
+        if created && libc::geteuid() == 0 && libc::fchown(dir.as_raw_fd(), uid, gid) != 0 {
             return Err(format!(
                 "fchown dir {name}: {}",
                 std::io::Error::last_os_error()
@@ -217,16 +274,212 @@ fn create_private_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Resu
     Ok(())
 }
 
-fn remove_empty_file_at(dir_fd: RawFd, name: &str) {
-    let Ok(c) = CString::new(name) else { return };
-    // SAFETY: `c` is NUL-terminated and `st` is written by fstatat before it is read.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        if libc::fstatat(dir_fd, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
-            && st.st_mode & libc::S_IFMT == libc::S_IFREG
-            && st.st_size == 0
-        {
-            libc::unlinkat(dir_fd, c.as_ptr(), 0);
+fn publish_staged_file_at(
+    staging_fd: RawFd,
+    dest_fd: RawFd,
+    name: &str,
+    src_uid: u32,
+    dst_uid: u32,
+    dst_gid: u32,
+    max_bytes: u64,
+) -> Result<bool, String> {
+    let c = CString::new(name).map_err(|_| format!("invalid filename '{name}'"))?;
+    // SAFETY: `O_NOFOLLOW` refuses symlinks; `fstat` enforces single-link regular file owned by `src_uid`.
+    let sfd = unsafe {
+        libc::openat(
+            staging_fd,
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if sfd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(false);
+        }
+        return Err(format!("openat staged {name}: {err}"));
+    }
+    // SAFETY: wrap immediately so `sfd` closes on all paths.
+    let mut src = unsafe { File::from_raw_fd(sfd) };
+    let mut sst: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(src.as_raw_fd(), &mut sst) } != 0 {
+        return Err(format!(
+            "fstat staged {name}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if (sst.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(format!("staged '{name}' is not a regular file"));
+    }
+    if sst.st_nlink != 1 {
+        return Err(format!(
+            "refusing hardlinked staged file '{name}' (nlink={})",
+            sst.st_nlink
+        ));
+    }
+    if sst.st_uid != src_uid {
+        return Err(format!(
+            "unexpected staged owner uid {} on '{name}'",
+            sst.st_uid
+        ));
+    }
+    if (sst.st_size as u64) > max_bytes {
+        return Err(format!(
+            "staged '{name}' exceeds size cap ({} > {max_bytes})",
+            sst.st_size
+        ));
+    }
+
+    // SAFETY: `O_CREAT | O_EXCL | O_NOFOLLOW` in UID-verified `dest_fd` prevents symlink/hardlink attacks.
+    let dfd = unsafe {
+        libc::openat(
+            dest_fd,
+            c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if dfd < 0 {
+        return Err(format!(
+            "publish {name}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: wrap immediately so `dfd` closes before any unlink on error.
+    let mut dst = unsafe { File::from_raw_fd(dfd) };
+    let stream_res = (|| -> Result<(), String> {
+        let mut dst_st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(dst.as_raw_fd(), &mut dst_st) } != 0 {
+            return Err(format!(
+                "fstat dest {name}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if (dst_st.st_mode & libc::S_IFMT) != libc::S_IFREG || dst_st.st_nlink != 1 {
+            return Err(format!("invalid destination inode for '{name}'"));
+        }
+        let mut buf = [0u8; 65_536];
+        let mut copied = 0u64;
+        loop {
+            let n = match src.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("read staged {name}: {e}")),
+            };
+            copied = copied.saturating_add(n as u64);
+            if copied > max_bytes {
+                return Err(format!(
+                    "staged '{name}' exceeded size cap ({copied} > {max_bytes})"
+                ));
+            }
+            dst.write_all(&buf[..n])
+                .map_err(|e| format!("write dest {name}: {e}"))?;
+        }
+        // SAFETY: operating on newly created verified regular file fd.
+        unsafe {
+            if libc::fchmod(dst.as_raw_fd(), 0o600) != 0 {
+                return Err(format!(
+                    "fchmod dest {name}: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if libc::geteuid() == 0 && libc::fchown(dst.as_raw_fd(), dst_uid, dst_gid) != 0 {
+                return Err(format!(
+                    "fchown dest {name}: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+        dst.sync_all()
+            .map_err(|e| format!("sync dest {name}: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = stream_res {
+        drop(dst);
+        unsafe {
+            libc::unlinkat(dest_fd, c.as_ptr(), 0);
+        }
+        return Err(e);
+    }
+    Ok(true)
+}
+
+fn cleanup_work_dir_at(parent_fd: RawFd, work_name: &str) {
+    let Ok(work_c) = CString::new(work_name) else {
+        return;
+    };
+    // SAFETY: `O_DIRECTORY | O_NOFOLLOW` never follows a symlink.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            work_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd >= 0 {
+        let dir_file = unsafe { File::from_raw_fd(fd) };
+        if let Ok(entries) = fs::read_dir(format!("/proc/self/fd/{}", dir_file.as_raw_fd())) {
+            for entry in entries.flatten() {
+                if let Ok(ec) = CString::new(entry.file_name().as_bytes()) {
+                    unsafe {
+                        libc::unlinkat(dir_file.as_raw_fd(), ec.as_ptr(), 0);
+                    }
+                }
+            }
+        }
+        drop(dir_file);
+        unsafe {
+            libc::unlinkat(parent_fd, work_c.as_ptr(), libc::AT_REMOVEDIR);
+        }
+    }
+}
+
+fn open_staging_parent(locked: bool) -> Result<(PathBuf, File), String> {
+    if locked {
+        let dir = open_state_dir()?;
+        Ok((Path::new("/run").join(STATE_DIR_NAME), dir))
+    } else {
+        let root = open_dir_nofollow(Path::new("/"))?;
+        verify_dir_uid(&root, "/", 0)?;
+        let var = open_sub_dir_nofollow(root.as_raw_fd(), "var", 0)?;
+        let cache = open_sub_dir_nofollow(var.as_raw_fd(), "cache", 0)?;
+        let dir = open_or_create_dir_nofollow(cache.as_raw_fd(), STATE_DIR_NAME, 0o700, 0, 0)?;
+        Ok((Path::new(PERSISTENT_CACHE_PARENT).join(STATE_DIR_NAME), dir))
+    }
+}
+
+fn open_fresh_staging_dir(locked: bool, iface: &str) -> Result<(PathBuf, File), String> {
+    let (parent_path, parent_fd) = open_staging_parent(locked)?;
+    let work = format!("work-{iface}");
+    cleanup_work_dir_at(parent_fd.as_raw_fd(), &work);
+    let dir = open_or_create_dir_nofollow(parent_fd.as_raw_fd(), &work, 0o700, 0, 0)?;
+    verify_dir_uid(&dir, &work, 0)?;
+    Ok((parent_path.join(work), dir))
+}
+
+fn open_existing_staging_dir(locked: bool, iface: &str, recorded: &str) -> Result<File, String> {
+    let expected = if locked {
+        Path::new("/run")
+            .join(STATE_DIR_NAME)
+            .join(format!("work-{iface}"))
+    } else {
+        Path::new(PERSISTENT_CACHE_PARENT)
+            .join(STATE_DIR_NAME)
+            .join(format!("work-{iface}"))
+    };
+    if Path::new(recorded) != expected {
+        return Err(format!("unexpected staging_dir '{recorded}'"));
+    }
+    let (_parent_path, parent_fd) = open_staging_parent(locked)?;
+    open_sub_dir_nofollow(parent_fd.as_raw_fd(), &format!("work-{iface}"), 0)
+}
+
+fn cleanup_all_staging_for_iface(iface: &str) {
+    let work = format!("work-{iface}");
+    for locked in [true, false] {
+        if let Ok((_path, parent_fd)) = open_staging_parent(locked) {
+            cleanup_work_dir_at(parent_fd.as_raw_fd(), &work);
         }
     }
 }
@@ -297,21 +550,33 @@ fn open_captures_leaf(
 }
 
 fn open_loot_dir(locked: bool, session: Option<&str>) -> Result<(PathBuf, File), String> {
+    let root = open_dir_nofollow(Path::new("/"))?;
+    verify_dir_uid(&root, "/", 0)?;
     if locked {
-        let rt_root = PathBuf::from(format!("/run/user/{TARGET_UID}"));
-        let parent = open_dir_nofollow(&rt_root)?;
+        let run = open_sub_dir_nofollow(root.as_raw_fd(), "run", 0)?;
+        let user = open_sub_dir_nofollow(run.as_raw_fd(), "user", 0)?;
+        let uid_str = TARGET_UID.to_string();
+        let rt = open_sub_dir_nofollow(user.as_raw_fd(), &uid_str, TARGET_UID)?;
         let base = open_or_create_dir_nofollow(
-            parent.as_raw_fd(),
+            rt.as_raw_fd(),
             "cz-loot",
             0o700,
             TARGET_UID,
             TARGET_GID,
         )?;
+        verify_dir_uid(&base, "cz-loot", TARGET_UID)?;
         let leaf =
             open_or_create_dir_nofollow(base.as_raw_fd(), LEAF, 0o700, TARGET_UID, TARGET_GID)?;
-        Ok((rt_root.join("cz-loot").join(LEAF), leaf))
+        verify_dir_uid(&leaf, LEAF, TARGET_UID)?;
+        Ok((
+            PathBuf::from(format!("/run/user/{TARGET_UID}"))
+                .join("cz-loot")
+                .join(LEAF),
+            leaf,
+        ))
     } else {
-        let home = open_dir_nofollow(Path::new(TARGET_HOME))?;
+        let home_parent = open_sub_dir_nofollow(root.as_raw_fd(), "home", 0)?;
+        let home = open_sub_dir_nofollow(home_parent.as_raw_fd(), "kali", TARGET_UID)?;
         let caps = open_or_create_dir_nofollow(
             home.as_raw_fd(),
             "captures",
@@ -319,7 +584,9 @@ fn open_loot_dir(locked: bool, session: Option<&str>) -> Result<(PathBuf, File),
             TARGET_UID,
             TARGET_GID,
         )?;
+        verify_dir_uid(&caps, "captures", TARGET_UID)?;
         let leaf = open_captures_leaf(caps, session, TARGET_UID, TARGET_GID)?;
+        verify_dir_uid(&leaf, LEAF, TARGET_UID)?;
         Ok((captures_leaf(session), leaf))
     }
 }
@@ -505,8 +772,38 @@ fn restore_iface(iface: &str, old_managed: bool) {
     }
 }
 
+struct StagingCleanup<'a> {
+    iface: &'a str,
+}
+
+impl Drop for StagingCleanup<'_> {
+    fn drop(&mut self) {
+        cleanup_all_staging_for_iface(self.iface);
+    }
+}
+
+fn apply_child_fsize_limit(cmd: &mut Command, max_bytes: Option<u64>) {
+    if let Some(limit) = max_bytes {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setrlimit` is async-signal-safe between `fork` and `exec`.
+        unsafe {
+            cmd.pre_exec(move || {
+                let rlim = libc::rlimit {
+                    rlim_cur: limit as libc::rlim_t,
+                    rlim_max: limit as libc::rlim_t,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &rlim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
 fn cmd_stop(iface: &str) -> Result<(), String> {
     validate_iface(iface)?;
+    let _cleanup = StagingCleanup { iface };
     let path = state_file_path(iface);
     let raw = match fs::read(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -520,29 +817,47 @@ fn cmd_stop(iface: &str) -> Result<(), String> {
     stop_daemon(st.hcx_pid, "hcxdumptool");
     stop_daemon(st.nmea_pid, "hcxnmealog");
     restore_iface(iface, st.old_managed);
-    if validate_stamp(&st.stamp).is_ok() {
-        if let Ok(dir) = open_existing_loot_dir(&st.loot_dir) {
-            let _ = finalize_regular_file_at(
-                dir.as_raw_fd(),
-                &format!("hs_{}.pcapng", st.stamp),
-                TARGET_UID,
-                TARGET_GID,
-            );
-            let _ = finalize_regular_file_at(
-                dir.as_raw_fd(),
-                &format!("ext_{}.tsv", st.stamp),
-                TARGET_UID,
-                TARGET_GID,
-            );
-            let _ = finalize_regular_file_at(
-                dir.as_raw_fd(),
-                &format!("ext_{}.nmea", st.stamp),
-                TARGET_UID,
-                TARGET_GID,
-            );
+
+    let mut publish_err: Option<String> = None;
+    let names = [
+        format!("hs_{}.pcapng", st.stamp),
+        format!("ext_{}.tsv", st.stamp),
+        format!("ext_{}.nmea", st.stamp),
+    ];
+    if !st.staging_dir.is_empty() {
+        let max_bytes = if st.locked {
+            TMPFS_CAPTURE_MAX_BYTES
+        } else {
+            DISK_CAPTURE_MAX_BYTES
+        };
+        let res = open_existing_staging_dir(st.locked, iface, &st.staging_dir).and_then(|sdir| {
+            let ddir = open_existing_loot_dir(&st.loot_dir)?;
+            for name in &names {
+                publish_staged_file_at(
+                    sdir.as_raw_fd(),
+                    ddir.as_raw_fd(),
+                    name,
+                    0,
+                    TARGET_UID,
+                    TARGET_GID,
+                    max_bytes,
+                )?;
+            }
+            Ok(())
+        });
+        if let Err(e) = res {
+            publish_err = Some(e);
+        }
+    } else if let Ok(dir) = open_existing_loot_dir(&st.loot_dir) {
+        for name in &names {
+            let _ = finalize_regular_file_at(dir.as_raw_fd(), name, TARGET_UID, TARGET_GID);
         }
     }
-    fs::remove_file(&path).map_err(|e| e.to_string())
+    fs::remove_file(&path).map_err(|e| e.to_string())?;
+    if let Some(e) = publish_err {
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// `--rcascan` is a scan of its own: hcxdumptool 7.1.2 does not write a capture with it.
@@ -598,21 +913,29 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
     cmd_stop(iface)?;
 
     let state_dir = open_state_dir()?;
-    let (loot_dir_path, loot_dir_fd) = open_loot_dir(vault_locked(), active_session().as_deref())?;
+    let locked = vault_locked();
+    let (loot_dir_path, _loot_dir_fd) = open_loot_dir(locked, active_session().as_deref())?;
+    let (staging_path, staging_fd) = open_fresh_staging_dir(locked, iface)?;
     let pcapng_name = format!("hs_{stamp}.pcapng");
     let tsv_name = format!("ext_{stamp}.tsv");
     let nmea_name = format!("ext_{stamp}.nmea");
-    let pcapng = loot_dir_path.join(&pcapng_name);
-    let tsv = loot_dir_path.join(&tsv_name);
-    let nmea = loot_dir_path.join(&nmea_name);
-    create_private_file_at(loot_dir_fd.as_raw_fd(), &tsv_name, TARGET_UID, TARGET_GID)?;
-    create_private_file_at(loot_dir_fd.as_raw_fd(), &nmea_name, TARGET_UID, TARGET_GID)?;
+    let staged_pcapng = staging_path.join(&pcapng_name);
+    let staged_tsv = staging_path.join(&tsv_name);
+    let staged_nmea = staging_path.join(&nmea_name);
+    let dest_pcapng = loot_dir_path.join(&pcapng_name);
+    let dest_tsv = loot_dir_path.join(&tsv_name);
+    let dest_nmea = loot_dir_path.join(&nmea_name);
 
     let old_managed = nm_is_managed(iface);
     let mut guard = Startup {
         children: Vec::new(),
-        rollback: Some(|| restore_iface(iface, old_managed)),
+        rollback: Some(|| {
+            restore_iface(iface, old_managed);
+            cleanup_all_staging_for_iface(iface);
+        }),
     };
+    create_private_file_at(staging_fd.as_raw_fd(), &tsv_name, 0, 0)?;
+    create_private_file_at(staging_fd.as_raw_fd(), &nmea_name, 0, 0)?;
     if old_managed {
         nm_set_managed(iface, false);
         thread::sleep(Duration::from_millis(150));
@@ -623,50 +946,45 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
         libc::umask(0o077);
     }
 
+    let fsize_cap = locked.then_some(TMPFS_CAPTURE_MAX_BYTES);
     let said = message_file();
-    let started = Command::new("/usr/bin/hcxdumptool")
-        .args(hcxdumptool_args(iface, &pcapng))
+    let mut hcx_cmd = Command::new("/usr/bin/hcxdumptool");
+    hcx_cmd
+        .args(hcxdumptool_args(iface, &staged_pcapng))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(
             said.as_ref()
                 .and_then(|f| f.try_clone().ok())
                 .map_or_else(Stdio::null, Stdio::from),
-        )
+        );
+    apply_child_fsize_limit(&mut hcx_cmd, fsize_cap);
+    let hcx_pid = hcx_cmd
         .spawn()
         .map_err(|e| format!("cannot start hcxdumptool: {e}"))
         .and_then(|child| {
             guard.children.push(child);
             let child = &mut guard.children[0];
             check_started(child, said, HCX_SETTLE).map(|()| child.id())
-        });
-    let hcx_pid = match started {
-        Ok(pid) => pid,
-        Err(e) => {
-            // Leave nothing of a capture that never ran.
-            for name in [&pcapng_name, &tsv_name, &nmea_name] {
-                remove_empty_file_at(loot_dir_fd.as_raw_fd(), name);
-            }
-            return Err(e);
-        }
-    };
+        })?;
 
-    let nmea_child = Command::new("/usr/bin/hcxnmealog")
+    let mut nmea_cmd = Command::new("/usr/bin/hcxnmealog");
+    nmea_cmd
         .args([
             "-i",
             iface,
             "-d",
             "gpsd",
             "-t",
-            &tsv.display().to_string(),
+            &staged_tsv.display().to_string(),
             "-n",
-            &nmea.display().to_string(),
+            &staged_nmea.display().to_string(),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let child = nmea_child.map_err(|e| e.to_string())?;
+        .stderr(Stdio::null());
+    apply_child_fsize_limit(&mut nmea_cmd, fsize_cap);
+    let child = nmea_cmd.spawn().map_err(|e| e.to_string())?;
     let nmea_pid = Some(child.id());
     guard.children.push(child);
 
@@ -674,9 +992,11 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
         iface: iface.into(),
         stamp: stamp.into(),
         loot_dir: loot_dir_path.display().to_string(),
-        pcapng: pcapng.display().to_string(),
-        tsv: tsv.display().to_string(),
-        nmea: nmea.display().to_string(),
+        staging_dir: staging_path.display().to_string(),
+        locked,
+        pcapng: dest_pcapng.display().to_string(),
+        tsv: dest_tsv.display().to_string(),
+        nmea: dest_nmea.display().to_string(),
         old_managed,
         hcx_pid: Some(hcx_pid),
         nmea_pid,
@@ -685,15 +1005,6 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
     write_state_file(state_dir.as_raw_fd(), iface, &json)?;
     guard.rollback = None;
 
-    thread::sleep(Duration::from_millis(150));
-    let _ = finalize_regular_file_at(
-        loot_dir_fd.as_raw_fd(),
-        &pcapng_name,
-        TARGET_UID,
-        TARGET_GID,
-    );
-    let _ = finalize_regular_file_at(loot_dir_fd.as_raw_fd(), &tsv_name, TARGET_UID, TARGET_GID);
-    let _ = finalize_regular_file_at(loot_dir_fd.as_raw_fd(), &nmea_name, TARGET_UID, TARGET_GID);
     println!("{}", json);
     Ok(())
 }
@@ -798,17 +1109,91 @@ mod tests {
     }
 
     #[test]
-    fn only_an_empty_capture_file_is_removed() {
-        let dir = env::temp_dir().join(format!("cz-mon-empty-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("empty"), "").unwrap();
-        fs::write(dir.join("full"), "data").unwrap();
-        let fd = File::open(&dir).unwrap();
-        for name in ["empty", "full", "absent"] {
-            remove_empty_file_at(fd.as_raw_fd(), name);
-        }
-        assert!(!dir.join("empty").exists() && dir.join("full").exists());
-        fs::remove_dir_all(&dir).unwrap();
+    fn staged_publication_streams_verified_0600_files_rejects_swaps_and_cleans_staging() {
+        use std::os::unix::fs::MetadataExt;
+
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        let base = env::temp_dir().join(format!("cz-mon-stage-{}", process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let base_fd = open_dir_nofollow(&base).unwrap();
+
+        let staging =
+            open_or_create_dir_nofollow(base_fd.as_raw_fd(), "work-wlan1", 0o700, uid, gid)
+                .unwrap();
+        let dest =
+            open_or_create_dir_nofollow(base_fd.as_raw_fd(), "dest", 0o700, uid, gid).unwrap();
+
+        fs::write(base.join("work-wlan1/hs_1.pcapng"), b"pcapng-bytes").unwrap();
+        fs::write(base.join("work-wlan1/ext_1.tsv"), b"1\t2\n").unwrap();
+
+        assert_eq!(
+            publish_staged_file_at(
+                staging.as_raw_fd(),
+                dest.as_raw_fd(),
+                "hs_1.pcapng",
+                uid,
+                uid,
+                gid,
+                1024,
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            publish_staged_file_at(
+                staging.as_raw_fd(),
+                dest.as_raw_fd(),
+                "absent.nmea",
+                uid,
+                uid,
+                gid,
+                1024,
+            ),
+            Ok(false)
+        );
+        let meta = fs::symlink_metadata(base.join("dest/hs_1.pcapng")).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::read(base.join("dest/hs_1.pcapng")).unwrap(),
+            b"pcapng-bytes"
+        );
+
+        let victim = base.join("victim");
+        fs::write(&victim, b"keep").unwrap();
+        symlink(&victim, base.join("dest/ext_1.tsv")).unwrap();
+        assert!(publish_staged_file_at(
+            staging.as_raw_fd(),
+            dest.as_raw_fd(),
+            "ext_1.tsv",
+            uid,
+            uid,
+            gid,
+            1024,
+        )
+        .is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+
+        fs::write(base.join("work-wlan1/big.pcapng"), [7u8; 64]).unwrap();
+        assert!(publish_staged_file_at(
+            staging.as_raw_fd(),
+            dest.as_raw_fd(),
+            "big.pcapng",
+            uid,
+            uid,
+            gid,
+            16,
+        )
+        .is_err());
+        assert!(!base.join("dest/big.pcapng").exists());
+
+        symlink(&base, base.join("swapped_dest")).unwrap();
+        assert!(open_sub_dir_nofollow(base_fd.as_raw_fd(), "swapped_dest", uid).is_err());
+
+        drop(staging);
+        cleanup_work_dir_at(base_fd.as_raw_fd(), "work-wlan1");
+        assert!(!base.join("work-wlan1").exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
