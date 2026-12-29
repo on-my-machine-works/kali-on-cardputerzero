@@ -1000,6 +1000,9 @@ if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.sock
     systemctl start gpsd.socket 2>/dev/null || true
 fi
 systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service || true
+if was_added usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf; then
+    sudo -u kali XDG_RUNTIME_DIR=/run/user/1000 systemctl --user try-restart wireplumber.service || true
+fi
 # Update inherited power saving without reactivating the link carrying the OTA.
 nmcli general reload conf 2>/dev/null || true
 wifi_uuid=$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null || true)
@@ -1226,6 +1229,8 @@ install -m 644 "$REPO_ROOT/overlays/rootfs/etc/gtk-3.0/settings.ini" \
     "$PAYLOAD/etc/gtk-3.0/settings.ini"
 install -m 644 "$REPO_ROOT/overlays/rootfs/etc/xdg/mimeapps.list" \
     "$PAYLOAD/etc/xdg/mimeapps.list"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf" \
+    "$PAYLOAD/usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf"
 install -m 644 "$REPO_ROOT/overlays/rootfs/usr/share/czctl/ov/config.yaml" \
     "$PAYLOAD/usr/share/czctl/ov/config.yaml"
 # Chawan and tealdeer are extra packages, from Settings > Apps & Updates > Extra Packages:

@@ -1911,6 +1911,7 @@ CHROOT
     # Audio, Display, Consoles, Power/RAM & Launcher Integration
     vcheck "[[ -f '$MNT_ROOT/etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf' ]]" "Missing WirePlumber default volume config"
     vcheck "[[ -f '$MNT_ROOT/etc/wireplumber/wireplumber.conf.d/51-cardputerzero-es8389-priority.conf' ]]" "Missing WirePlumber ES8389 priority config"
+    vcheck "[[ -f '$MNT_ROOT/usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf' ]]" "Missing WirePlumber soft mixer config"
     vcheck "[[ \"\$(readlink '$MNT_ROOT/etc/systemd/user/filter-chain.service')\" == '/dev/null' && \"\$(readlink '$MNT_ROOT/etc/systemd/user/mpris-proxy.service')\" == '/dev/null' ]]" "filter-chain / mpris-proxy user units not masked"
     vcheck "[[ ! -e '$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf' && -f '$MNT_ROOT/etc/udev/rules.d/99-rtw88xxau.rules' ]]" "88XXau must be hotplug-only (no boot modules-load)"
     vcheck "grep -qx 'AutoEnable=false' '$MNT_ROOT/etc/bluetooth/main.conf'" "Bluetooth AutoEnable=false not set in /etc/bluetooth/main.conf"

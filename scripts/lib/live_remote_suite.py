@@ -558,6 +558,7 @@ def stage_binaries() -> None:
         "/usr/lib/sysctl.d/50-cz-network.conf",
         "/usr/lib/systemd/journald.conf.d/50-cz-volatile.conf",
         "/usr/lib/modules-load.d/cardputerzero.conf",
+        "/usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf",
         "/etc/chromium.d/50-cz-lowram",
     )
     xdg_users = (

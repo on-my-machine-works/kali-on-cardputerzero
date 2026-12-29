@@ -207,6 +207,7 @@ usr/share/czctl/tealdeer/config.toml
 usr/share/doc/hev-socks5-tunnel/copyright
 usr/share/doc/ov/copyright
 usr/share/doc/zmx/copyright
+usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf
 ROOTFS
 "$REPO_ROOT/scripts/install-notices.sh" "$FILES/usr/share/doc/czctl"
 install -D -m 644 -t "$FILES/usr/share/czctl/desktop" "$REPO_ROOT/overlays/desktop/"{sway-config,foot.ini,fuzzel.ini}
@@ -1280,6 +1281,10 @@ if [[ -x /usr/bin/nmap ]]; then
     [[ -x "$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "$_nmap_bin" 2>/dev/null || true
 fi
 [[ -x /usr/bin/ping ]] && command -v setcap >/dev/null 2>&1 && setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || true
+
+if changed usr/share/wireplumber/; then
+    sudo -u kali XDG_RUNTIME_DIR=/run/user/1000 systemctl --user try-restart wireplumber.service || true
+fi
 
 new_settings=0
 if changed 'usr/lib/(NetworkManager|sysctl\.d|systemd/journald\.conf\.d)/' || [[ "$settings_before" != "$(old_settings)" ]]; then
