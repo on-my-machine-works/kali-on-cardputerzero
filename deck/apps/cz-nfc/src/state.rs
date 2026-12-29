@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use cz_cap::emulate::{as_type4, padded, Mode, Stats};
+use cz_cap::emulate::{as_type4, memory_text, padded, Mode, Stats};
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
@@ -22,6 +22,7 @@ pub const MAX_LOG_LINES: usize = 200;
 
 /// Wide enough for `Page 230`.
 const RAW_KEY_W: u32 = 72;
+const EMUL_ROWS: usize = 7;
 const HOME_COLS: &[Col] = &[("Action", 6, 300, false)];
 const SAVED_COLS: &[Col] = &[("Saved Tag", 6, 238, false)];
 
@@ -158,7 +159,8 @@ fn tag_security(tag: &NfcTag) -> String {
 
 /// Only for a dump with holes.
 fn data_row(tag: &NfcTag) -> Option<Kv> {
-    padded(tag).map(|text| Kv::new("Data", text).tone(Tone::Warn))
+    let text = memory_text(tag).filter(|_| padded(tag))?;
+    Some(Kv::new("Data", text).tone(Tone::Warn))
 }
 
 pub struct Model {
@@ -527,7 +529,7 @@ impl Model {
         self.emulating = true;
         self.emul_type4 = false;
         self.reset_card_stats();
-        self.emul_nav.set_len(6 + data_row(&tag).iter().len());
+        self.emul_nav.set_len(EMUL_ROWS);
         self.emul_nav.select(0);
         self.stack.push(View::Emulate);
         vec![Effect::StopPoll, Effect::StartEmulate(tag)]
@@ -557,13 +559,30 @@ impl Model {
         }
     }
 
+    fn card_source(&self, tag: &NfcTag) -> String {
+        let from = if self.demo {
+            "Made-up demo tag"
+        } else if tag.source_file.is_some() {
+            "Saved dump"
+        } else {
+            "Last read tag"
+        };
+        match (self.emul_type4, memory_text(tag)) {
+            (true, _) => format!("{from}, NDEF only"),
+            (false, Some(pages)) => format!("{from}, {pages}"),
+            (false, None) => from.into(),
+        }
+    }
+
+    fn quick_tag(&self) -> Option<&NfcTag> {
+        self.selected_tag
+            .as_ref()
+            .or_else(|| self.vault_tags.iter().find(|t| t.emulatable()))
+            .or_else(|| self.read_tags.iter().find(|t| t.emulatable()))
+    }
+
     fn quick_emulate(&mut self) -> Vec<Effect> {
-        let candidate = self
-            .selected_tag
-            .clone()
-            .or_else(|| self.vault_tags.iter().find(|t| t.emulatable()).cloned())
-            .or_else(|| self.read_tags.iter().find(|t| t.emulatable()).cloned());
-        if let Some(tag) = candidate {
+        if let Some(tag) = self.quick_tag().cloned() {
             self.start_emulate_tag(tag)
         } else {
             self.toast = "Read a tag first".into();
@@ -1032,6 +1051,10 @@ impl Model {
                 } else {
                     format!("{} saved tag(s)", self.vault_tags.len())
                 };
+                let quick_sub = match self.quick_tag() {
+                    Some(t) => format!("{} {}", plain_card_title(t), plain_uid(t)),
+                    None => "Read a tag first".into(),
+                };
                 let rows = [
                     (
                         "1. Read Tag",
@@ -1041,7 +1064,7 @@ impl Model {
                     ("2. Saved Tags", saved_sub.as_str(), ""),
                     (
                         "3. Quick Emulate",
-                        "Present a saved tag ID to a reader",
+                        quick_sub.as_str(),
                         if self.emulating { "[ON]" } else { "" },
                     ),
                     (
@@ -1233,7 +1256,7 @@ impl Model {
                     _ => "ID only".into(),
                 };
                 let bridge = self.emul_target.as_ref().and_then(as_type4).is_some();
-                let mut items = vec![
+                let items = vec![
                     Kv::new("Card", card).tone(Tone::Accent),
                     Kv::new("UID", uid),
                     Kv::new("Mode", playing.as_ref().map_or("-", Mode::text)).tone(
@@ -1243,6 +1266,14 @@ impl Model {
                             Tone::Warn
                         },
                     ),
+                    Kv::new(
+                        "Data",
+                        self.emul_target.as_ref().map_or("-".into(), |t| self.card_source(t)),
+                    )
+                    .tone(match &self.emul_target {
+                        Some(t) if !self.demo && !padded(t) => Tone::Fg,
+                        _ => Tone::Warn,
+                    }),
                     Kv::new("Status", status).tone(if self.reader_field {
                         Tone::Ok
                     } else {
@@ -1251,7 +1282,6 @@ impl Model {
                     Kv::new("Taps", self.activations.to_string()),
                     Kv::new("Served", served),
                 ];
-                items.splice(3..3, playing.as_ref().and_then(data_row));
                 Screen {
                     title: "Emulate".into(),
                     chips,
@@ -1743,9 +1773,33 @@ mod tests {
         assert!(text.contains("Data") && text.contains("8/135 pages (padded)"), "{text}");
         m.on_key(DeckKey::End);
         assert_eq!(m.summary_nav.sel, 6);
-        assert!(emulating(&mut m, tag).contains("8/135 pages (padded)"));
+    }
+
+    #[test]
+    fn the_emulate_view_tells_where_the_card_comes_from() {
+        let mut m = ready_model();
+        assert!(!m.demo);
+        let mut tag = crate::mock_tags()[0].clone();
+        tag.source_file = Some("tag.nfc".into());
+        assert!(emulating(&mut m, tag.clone()).contains("Saved dump, 135/135 pages"));
         m.on_key(DeckKey::End);
-        assert_eq!(m.emul_nav.sel, 6);
+        assert_eq!(m.emul_nav.sel, EMUL_ROWS - 1);
+        tag.source_file = None;
+        tag.pages.truncate(8);
+        assert!(emulating(&mut m, tag.clone()).contains("Last read tag, 8/135 pages (padded)"));
+        m.demo = true;
+        assert!(emulating(&mut m, tag.clone()).contains("Made-up demo tag, 8/135 pages"));
+        m.demo = false;
+
+        // The first page names the tag that Quick Emulate takes.
+        let mut home = ready_model();
+        home.set_vault_tags(Vec::new());
+        (home.selected_tag, home.read_tags) = (None, Vec::new());
+        home.stack.reset(View::Home);
+        assert!(home.render().text().contains("Read a tag first"));
+        home.set_vault_tags(vec![tag.clone()]);
+        let text = home.render().text();
+        assert!(text.contains(&plain_uid(&tag)), "{text}");
     }
 
     fn inspect_row(m: &mut Model, key: &str) -> (String, Vec<String>) {

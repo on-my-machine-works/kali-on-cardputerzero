@@ -82,9 +82,10 @@ impl Mode {
     }
 
     pub fn text(tag: &NfcTag) -> &'static str {
-        match padded(tag) {
-            Some(_) if Self::of(tag) == Self::Type2 => "Type 2 Memory",
-            _ => Self::of(tag).label(),
+        if padded(tag) {
+            "Type 2 Memory"
+        } else {
+            Self::of(tag).label()
         }
     }
 
@@ -93,17 +94,24 @@ impl Mode {
     }
 }
 
-/// How much of the memory a dump has, when a reader could see more of the tag. The card gets the
-/// other pages from `factory_page`.
-pub fn padded(tag: &NfcTag) -> Option<String> {
+/// How much of the memory of a Type 2 tag a dump has.
+pub fn memory_text(tag: &NfcTag) -> Option<String> {
+    let padded = if padded(tag) { " (padded)" } else { "" };
+    let pages = || format!("{}/{} pages{padded}", tag.pages_read(), type2_pages(tag));
+    (Mode::of(tag) == Mode::Type2).then(pages)
+}
+
+/// Whether a reader could see more of the tag than the dump has. The card gets the other pages
+/// from `factory_page`.
+pub fn padded(tag: &NfcTag) -> bool {
     if Mode::of(tag) != Mode::Type2 {
-        return None;
+        return false;
     }
     let total = type2_pages(tag);
     // Nobody can read PWD and PACK.
     let readable = type2_cfg_layout(total).2.map_or(total, |cfg1| cfg1 + 1);
     let known = (0..readable).filter(|i| known_page(tag, *i).is_some()).count();
-    (known < readable).then(|| format!("{}/{total} pages (padded)", tag.pages_read()))
+    known < readable
 }
 
 /// The NDEF message of a MIFARE Classic card as a Type 4 tag, which every phone can read.
@@ -1126,7 +1134,7 @@ mod tests {
         let long = crate::nfc_fmt::parse_flipper_nfc(&lines).unwrap();
         assert_eq!((long.pages.len(), long.pages_read()), (135, 8));
         for tag in [short, long] {
-            assert_eq!(padded(&tag).as_deref(), Some("8/135 pages (padded)"));
+            assert_eq!(memory_text(&tag).as_deref(), Some("8/135 pages (padded)"));
             let (answers, _) = on_chip(&tag, flipper_reads(135));
             let got = flipper_got(&answers, 135);
             assert_eq!(got[..8], tag.pages[..8]);
@@ -1206,17 +1214,18 @@ mod tests {
 
     #[test]
     fn the_mode_says_what_a_reader_gets() {
-        assert_eq!((Mode::text(&ntag215()), padded(&ntag215())), ("Full Type 2 Memory", None));
+        let says = |tag: &NfcTag| (Mode::text(tag), memory_text(tag).unwrap_or_default());
+        assert_eq!(says(&ntag215()), ("Full Type 2 Memory", "135/135 pages".into()));
         let mut partly = ntag215();
         partly.pages.truncate(12);
-        assert_eq!(Mode::text(&partly), "Type 2 Memory");
-        assert_eq!(padded(&partly).as_deref(), Some("12/135 pages (padded)"));
+        assert_eq!(says(&partly), ("Type 2 Memory", "12/135 pages (padded)".into()));
         let mut holes = ntag215();
         holes.pages_missing = (20..100).collect();
-        assert_eq!(padded(&holes).as_deref(), Some("55/135 pages (padded)"));
+        assert_eq!(says(&holes), ("Type 2 Memory", "55/135 pages (padded)".into()));
         holes.pages_missing = vec![133, 134];
-        assert_eq!(padded(&holes), None, "nobody can read the password");
-        assert_eq!(padded(&badge()), None);
+        // Nobody can read the password.
+        assert_eq!(says(&holes), ("Full Type 2 Memory", "133/135 pages".into()));
+        assert_eq!(memory_text(&badge()), None);
         let felica = NfcTag { protocol: NfcProtocol::NfcF, ..NfcTag::default() };
         assert_eq!(Mode::of(&felica), Mode::FelicaId);
         assert_eq!(Mode::of(&type4(&uri(3))), Mode::Type4Ndef);

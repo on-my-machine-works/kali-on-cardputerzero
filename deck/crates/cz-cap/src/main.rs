@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cz_cap::emulate::{padded, Card, Mode, Stats};
+use cz_cap::emulate::{memory_text, Card, Mode, Stats};
 use cz_cap::nfc_fmt::{
     convert_nfc_bytes, parse_tag_bytes, read_bounded_nofollow, write_private_output, NfcFormat,
 };
@@ -462,7 +462,7 @@ fn emulate_trace(file: &Path, time: Duration) -> Result<(), String> {
     let signals = SignalPipe::install().map_err(|e| format!("signal setup failed: {e}"))?;
     let (mut session, mut st25) = open_st25_session("cz-cap")?;
     println!("{} {}: {}", tag.card_type, tag.uid_hex(), Mode::text(&tag));
-    if let Some(pages) = padded(&tag) {
+    if let Some(pages) = memory_text(&tag) {
         println!("Data: {pages}");
     }
     println!("Hold the reader against the Cap. Ends after {} s, or with Ctrl+C.", time.as_secs());

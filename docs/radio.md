@@ -112,7 +112,7 @@ The server listens on one address only. It has no password, so anyone who can re
 
 ### Emulate a Tag
 
-Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on the first page. Then hold a reader or a phone against the top of the Cap. `Mode` tells what the reader gets:
+Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on the first page. The line below `Quick Emulate` shows which tag it takes. Then hold a reader or a phone against the top of the Cap. `Mode` tells what the reader gets:
 
 | `Mode` | Tags | What the reader gets |
 | :--- | :--- | :--- |
@@ -123,7 +123,7 @@ Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on 
 | `FeliCa ID Only` | FeliCa | Only the ID |
 
 - If a MIFARE Classic tag has an NDEF message, `6` (`As Type4`) shows that message as a Type 4 tag. Phones can read it then.
-- If the dump of an NTAG or Ultralight tag is not complete, `Data` shows how many pages it has, for example `8/135 pages (padded)`. The other pages are like on a new tag: empty, and without a password.
+- `Data` shows where the tag comes from: `Saved dump`, `Last read tag`, or `Made-up demo tag`. For NTAG and Ultralight tags, it also shows how many pages are in the dump. If the dump is not complete, you see for example `8/135 pages (padded)`. The other pages are like on a new tag: empty, and without a password.
 - A reader can write to an emulated NTAG or Ultralight tag. The writes stay in RAM until you stop, and the saved file does not change. If the dump has no password, each password is accepted.
 - `Taps` counts how often a reader came. `Served` counts what it read and wrote. The numbers change when the reader is quiet, because the LCD and the NFC chip share one bus, and a reader does not wait for the LCD.
 - ISO 15693 and NFC-B tags are read-only: `Saved` marks them, and `Emulate` is off.
