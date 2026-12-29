@@ -44,7 +44,10 @@ const STATUS_TXBYTES: u8 = 0x3A;
 const RSSI_RETRIES: u32 = 13;
 const RSSI_RETRY_PAUSE: Duration = Duration::from_micros(200);
 
-const PA_MODERATE: [u8; 8] = [0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+/// About 0 dBm (datasheet, table 39).
+const PA_MODERATE: u8 = 0x50;
+/// FSK has only the first level: FREND0.PA_POWER is 0.
+const PA_FSK: [u8; 8] = [PA_MODERATE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 const PA_SILENT: [u8; 8] = [0u8; 8];
 
 trait Cc1101TeardownBus {
@@ -191,8 +194,9 @@ impl Cc1101Radio {
         self.wait_ready();
     }
 
+    /// For a receiver: also a wrong strobe sends nothing.
     fn apply_regs(&self, regs: &[u8; CC1101_NREGS]) {
-        self.apply_regs_with_pa(regs, &PA_MODERATE);
+        self.apply_regs_with_pa(regs, &PA_SILENT);
     }
 
     fn apply_regs_with_pa(&self, regs: &[u8; CC1101_NREGS], pa: &[u8; 8]) {
@@ -315,7 +319,7 @@ impl Cc1101Radio {
         self.wait_ready();
         self.idle();
         let regs = FifoPreset::ook_async_registers(band);
-        self.apply_regs_with_pa(&regs, &PA_SILENT);
+        self.apply_regs(&regs);
         let _ = self.apply_rf_switch(band.center_hz());
         self.strobe(SFRX);
         self.strobe(SCAL);
@@ -489,7 +493,7 @@ impl Cc1101Radio {
         })
     }
 
-    pub fn tx_test_beacon(
+    pub fn tx_test_ping(
         &mut self,
         band: BandPreset,
         preset: FifoPreset,
@@ -511,7 +515,7 @@ impl Cc1101Radio {
         self.wait_ready();
         self.idle();
         let regs = tx_preset.registers(band);
-        self.apply_regs(&regs);
+        self.apply_regs_with_pa(&regs, &PA_FSK);
         let _ = self.apply_rf_switch(band.center_hz());
         if self.rf_sw0.is_none() {
             return Err("TX blocked: GPIO14 RF_SW0 unavailable".into());

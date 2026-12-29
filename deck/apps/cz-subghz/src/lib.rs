@@ -767,7 +767,7 @@ mod gui {
                             self.start_worker();
                         }
                     }
-                    Effect::SendTxBeacon(band, preset) => {
+                    Effect::SendTestPing(band, preset) => {
                         let mut lock = TxInterlock::new();
                         if self.model.tx_armed_for_band() {
                             lock.confirm_antenna(band.antenna_label());
@@ -787,7 +787,7 @@ mod gui {
                                 let opened = Cc1101Radio::open();
                                 let fault = opened.as_ref().err().and_then(BusFault::of);
                                 let res = opened.map_err(|e| e.to_string()).and_then(|mut r| {
-                                    r.tx_test_beacon(band, preset, &lock, passive)
+                                    r.tx_test_ping(band, preset, &lock, passive)
                                 });
                                 let _ = slint::invoke_from_event_loop(move || {
                                     with(|i| {

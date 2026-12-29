@@ -50,7 +50,7 @@ pub enum Effect {
     StopWorker,
     BandChanged(BandPreset),
     PresetChanged(FifoPreset),
-    SendTxBeacon(BandPreset, FifoPreset),
+    SendTestPing(BandPreset, FifoPreset),
     SaveSnapshot,
     SaveSinglePacket(FifoPacket),
     SaveOokBurst(Box<OokBurst>),
@@ -676,7 +676,7 @@ impl Model {
                 }
                 DeckKey::Soft(2) => {
                     if self.tx_armed_for_band() {
-                        vec![Effect::SendTxBeacon(self.band, self.preset)]
+                        vec![Effect::SendTestPing(self.band, self.preset)]
                     } else {
                         self.toast = "Confirm whip first".into();
                         Vec::new()
@@ -1155,11 +1155,11 @@ impl Model {
                     Softkey::new("Confirm")
                 };
                 let ping = if self.passive {
-                    Softkey::probe("Beacon", true)
+                    Softkey::probe("Test Ping", true)
                 } else if armed {
-                    Softkey::new("Beacon")
+                    Softkey::new("Test Ping")
                 } else {
-                    Softkey::disabled("Beacon")
+                    Softkey::disabled("Test Ping")
                 };
                 Screen {
                     title: "TX Safety".into(),
