@@ -1262,7 +1262,8 @@ impl Model {
                             Softkey::probe("Start", self.passive)
                         },
                     ],
-                    busy: self.emulating,
+                    // No spinner: the LCD is on the SPI bus of the chip, and a reader that reads
+                    // a page does not wait for the 32 ms that one step of it takes.
                     toast: self.toast.clone(),
                     body: Body::Detail(
                         Detail::windowed("Card Emulation", &self.emul_nav, &items).key_w(64),
@@ -1274,11 +1275,9 @@ impl Model {
                 let items = self.bridge_items();
                 let mut nav = self.bridge_nav;
                 nav.set_len(items.len());
-                let rf_busy = self.bridging
-                    && matches!(
-                        self.bridge_state.rf_state,
-                        BridgeRfState::Active | BridgeRfState::Emulating
-                    );
+                // Not for an emulated card, for the same reason as in `View::Emulate`.
+                let rf_busy =
+                    self.bridging && self.bridge_state.rf_state == BridgeRfState::Active;
                 Screen {
                     title: "libnfc Bridge".into(),
                     chips,
@@ -1690,6 +1689,7 @@ mod tests {
             panic!("three tags")
         };
         assert!(emulating(&mut m, ntag.clone()).contains("Full Type 2 Memory"));
+        assert!(!m.render().busy, "a moving LCD stops the chip");
         m.set_card_stats(Stats {
             field: true,
             taps: 2,

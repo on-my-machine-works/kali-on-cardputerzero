@@ -15,7 +15,11 @@ use crate::nfc_fmt::{build_pt_a_memory, tag_to_ndef};
 
 /// A lost interrupt edge costs this much, and a stop takes no longer.
 const IDLE_WAIT: Duration = Duration::from_millis(25);
-const REPORT_EVERY: Duration = Duration::from_millis(100);
+/// A new number on the LCD takes the SPI bus away from the chip for 32 ms, and a reader waits only
+/// 4.4 ms for a page. So nobody hears a number before the reader is quiet for this long.
+const QUIET: Duration = Duration::from_millis(400);
+/// For a phone that never stops to ask whether the card is still there.
+const REPORT_AT_LATEST: Duration = Duration::from_secs(3);
 
 const ACK: u8 = 0x0A;
 const NACK: u8 = 0x00;
@@ -508,8 +512,8 @@ impl Card {
         }
     }
 
-    /// Plays the card while `go` says so. `report` gets the numbers, but never while the reader
-    /// waits for an answer. False when the chip did not start.
+    /// Plays the card while `go` says so. `report` gets the numbers when the reader is quiet.
+    /// False when the chip did not start.
     pub fn run<B: NfcBackend>(
         mut self,
         chip: &mut B,
@@ -520,17 +524,25 @@ impl Card {
             return false;
         }
         let irq = chip.irq_fd();
-        let mut shown = (Stats::default(), Instant::now());
+        let mut shown = Stats::default();
+        let mut heard = Instant::now();
+        let mut changed = None;
         while go() {
             match chip.target_poll() {
                 TargetEvent::Idle => {
-                    if self.stats != shown.0 && shown.1.elapsed() >= REPORT_EVERY {
-                        shown = (self.stats, Instant::now());
-                        report(self.stats);
+                    if self.stats != shown {
+                        let since = *changed.get_or_insert_with(Instant::now);
+                        if heard.elapsed() >= QUIET || since.elapsed() >= REPORT_AT_LATEST {
+                            report(self.stats);
+                            (shown, changed) = (self.stats, None);
+                        }
                     }
                     wait(irq);
                 }
-                event => self.on_event(chip, event),
+                event => {
+                    heard = Instant::now();
+                    self.on_event(chip, event);
+                }
             }
         }
         report(self.stats);
@@ -561,7 +573,7 @@ mod tests {
     use super::*;
     use crate::pn532::{MockNfcBackend, MockTargetChannel};
     use crate::ENV_LOCK;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::sync::MutexGuard;
 
     /// Other tests turn Passive on, and that stops the chip.
@@ -933,6 +945,35 @@ mod tests {
         };
         assert_eq!(run(1), 2);
         assert_eq!(run(2), 1);
+    }
+
+    #[test]
+    fn numbers_wait_until_the_reader_is_quiet() {
+        let _g = quiet();
+        let reader = MockTargetChannel::new(false);
+        let mut chip = MockNfcBackend {
+            target: reader.clone(),
+            ..MockNfcBackend::default()
+        };
+        let start = Instant::now();
+        let reads = Cell::new(0);
+        let go = || {
+            // A command every 5 ms, and then none.
+            let at = start.elapsed();
+            if at < Duration::from_millis(200) && at.as_millis() / 5 >= u128::from(reads.get()) {
+                reader.push_event(TargetEvent::Activated);
+                reader.push_event(rx(&[0x30, 0]));
+                reads.set(reads.get() + 1);
+            }
+            at < Duration::from_millis(700)
+        };
+        let told = RefCell::new(Vec::new());
+        let report = |s: Stats| told.borrow_mut().push((start.elapsed(), s.reads));
+        assert!(Card::new(&ntag215()).unwrap().run(&mut chip, go, report));
+        let told = told.into_inner();
+        assert_eq!(told.len(), 2, "one time for the numbers, and at the end: {told:?}");
+        assert!(told[0].0 >= Duration::from_millis(500), "{told:?}");
+        assert!(reads.get() > 10 && told.iter().all(|t| t.1 == reads.get()), "{told:?}");
     }
 
     #[test]

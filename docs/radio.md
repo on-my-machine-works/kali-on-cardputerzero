@@ -124,7 +124,7 @@ Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on 
 
 - If a MIFARE Classic tag has an NDEF message, `6` (`As Type4`) shows that message as a Type 4 tag. Phones can read it then.
 - A reader can write to an emulated NTAG or Ultralight tag. The writes stay in RAM until you stop, and the saved file does not change. If the dump has no password, each password is accepted.
-- `Taps` counts how often a reader came. `Served` counts what it read and wrote.
+- `Taps` counts how often a reader came. `Served` counts what it read and wrote. The numbers change when the reader is quiet, because the LCD and the NFC chip share one bus, and a reader does not wait for the LCD.
 - ISO 15693 and NFC-B tags are read-only: `Saved` marks them, and `Emulate` is off.
 
 `Passive` stops the emulation. For the same Cap in the Unleashed emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
