@@ -4540,10 +4540,12 @@ fn png(
             "security-vault" => &menus::SECURITY_VAULT,
             "security-harden" => &menus::SECURITY_HARDEN,
             "idle" => {
+                cz::idle_badges::refresh(&screen);
                 screen.set_screen(Screen::Idle);
                 &menus::MAIN
             }
             "idle-hdmi" => {
+                cz::idle_badges::refresh(&screen);
                 if made_up {
                     screen.set_hdmi(cz::render_demo::hdmi());
                     apply_idle(&screen, &cz::render_demo::idle(), 0);
@@ -6391,6 +6393,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     // Whether an app had the panel on the previous turn, so the turn it stops having
     // it can be committed in full.
     let mut was_app_panel = false;
+    // The main loop saw the idle screen last time.
+    let mut was_idle = false;
     // Set when an app comes to the front, cleared by its first frame. A static app
     // produces no damage, so waiting for some leaves whatever was on the panel: the
     // deck, complete with its Kill button, until the app was touched.
@@ -8099,6 +8103,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
         }
         if just_woke_lcd && screen.get_screen() == Screen::Idle {
+            cz::idle_badges::refresh(&screen);
             idle.refresh_sensors();
             idle.power_mw = flipper_ui::status::power_soon();
             idle.refresh_links();
@@ -8859,6 +8864,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     apply_status(&screen, now);
                 }
                 if was_asleep && cur_screen == Screen::Idle {
+                    cz::idle_badges::refresh(&screen);
                     idle.refresh_sensors();
                     idle.power_mw = flipper_ui::status::power_soon();
                     idle.refresh_links();
@@ -13753,11 +13759,18 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if cz.backlight.asleep() && active_viewers == 0 {
             power_live = None;
         } else {
-            if sensor_poll.elapsed() >= Duration::from_secs(5) {
+            let on_idle = screen.get_screen() == Screen::Idle;
+            let back_on_idle = on_idle && (!was_idle || was_app_panel);
+            was_idle = on_idle;
+            let poll = sensor_poll.elapsed() >= Duration::from_secs(5);
+            let mut changed =
+                on_idle && (poll || back_on_idle) && cz::idle_badges::refresh(&screen);
+            if poll {
                 sensor_poll = Instant::now();
-                if idle.refresh_sensors() {
-                    link_scroll = apply_idle(&screen, &idle, link_scroll);
-                }
+                changed |= idle.refresh_sensors();
+            }
+            if changed {
+                link_scroll = apply_idle(&screen, &idle, link_scroll);
             }
             // Started on the idle screen, kept under the deck, dropped anywhere else.
             match screen.get_screen() {

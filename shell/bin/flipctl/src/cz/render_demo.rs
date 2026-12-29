@@ -50,6 +50,12 @@ pub fn idle() -> Idle {
     }
 }
 
+/// `CZ_DEMO_BADGES=MESH:3,SHARE` opens the strip.
+pub fn idle_badges() -> Vec<String> {
+    let badges = std::env::var("CZ_DEMO_BADGES").unwrap_or_default();
+    badges.split(',').filter(|b| !b.is_empty()).map(Into::into).collect()
+}
+
 pub fn hdmi() -> flipper_ui::ui::HdmiInfo {
     let snap = flipper_ui::desktop::DesktopSnap {
         workspace: 2,
