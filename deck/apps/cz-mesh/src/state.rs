@@ -47,6 +47,7 @@ pub enum Effect {
     Quit,
     RetryPreflight,
     StartService,
+    StopService,
     OpenSetup,
     EnterDemo,
     SendText(String),
@@ -100,6 +101,7 @@ pub struct Model {
     pub pipe: PipeInfo,
     /// The region code of the node, once it said so. 0 is no region.
     pub region: Option<u32>,
+    pub stopping: bool,
     /// The region that is being set. The service restarts for it.
     pub region_busy: Option<&'static Region>,
     pub interlock: TxInterlock,
@@ -145,9 +147,9 @@ impl Model {
         let mut tx_nav = ListNav::detail();
         tx_nav.set_len(4);
         let mut adv_nav = ListNav::detail();
-        adv_nav.set_len(5);
+        adv_nav.set_len(6);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(7);
+        help_nav.set_len(8);
         let root = if preflight.ready {
             View::Chat
         } else {
@@ -175,6 +177,7 @@ impl Model {
             },
             region: None,
             region_busy: None,
+            stopping: false,
             interlock: TxInterlock::new(),
             loot: cz_cap::loot::resolve(APP).ok(),
             my_num: 0,
@@ -444,6 +447,43 @@ impl Model {
             return Vec::new();
         }
         vec![Effect::StartService]
+    }
+
+    fn can_stop_service(&self) -> bool {
+        !self.demo
+            && !self.stopping
+            && self.region_busy.is_none()
+            && self.preflight.mesh_stage != MeshStage0::ServiceStopped
+    }
+
+    /// Passive does not lock this: after it, nothing transmits any more.
+    fn request_stop_service(&mut self) -> Vec<Effect> {
+        if self.can_stop_service() {
+            self.stopping = true;
+            self.toast = "Stopping mesh..".into();
+            return vec![Effect::StopService];
+        }
+        self.toast = match (self.demo, self.region_busy) {
+            (true, _) => "The demo uses no service",
+            (_, Some(_)) => "Radio is restarting",
+            _ if self.stopping => "Stopping mesh..",
+            _ => "Already stopped",
+        }
+        .into();
+        Vec::new()
+    }
+
+    pub fn service_stopped(&mut self, check: PreflightCheck) {
+        self.stopping = false;
+        self.preflight = check;
+        if self.preflight.ready {
+            self.toast = "Could not stop mesh".into();
+            return;
+        }
+        self.toast = "meshtasticd stopped".into();
+        self.pending_tx = None;
+        self.popup = None;
+        self.stack.reset(View::Preflight);
     }
 
     /// Installing needs the network, and the node transmits as soon as it runs.
@@ -902,21 +942,7 @@ impl Model {
                     self.open_region();
                     Vec::new()
                 }
-                DeckKey::Soft(2) => {
-                    // From an open message or node, this is the one that is meant.
-                    if self.stack.contains(View::ChatDetail) {
-                        self.open_qr(true);
-                    } else if self.stack.contains(View::NodeDetail) {
-                        self.open_qr(false);
-                    } else if let Some(m) = self.messages.get(self.chat_nav.sel) {
-                        self.selected_message = Some(m.clone());
-                        self.open_qr(true);
-                    } else if let Some(n) = self.nodes.get(self.node_nav.sel) {
-                        self.selected_node = Some(n.clone());
-                        self.open_qr(false);
-                    }
-                    Vec::new()
-                }
+                DeckKey::Soft(2) => self.request_stop_service(),
                 DeckKey::Soft(3) => vec![Effect::SaveLoot],
                 DeckKey::Enter => {
                     self.popup = InspectPopup::row(&self.adv_nav, &self.advanced_items());
@@ -954,7 +980,20 @@ impl Model {
             .or_else(|| self.nodes.first())
             .map(|n| format!("!{:08x} RSSI:{} SNR:{:+.1}", n.num, n.rssi, n.snr))
             .unwrap_or_else(|| "-".into());
+        let port = self.pipe.host.rsplit(':').next().unwrap_or_default();
+        let (service, tone) = if self.demo {
+            ("Not used (demo)".into(), Tone::Dim)
+        } else if self.stopping {
+            ("Stopping..".into(), Tone::Warn)
+        } else if self.preflight.ready {
+            (format!("Active (:{port})"), Tone::Ok)
+        } else if self.preflight.mesh_stage == MeshStage0::ServiceStopped {
+            ("Stopped".into(), Tone::Warn)
+        } else {
+            (self.preflight.detected.clone(), Tone::Warn)
+        };
         vec![
+            Kv::new("Service", service).tone(tone),
             Kv::new("Backend", self.pipe.backend_name.clone()).tone(Tone::Accent),
             Kv::new("Endpoint", self.pipe.host.clone()),
             Kv::new("Node Hex", node_hex),
@@ -1414,7 +1453,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::new("Region"),
-                        Softkey::new("QR").enabled(!self.messages.is_empty() || !self.nodes.is_empty()),
+                        Softkey::new("Stop Svc").enabled(self.can_stop_service()),
                         Softkey::new("Save"),
                         Softkey::new("Refresh"),
                     ],
@@ -1433,6 +1472,7 @@ impl Model {
                     Kv::new("Enter", "Shows a node or an Advanced row in full"),
                     Kv::new("Alerts", "Forwards Wardrive hits with rate limits"),
                     Kv::new("Region", "[5] in Chat sets the LoRa region"),
+                    Kv::new("Service", "[6] in Advanced stops the node"),
                     Kv::new("Safety", "Confirms RP-SMA antenna before first TX"),
                 ];
                 Screen {
@@ -1452,7 +1492,7 @@ impl Model {
                 }
             }
         };
-        screen.busy |= self.region_busy.is_some();
+        screen.busy |= self.region_busy.is_some() || self.stopping;
         screen.with_popup(&self.popup)
     }
 }
@@ -1670,6 +1710,53 @@ mod tests {
             snr: Some(4.5),
             hops: Some(2),
             ..ChatMessage::default()
+        }
+    }
+
+    #[test]
+    fn stop_service_works_in_passive_and_leads_to_start() {
+        let stopped = || PreflightCheck {
+            mesh_stage: MeshStage0::ServiceStopped,
+            detected: "meshtasticd service is stopped".into(),
+            ..PreflightCheck::default()
+        };
+        let mut m = online();
+        m.passive = true;
+        m.push_message(heard(1, 0x1122_3344, "hi"));
+        m.on_key(DeckKey::Soft(3));
+        assert!(m.render().text().contains("Service: Active (:4403)"));
+        let key = m.render().softkeys[2].clone();
+        assert!(key.label == "Stop Svc" && key.usable() && !key.locked && !m.tx_armed());
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StopService]);
+        assert!(m.render().busy && m.render().text().contains("Service: Stopping.."));
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty(), "one stop at a time");
+
+        // It did not work: the view stays, and the key is there again.
+        m.service_stopped(PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon));
+        assert_eq!((m.view(), m.toast.as_str()), (View::Advanced, "Could not stop mesh"));
+        assert!(!m.render().busy && m.render().softkeys[2].usable());
+
+        m.on_key(DeckKey::Soft(2));
+        m.service_stopped(stopped());
+        assert_eq!((m.view(), m.stack.at_root()), (View::Preflight, true));
+        assert_eq!((m.toast.as_str(), m.messages.len()), ("meshtasticd stopped", 1));
+        assert!(m.render().softkeys[4].locked, "Passive locks the start");
+        m.passive = false;
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartService]);
+        m.set_preflight(PreflightCheck::ok(ExpectedHardware::MeshtasticDaemon));
+        assert_eq!(m.view(), View::Chat);
+
+        m.on_key(DeckKey::Soft(3));
+        for (demo, busy, check, why) in [
+            (true, None, stopped(), "The demo uses no service"),
+            (false, Some(&REGIONS[0]), PreflightCheck::default(), "Radio is restarting"),
+            (false, None, stopped(), "Already stopped"),
+        ] {
+            (m.demo, m.region_busy, m.preflight) = (demo, busy, check);
+            assert!(!m.render().softkeys[2].usable());
+            assert!(m.on_key(DeckKey::Soft(2)).is_empty() && !m.stopping);
+            assert_eq!(m.toast, why);
         }
     }
 

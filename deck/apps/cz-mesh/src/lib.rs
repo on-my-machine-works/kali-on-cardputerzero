@@ -5,6 +5,7 @@ pub mod region;
 pub mod state;
 
 use std::cell::RefCell;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -250,6 +251,10 @@ struct PipeStateFile {
     dropped_count: u64,
 }
 
+fn mock_preflight() -> bool {
+    mock_enabled() || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some()
+}
+
 fn stop_pipe_child() {
     let child = PIPE.lock().ok().and_then(|mut g| g.take());
     if let Some(mut c) = child {
@@ -310,6 +315,8 @@ struct Inner {
     setup_open: bool,
     /// A check, or the start of the service, is on its way.
     checking: bool,
+    /// The number of the last check. The answer of an older one does not count.
+    check_no: u32,
 }
 
 thread_local! {
@@ -510,6 +517,11 @@ impl Inner {
         self.render();
     }
 
+    fn next_check(&mut self) -> u32 {
+        self.check_no = self.check_no.wrapping_add(1);
+        self.check_no
+    }
+
     fn stop_pipe(&mut self) {
         stop_pipe_child();
         self.model.pipe.enabled = false;
@@ -567,9 +579,9 @@ impl Inner {
                     cz_kit::shutdown::quit();
                 }
                 Effect::RetryPreflight => {
-                    let demo = mock_enabled();
-                    if demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some() {
-                        let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, demo);
+                    if mock_preflight() {
+                        let chk =
+                            check_preflight(ExpectedHardware::MeshtasticDaemon, mock_enabled());
                         self.model.set_preflight(chk);
                         if self.model.preflight.ready {
                             self.start_listener();
@@ -580,10 +592,15 @@ impl Inner {
                             continue;
                         }
                         self.checking = true;
+                        let no = self.next_check();
                         thread::spawn(move || {
                             let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, false);
                             let _ = slint::invoke_from_event_loop(move || {
                                 with(|i| {
+                                    // The service was stopped since.
+                                    if i.check_no != no {
+                                        return;
+                                    }
                                     i.checking = false;
                                     i.model.set_preflight(chk);
                                     // A region change starts the chat again itself.
@@ -655,6 +672,43 @@ impl Inner {
                             });
                         });
                     }
+                }
+                Effect::StopService => {
+                    self.stop_pipe();
+                    self.stop_worker();
+                    if mock_preflight() {
+                        let chk =
+                            check_preflight(ExpectedHardware::MeshtasticDaemon, mock_enabled());
+                        self.model.service_stopped(chk);
+                        continue;
+                    }
+                    self.checking = true;
+                    let no = self.next_check();
+                    // In its own group, so that it goes on when the app is closed at once.
+                    let command = Command::new("sudo")
+                        .args(["-n", "/usr/bin/systemctl", "stop", "meshtasticd.service"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .process_group(0)
+                        .spawn();
+                    thread::spawn(move || {
+                        let _ = command.and_then(|mut c| c.wait());
+                        let chk = check_preflight(ExpectedHardware::MeshtasticDaemon, false);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|i| {
+                                if i.check_no != no {
+                                    return;
+                                }
+                                i.checking = false;
+                                i.model.service_stopped(chk);
+                                if i.model.preflight.ready {
+                                    i.start_listener();
+                                }
+                                i.render();
+                            });
+                        });
+                    });
                 }
                 Effect::OpenSetup => match open_setup() {
                     Ok(()) => {
@@ -835,7 +889,7 @@ impl App {
 
         let demo = mock_enabled();
         let passive = cz_kit::system::passive_enabled();
-        let sync_preflight = demo || std::env::var_os("CZ_MOCK_PREFLIGHT").is_some();
+        let sync_preflight = mock_preflight();
         let preflight = if sync_preflight {
             check_preflight(ExpectedHardware::MeshtasticDaemon, demo)
         } else {
@@ -869,6 +923,7 @@ impl App {
                 gps_key: None,
                 setup_open: false,
                 checking: false,
+                check_no: 0,
             });
         });
 

@@ -107,6 +107,37 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         std::env::set_var("CZ_STEALTH", "off");
     }
 
+    // [6] Stop Svc, also in Passive, and the way back to Start. Only without the demo.
+    let fixtures = std::env::var_os("CZ_FIXTURE_DIR");
+    std::env::remove_var("CZ_FIXTURE_DIR");
+    std::env::set_var("CZ_MOCK_PREFLIGHT", "ready");
+    {
+        let app = cz_mesh::App::new().unwrap();
+        app.ui.show().unwrap();
+        let w = app.ui.window();
+        let save = |name: &str| {
+            assert_native_softkeys(&app);
+            let f = shot::capture();
+            f.assert_chrome();
+            f.save_png(shot::shot_dir().join(format!("cz-mesh_{name}.png")));
+        };
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
+        std::env::set_var("CZ_STEALTH", "passive");
+        shot::press(w, DeckKey::Soft(3));
+        assert_eq!(app.inspect(|m| m.render().softkeys[2].label.clone()).unwrap(), "Stop Svc");
+        save("6_service");
+        std::env::set_var("CZ_MOCK_PREFLIGHT", "service-stopped");
+        shot::press(w, DeckKey::Soft(2));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
+        save("6b_service_stopped");
+        std::env::set_var("CZ_STEALTH", "off");
+        shot::press(w, DeckKey::Soft(4));
+        assert_eq!(app.inspect(|m| m.view()).unwrap(), View::TxConfirm);
+    }
+    if let Some(dir) = fixtures {
+        std::env::set_var("CZ_FIXTURE_DIR", dir);
+    }
+
     // The region in the demo, with an app of its own: the antenna check is asked once.
     std::env::set_var("CZ_MOCK_PREFLIGHT", "service-stopped");
     {
@@ -241,6 +272,10 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Advanced);
     save("3_advanced");
+    shot::press(w, DeckKey::Up);
+    shot::press(w, DeckKey::Enter);
+    assert!(app.inspect(|m| m.popup.is_some()).unwrap());
+    shot::press(w, DeckKey::Enter);
 
     // Quick Help via '?' (DeckKey::Help).
     shot::press(w, DeckKey::Help);
