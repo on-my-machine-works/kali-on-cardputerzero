@@ -248,6 +248,9 @@ fn stream(
     chip.load(first);
     chip.strobe(SCAL);
     settle(chip);
+    if let Some(why) = chip.interrupted() {
+        return Err(why);
+    }
     chip.strobe(STX);
     for _ in 0..limit_ms {
         if let Some(why) = chip.interrupted() {
@@ -514,5 +517,19 @@ mod tests {
         );
         flat.pulses.iter_mut().for_each(|p| p.mark_us = 0);
         assert!(Capture::Burst(Box::new(flat)).sendable().is_err());
+    }
+
+    #[test]
+    fn passive_flip_during_scal_aborts_before_stx_strobe() {
+        let mut chip = SimChip {
+            passive_at: Some(0),
+            ..SimChip::default()
+        };
+        assert_eq!(send_frame(&mut chip, b"CZ-PING"), Err(TxError::Passive));
+        assert!(
+            !chip.ops.contains(&crate::cc1101::STX) && chip.air.is_empty(),
+            "STX must never be strobed when Passive is active: {:?}",
+            chip.ops
+        );
     }
 }

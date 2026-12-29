@@ -282,9 +282,6 @@ impl Cc1101Radio {
 
     pub fn sweep_band(&mut self, band: BandPreset) -> Result<SweepSample, String> {
         self.leave_ook_rx();
-        if passive_enabled() {
-            return Err("Sweep stopped: Passive mode is active".into());
-        }
         self.wait_ready();
         self.idle();
         let regs = FifoPreset::sweep_registers(band);
@@ -336,9 +333,6 @@ impl Cc1101Radio {
             return self.enter_ook_rx(band);
         }
         self.leave_ook_rx();
-        if passive_enabled() {
-            return Err("FIFO RX stopped: Passive mode is active".into());
-        }
         self.wait_ready();
         self.idle();
         let regs = preset.registers(band);
@@ -356,9 +350,6 @@ impl Cc1101Radio {
 
     pub fn enter_ook_rx(&mut self, band: BandPreset) -> Result<(), String> {
         self.leave_ook_rx();
-        if passive_enabled() {
-            return Err("OOK RX stopped: Passive mode is active".into());
-        }
         check_ook_uart_preflight(self.uart_conflict || is_cap_uart_enabled())?;
 
         self.wait_ready();
@@ -394,11 +385,6 @@ impl Cc1101Radio {
         squelch_dbm: i16,
         listener: &mut Listener,
     ) -> Result<Vec<OokBurst>, String> {
-        if passive_enabled() {
-            self.leave_ook_rx();
-            listener.reset();
-            return Err("OOK RX stopped: Passive mode is active".into());
-        }
         check_ook_uart_preflight(self.uart_conflict || is_cap_uart_enabled()).inspect_err(
             |_| {
                 self.leave_ook_rx();
