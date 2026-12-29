@@ -244,14 +244,17 @@ fn clear_tmp(path: &Path, uid: u32, all: bool) -> Result<()> {
     Ok(())
 }
 
-/// The recent values, and the captures that the apps keep in RAM while the vault is locked.
+/// The recent values, the texts that wait for Mesh, and the captures that the apps keep in RAM
+/// while the vault is locked.
 fn clear_runtime(path: &Path) -> Result<()> {
     let dir = sys::folder(path)?;
     let fd = dir.as_raw_fd();
     for name in sys::list(fd)? {
         let bytes = name.to_bytes();
-        if matches!(bytes, b"cz-targets.json" | b"cz-targets.json.lock")
-            || bytes.starts_with(b".cz-targets.json.tmp")
+        if matches!(
+            bytes,
+            b"cz-targets.json" | b"cz-targets.json.lock" | b"cz-mesh-inbox.jsonl"
+        ) || bytes.starts_with(b".cz-targets.json.tmp")
         {
             erase_at(fd, &name)?;
         } else if name.as_c_str() == RAM_CAPTURES {
@@ -656,6 +659,7 @@ mod tests {
         for file in [
             "runtime/cz-targets.json",
             "runtime/.cz-targets.json.tmp.1",
+            "runtime/cz-mesh-inbox.jsonl",
             "runtime/wayland-1",
             "home/.zsh_history",
             "home/notes",
