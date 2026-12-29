@@ -259,6 +259,7 @@ done
     install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PAYLOAD/usr/share/doc/cz-unleashed/README.md"
 ln -sfn czctl "$PAYLOAD/usr/bin/flipctl"
 ln -sfn cz-term "$PAYLOAD/usr/bin/cz-flipper-term"
+ln -sfn ../../bin/cz-flipper-term "$PAYLOAD/usr/local/bin/cz-flipper-term"
 for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
     ln -sfn cz-deck "$PAYLOAD/usr/bin/$deck_app"
     ln -sfn "../../bin/$deck_app" "$PAYLOAD/usr/local/bin/$deck_app"
@@ -960,7 +961,7 @@ fi
 systemctl stop redsocks.service 2>/dev/null || true
 systemctl disable redsocks.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
-for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils tio microsocks wget rtl-sdr rtl-433; do
+for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils tio microsocks openssh-client wget rtl-sdr rtl-433; do
     if ! dpkg-query -W -f='${Status}' "$_tun_req" 2>/dev/null | grep -qx 'install ok installed'; then
         rm -f /var/lib/cz-ota/sway-desktop-deps.ok
         break

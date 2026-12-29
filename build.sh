@@ -1340,6 +1340,7 @@ CHROOT
         install -m 644 "$SCRIPT_DIR/docs/flipper-zero-unleashed.md" "$MNT_ROOT/usr/share/doc/cz-unleashed/README.md"
     ln -sfn czctl "$MNT_ROOT/usr/bin/flipctl"
     ln -sfn cz-term "$MNT_ROOT/usr/bin/cz-flipper-term"
+    ln -sfn ../../bin/cz-flipper-term "$MNT_ROOT/usr/local/bin/cz-flipper-term"
     for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
         ln -sfn cz-deck "$MNT_ROOT/usr/bin/$deck_app"
         ln -sfn "../../bin/$deck_app" "$MNT_ROOT/usr/local/bin/$deck_app"

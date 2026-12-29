@@ -1349,6 +1349,7 @@ for unit in cz-desktop-vnc.service cz-desktop-web.service; do
 done
 systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
 if systemctl is-active --quiet meshtasticd.service &&
+    systemctl is-enabled --quiet cz-mesh-listen.service &&
     { ! systemctl is-active --quiet cz-mesh-listen.service || uses_changes cz-mesh-listen.service; }; then
     systemctl restart cz-mesh-listen.service || true
 fi
