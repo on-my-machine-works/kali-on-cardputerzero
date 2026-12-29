@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use cz_cap::emulate::{as_type4, Mode, Stats};
+use cz_cap::emulate::{as_type4, padded, Mode, Stats};
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
@@ -156,6 +156,11 @@ fn tag_security(tag: &NfcTag) -> String {
     })
 }
 
+/// Only for a dump with holes.
+fn data_row(tag: &NfcTag) -> Option<Kv> {
+    padded(tag).map(|text| Kv::new("Data", text).tone(Tone::Warn))
+}
+
 pub struct Model {
     pub popup: Option<InspectPopup>,
     pub stack: ViewStack<View>,
@@ -200,8 +205,6 @@ impl Model {
         pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(6);
-        let mut emul_nav = ListNav::detail();
-        emul_nav.set_len(6);
         let mut bridge_nav = ListNav::detail();
         bridge_nav.set_len(7);
         let root = if preflight.ready {
@@ -237,7 +240,7 @@ impl Model {
             home_nav,
             saved_nav: ListNav::table(),
             summary_nav: ListNav::detail(),
-            emul_nav,
+            emul_nav: ListNav::detail(),
             bridge_nav,
             raw_nav: ListNav::detail(),
             help_nav,
@@ -352,13 +355,17 @@ impl Model {
         }
         if self.stack.contains(View::ReadWait) {
             self.polling = false;
-            self.selected_tag = Some(tag);
-            self.record_idx = 0;
-            self.summary_nav.set_len(6);
-            self.summary_nav.select(0);
+            self.select_tag(tag);
             self.stack
                 .replace_in_place(View::ReadWait, View::TagSummary);
         }
+    }
+
+    fn select_tag(&mut self, tag: NfcTag) {
+        self.summary_nav.set_len(6 + data_row(&tag).iter().len());
+        self.summary_nav.select(0);
+        self.selected_tag = Some(tag);
+        self.record_idx = 0;
     }
 
     pub fn set_vault_tags(&mut self, tags: Vec<NfcTag>) {
@@ -520,6 +527,7 @@ impl Model {
         self.emulating = true;
         self.emul_type4 = false;
         self.reset_card_stats();
+        self.emul_nav.set_len(6 + data_row(&tag).iter().len());
         self.emul_nav.select(0);
         self.stack.push(View::Emulate);
         vec![Effect::StopPoll, Effect::StartEmulate(tag)]
@@ -826,10 +834,7 @@ impl Model {
                 k if self.saved_nav.key(k) => Vec::new(),
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if let Some(tag) = self.vault_tags.get(self.saved_nav.sel).cloned() {
-                        self.selected_tag = Some(tag);
-                        self.record_idx = 0;
-                        self.summary_nav.set_len(6);
-                        self.summary_nav.select(0);
+                        self.select_tag(tag);
                         self.stack.push(View::TagSummary);
                     }
                     Vec::new()
@@ -1127,7 +1132,7 @@ impl Model {
                             "Content".into()
                         };
                         let security = tag_security(t);
-                        vec![
+                        let mut rows = vec![
                             Kv::new("Card", plain_card_title(t)).tone(Tone::Accent),
                             Kv::new("UID", plain_uid(t)),
                             Kv::new(
@@ -1145,7 +1150,9 @@ impl Model {
                                 },
                             ),
                             self.storage_row(),
-                        ]
+                        ];
+                        rows.splice(4..4, data_row(t));
+                        rows
                     })
                     .unwrap_or_default();
                 Screen {
@@ -1226,10 +1233,10 @@ impl Model {
                     _ => "ID only".into(),
                 };
                 let bridge = self.emul_target.as_ref().and_then(as_type4).is_some();
-                let items = vec![
+                let mut items = vec![
                     Kv::new("Card", card).tone(Tone::Accent),
                     Kv::new("UID", uid),
-                    Kv::new("Mode", playing.as_ref().map_or("-".into(), Mode::text)).tone(
+                    Kv::new("Mode", playing.as_ref().map_or("-", Mode::text)).tone(
                         if mode.is_some_and(Mode::whole) {
                             Tone::Ok
                         } else {
@@ -1244,6 +1251,7 @@ impl Model {
                     Kv::new("Taps", self.activations.to_string()),
                     Kv::new("Served", served),
                 ];
+                items.splice(3..3, playing.as_ref().and_then(data_row));
                 Screen {
                     title: "Emulate".into(),
                     chips,
@@ -1717,6 +1725,27 @@ mod tests {
         assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StartEmulate(linked)]);
         m.set_passive(true);
         assert!(m.on_key(DeckKey::Soft(2)).is_empty() && !m.emul_type4);
+    }
+
+    #[test]
+    fn a_dump_with_holes_says_that_it_was_padded() {
+        let mut m = ready_model();
+        let mut tag = crate::mock_tags()[0].clone();
+        let summary = |m: &mut Model, tag: &NfcTag| {
+            m.stack.reset(View::Saved);
+            m.set_vault_tags(vec![tag.clone()]);
+            m.on_key(DeckKey::Enter);
+            m.render().text()
+        };
+        assert!(!summary(&mut m, &tag).contains("padded"));
+        tag.pages.truncate(8);
+        let text = summary(&mut m, &tag);
+        assert!(text.contains("Data") && text.contains("8/135 pages (padded)"), "{text}");
+        m.on_key(DeckKey::End);
+        assert_eq!(m.summary_nav.sel, 6);
+        assert!(emulating(&mut m, tag).contains("8/135 pages (padded)"));
+        m.on_key(DeckKey::End);
+        assert_eq!(m.emul_nav.sel, 6);
     }
 
     fn inspect_row(m: &mut Model, key: &str) -> (String, Vec<String>) {

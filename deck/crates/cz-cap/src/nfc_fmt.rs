@@ -252,6 +252,7 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
     let mut ats = None;
     let mut explicit_ndef = Vec::new();
     let mut pages_total = 0usize;
+    let mut pages_read = None;
     let mut pages_indexed: Vec<(usize, [u8; 4])> = Vec::new();
     let mut blocks_indexed: Vec<(usize, MfcBlock)> = Vec::new();
 
@@ -340,6 +341,7 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
             "pages total" => {
                 pages_total = val.parse().unwrap_or(0);
             }
+            "pages read" => pages_read = val.parse::<usize>().ok(),
             _ if key_lower.starts_with("page ") => {
                 if let Ok(idx) = key_lower[5..].trim().parse::<usize>() {
                     if idx < 1024 {
@@ -377,8 +379,10 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
 
     // Each page keeps its number, so that the configuration at the end stays there.
     let len = pages_indexed.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
+    // A Flipper Zero also writes lines for the pages after the last one that it could read.
+    let made_up = pages_read.filter(|read| *read < pages_indexed.len()).unwrap_or(len);
     let pages_missing: Vec<usize> = (0..len)
-        .filter(|n| !pages_indexed.iter().any(|(i, _)| i == n))
+        .filter(|n| *n >= made_up || !pages_indexed.iter().any(|(i, _)| i == n))
         .collect();
     let mut pages = vec![[0u8; 4]; len];
     for (idx, page) in pages_indexed {

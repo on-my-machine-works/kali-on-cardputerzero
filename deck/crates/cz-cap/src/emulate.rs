@@ -8,6 +8,7 @@ use std::os::fd::RawFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::nfc_deep::type2_cfg_layout;
 use crate::nfc_fmt::{build_pt_a_memory, tag_to_ndef};
 use crate::picc::{build_ats, PiccSession};
 use crate::st25::{fsc_from_code, NfcBackend, NfcProtocol, NfcTag, TargetEvent};
@@ -72,20 +73,29 @@ impl Mode {
         }
     }
 
-    /// A dump with holes says how much of the memory it has.
-    pub fn text(tag: &NfcTag) -> String {
-        let mode = Self::of(tag);
-        match type2_chip(tag) {
-            Some((_, total)) if mode == Self::Type2 && tag.pages_read() < total => {
-                format!("Type 2 Memory ({} of {total} pages)", tag.pages_read())
-            }
-            _ => mode.label().into(),
+    pub fn text(tag: &NfcTag) -> &'static str {
+        match padded(tag) {
+            Some(_) if Self::of(tag) == Self::Type2 => "Type 2 Memory",
+            _ => Self::of(tag).label(),
         }
     }
 
     pub fn whole(self) -> bool {
         matches!(self, Self::Type2 | Self::Type4Ndef)
     }
+}
+
+/// How much of the memory a dump has, when a reader could see more of the tag. The card gets the
+/// other pages from `factory_page`.
+pub fn padded(tag: &NfcTag) -> Option<String> {
+    if Mode::of(tag) != Mode::Type2 {
+        return None;
+    }
+    let total = type2_pages(tag);
+    // Nobody can read PWD and PACK.
+    let readable = type2_cfg_layout(total).2.map_or(total, |cfg1| cfg1 + 1);
+    let known = (0..readable).filter(|i| known_page(tag, *i).is_some()).count();
+    (known < readable).then(|| format!("{}/{total} pages (padded)", tag.pages_read()))
 }
 
 /// The NDEF message of a MIFARE Classic card as a Type 4 tag, which every phone can read.
@@ -146,19 +156,47 @@ fn type2_chip(tag: &NfcTag) -> Option<([u8; 8], usize)> {
     Some(([0x00, 0x04, product, subtype, 0x01, 0x00, storage, 0x03], pages))
 }
 
+fn type2_pages(tag: &NfcTag) -> usize {
+    // The lock bytes are in page 2.
+    type2_chip(tag).map_or(tag.pages_total, |(_, pages)| pages).max(tag.pages.len()).max(4)
+}
+
+fn known_page(tag: &NfcTag, page: usize) -> Option<[u8; 4]> {
+    let known = !tag.pages_missing.contains(&page);
+    tag.pages.get(page).copied().filter(|_| known)
+}
+
+/// A page of a chip that nobody has configured. Zeros in `CFG0` would say that every page needs
+/// a password.
+fn factory_page(page: usize, total: usize, ntag21x: bool) -> [u8; 4] {
+    let (lock, cfg0, cfg1) = type2_cfg_layout(total);
+    match Some(page) {
+        p if p == lock => [0x00, 0x00, 0x00, 0xBD],
+        p if p == cfg0 => [if ntag21x { 0x04 } else { 0x00 }, 0x00, 0x00, 0xFF],
+        p if p == cfg1 => [0x00, 0x05, 0x00, 0x00],
+        _ => [0; 4],
+    }
+}
+
 impl Type2 {
     fn new(tag: &NfcTag) -> Self {
-        let chip = type2_chip(tag);
-        let mut pages = tag.pages.clone();
-        if let Some((_, total)) = chip {
-            pages.resize(total.max(pages.len()), [0; 4]);
-        }
+        let version = type2_chip(tag).map(|(version, _)| version);
+        let total = type2_pages(tag);
+        let ntag21x = version.is_some_and(|v| v[2..4] == [0x04, 0x02]);
+        let page = |i| known_page(tag, i).unwrap_or_else(|| factory_page(i, total, ntag21x));
         Self {
-            pages,
-            version: chip.map(|(version, _)| version),
-            signature: tag.signature.clone().unwrap_or_default(),
+            pages: (0..total).map(page).collect(),
+            version,
+            // Each chip with a version has a signature. A Flipper Zero gives up without one.
+            signature: tag.signature.clone().filter(|s| s.len() == 32).unwrap_or(vec![0; 32]),
             counter: tag.counter,
         }
+    }
+
+    fn counter(&self) -> Option<u32> {
+        const NFC_CNT_EN: u8 = 0x10;
+        let access = type2_cfg_layout(self.pages.len()).2.map(|cfg1| self.pages[cfg1][0]);
+        self.counter.or(access.filter(|a| a & NFC_CNT_EN != 0).map(|_| 0))
     }
 
     /// Where `PWD` is. `PACK` is the page after it, the last one.
@@ -208,8 +246,8 @@ impl Type2 {
                 (!pages.is_empty() && pages.end <= total)
                     .then(|| pages.flat_map(|p| self.shown(p)).collect())
             }
-            [0x39, 0x02] => self.counter.map(|n| n.to_le_bytes()[..3].to_vec()),
-            [0x3C, 0x00] if self.signature.len() == 32 => Some(self.signature.clone()),
+            [0x39, 0x02] => self.counter().map(|n| n.to_le_bytes()[..3].to_vec()),
+            [0x3C, 0x00] => self.version.map(|_| self.signature.clone()),
             [0x1B, a, b, c, d] => self.password_page().and_then(|pwd| {
                 // A dump without the password holds zeros there. Then every password is right.
                 let stored = self.pages[pwd];
@@ -1050,6 +1088,74 @@ mod tests {
         assert_eq!(on_chip(&tag, again).0.len(), 1);
     }
 
+    const EIGHT_PAGES: &str = "Filetype: Flipper NFC device\nVersion: 4\n\
+        Device type: NTAG/Ultralight\nUID: 04 A1 B2 C3 D4 E5 F6\nATQA: 44 00\nSAK: 00\n\
+        NTAG/Ultralight type: NTAG215\nPages total: 135\nPages read: 8\n\
+        Page 0: 04 A1 B2 9F\nPage 1: C3 D4 E5 F6\nPage 2: 04 48 00 00\nPage 3: E1 10 3E 00\n\
+        Page 4: 01 02 03 04\nPage 5: 05 06 07 08\nPage 6: 09 0A 0B 0C\nPage 7: 0D 0E 0F 10\n";
+
+    #[test]
+    fn a_dump_of_eight_pages_makes_a_whole_tag_that_needs_no_password() {
+        let short = crate::nfc_fmt::parse_flipper_nfc(EIGHT_PAGES).unwrap();
+        assert_eq!((short.pages.len(), short.pages_total), (8, 135));
+        // A Flipper Zero writes a line for each page that it did not get too, and makes up the
+        // two pages that would say where a password is needed.
+        let mut lines = EIGHT_PAGES.to_string();
+        for page in 8..135 {
+            let made_up = match page {
+                131 => "00 00 00 08",
+                132 => "80 00 00 00",
+                _ => "00 00 00 00",
+            };
+            lines.push_str(&format!("Page {page}: {made_up}\n"));
+        }
+        let long = crate::nfc_fmt::parse_flipper_nfc(&lines).unwrap();
+        assert_eq!((long.pages.len(), long.pages_read()), (135, 8));
+        for tag in [short, long] {
+            assert_eq!(padded(&tag).as_deref(), Some("8/135 pages (padded)"));
+            let (answers, _) = on_chip(&tag, flipper_reads(135));
+            let got = flipper_got(&answers, 135);
+            assert_eq!(got[..8], tag.pages[..8]);
+            assert_eq!(got[8..130], [[0; 4]; 122]);
+            let end = [[0, 0, 0, 0xBD], [4, 0, 0, 0xFF], [0, 5, 0, 0], [0; 4], [0; 4]];
+            assert_eq!(got[130..], end, "AUTH0 is FF: no page needs a password");
+        }
+    }
+
+    #[test]
+    fn every_chip_ends_like_a_new_one() {
+        for (total, lock, cfg0) in [
+            (20, None, 0x00),
+            (41, Some(36), 0x00),
+            (45, Some(40), 0x04),
+            (135, Some(130), 0x04),
+            (231, Some(226), 0x04),
+        ] {
+            let mut tag = ntag215();
+            tag.card_type = if cfg0 == 4 { "NTAG" } else { "MIFARE Ultralight" }.into();
+            tag.pages.truncate(5);
+            tag.pages_total = total;
+            (tag.signature, tag.counter) = (None, None);
+            let Some((version, pages)) = type2_chip(&tag) else { panic!("{total}") };
+            assert_eq!(pages, total);
+            let mut card = Type2::new(&tag);
+            assert_eq!((card.pages.len(), card.version), (total, Some(version)));
+            assert_eq!(card.pages[total - 4], [cfg0, 0, 0, 0xFF], "{total}");
+            assert_eq!(card.pages[total - 3], [0, 5, 0, 0]);
+            let locks: Vec<_> = (0..total).filter(|p| card.pages[*p] == [0, 0, 0, 0xBD]).collect();
+            assert_eq!(locks, Vec::from_iter(lock));
+            assert_eq!(card.answer(&[0x3C, 0]), Answer::Data(vec![0; 32]));
+            assert_eq!(card.answer(&[0x39, 2]), Answer::Nack, "the counter is off");
+            card.pages[total - 3][0] = 0x10;
+            assert_eq!(card.answer(&[0x39, 2]), Answer::Data(vec![0; 3]));
+        }
+        // A file with almost nothing in it.
+        let mut tiny = ntag215();
+        (tiny.card_type, tiny.pages_total) = ("MIFARE Ultralight".into(), 1);
+        tiny.pages.truncate(1);
+        assert_eq!(Type2::new(&tiny).answer(&[0xA2, 3, 1, 1, 1, 1]), Answer::Ack);
+    }
+
     #[test]
     fn numbers_wait_until_the_reader_is_quiet() {
         let _g = quiet();
@@ -1081,13 +1187,17 @@ mod tests {
 
     #[test]
     fn the_mode_says_what_a_reader_gets() {
-        assert_eq!(Mode::text(&ntag215()), "Full Type 2 Memory");
+        assert_eq!((Mode::text(&ntag215()), padded(&ntag215())), ("Full Type 2 Memory", None));
         let mut partly = ntag215();
         partly.pages.truncate(12);
-        assert_eq!(Mode::text(&partly), "Type 2 Memory (12 of 135 pages)");
+        assert_eq!(Mode::text(&partly), "Type 2 Memory");
+        assert_eq!(padded(&partly).as_deref(), Some("12/135 pages (padded)"));
         let mut holes = ntag215();
         holes.pages_missing = (20..100).collect();
-        assert_eq!(Mode::text(&holes), "Type 2 Memory (55 of 135 pages)");
+        assert_eq!(padded(&holes).as_deref(), Some("55/135 pages (padded)"));
+        holes.pages_missing = vec![133, 134];
+        assert_eq!(padded(&holes), None, "nobody can read the password");
+        assert_eq!(padded(&badge()), None);
         let felica = NfcTag { protocol: NfcProtocol::NfcF, ..NfcTag::default() };
         assert_eq!(Mode::of(&felica), Mode::FelicaId);
         assert_eq!(Mode::of(&type4(&uri(3))), Mode::Type4Ndef);

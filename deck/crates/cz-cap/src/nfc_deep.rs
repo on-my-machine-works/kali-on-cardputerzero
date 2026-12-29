@@ -146,7 +146,8 @@ pub fn decode_wsc_wifi(payload: &[u8]) -> Option<NdefRecord> {
     })
 }
 
-fn type2_cfg_layout(pages_total: usize) -> (Option<usize>, Option<usize>, Option<usize>) {
+/// Where the dynamic lock bytes, `CFG0` and `CFG1` are. `PWD` and `PACK` follow, and end the chip.
+pub(crate) fn type2_cfg_layout(pages_total: usize) -> (Option<usize>, Option<usize>, Option<usize>) {
     match pages_total {
         20 => (None, Some(16), Some(17)),
         41 => (Some(36), Some(37), Some(38)),

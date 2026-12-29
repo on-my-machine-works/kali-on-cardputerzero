@@ -116,13 +116,14 @@ Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on 
 
 | `Mode` | Tags | What the reader gets |
 | :--- | :--- | :--- |
-| `Full Type 2 Memory` | NTAG, Ultralight | All pages, the version, the signature, and the counter. If the dump is not complete, `Mode` shows how many pages it has. |
+| `Full Type 2 Memory` | NTAG, Ultralight | All pages, the version, the signature, and the counter |
 | `Type 4A NDEF` | Type 4 tags with an NDEF message, `.ndef` files | The NDEF message, read-only |
 | `Type 4A ID + ATS (no NDEF)` | Other smart cards | Only the UID and the ATS |
 | `UID Badge Only (no Crypto1 sectors)` | MIFARE Classic | Only the UID. The NFC chip has no Crypto1, so a reader that checks the sectors refuses it. |
 | `FeliCa ID Only` | FeliCa | Only the ID |
 
 - If a MIFARE Classic tag has an NDEF message, `6` (`As Type4`) shows that message as a Type 4 tag. Phones can read it then.
+- If the dump of an NTAG or Ultralight tag is not complete, `Data` shows how many pages it has, for example `8/135 pages (padded)`. The other pages are like on a new tag: empty, and without a password.
 - A reader can write to an emulated NTAG or Ultralight tag. The writes stay in RAM until you stop, and the saved file does not change. If the dump has no password, each password is accepted.
 - `Taps` counts how often a reader came. `Served` counts what it read and wrote. The numbers change when the reader is quiet, because the LCD and the NFC chip share one bus, and a reader does not wait for the LCD.
 - ISO 15693 and NFC-B tags are read-only: `Saved` marks them, and `Emulate` is off.
