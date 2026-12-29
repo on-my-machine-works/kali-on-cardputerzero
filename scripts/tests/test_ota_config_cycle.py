@@ -437,6 +437,30 @@ class DirtyConfigCycleTests(unittest.TestCase):
         self.update_from_new(files, {link: "/" + unit})
         self.assertFalse((self.root / link).is_symlink())
 
+    def test_backlight_survives_legacy_payload_only_rollback(self):
+        conf = f"{SYSTEMD}/czctl.service.d/10-m5ioe1-backlight.conf"
+        legacy = "usr/lib/czctl/m5ioe1-bl-init.py"
+        self.write(conf, f"[Service]\nExecStartPre=-+/usr/bin/python3 /{legacy}\n".encode())
+        self.write(legacy, b'print("legacy")\n')
+        self.device.write("usr/bin/cz-sys", b"#!/bin/sh\necho native\n", 0o755)
+        self.bash((REPO / "scripts/migrate-backlight-init.sh").read_text())
+        hook = (self.root / conf).read_text().split("ExecStartPre=-+", 1)[1]
+        hook = hook.replace("/usr/bin/cz-sys", str(self.root / "usr/bin/cz-sys"))
+        hook = hook.replace("/" + legacy, str(self.root / legacy))
+        self.assertEqual(self.bash(hook), "native\n")
+        # The v0.14 updater only removes added payload files after a failed health check.
+        (self.root / "usr/bin/cz-sys").unlink()
+        self.assertEqual(self.bash(hook), "legacy\n")
+
+    def test_unexpected_removal_failure_keeps_archive(self):
+        name = "usr/bin/added"
+        self.update_from_new({**self.new, name: b"payload"})
+        path = self.root / name
+        path.unlink()
+        path.mkdir()
+        self.assertNotEqual(self.device.run("rollback").returncode, 0)
+        self.assertTrue((self.state / "rollback/prev.tar.gz").is_file())
+
     def test_failed_backlight_restore_keeps_backups(self):
         self.update_from_new(self.new)
         saved = self.state / "migrations/backlight-init"

@@ -93,6 +93,8 @@ impl Plan {
             }
         }
         let is_there = |rel: &String| configs::exists(&ota.at(rel));
+        // A pre-existing directory blocks installation. It never belongs to the update.
+        written.retain(|rel| !ota.at(rel).symlink_metadata().is_ok_and(|m| m.is_dir()));
         let (old, added): (Vec<_>, Vec<_>) = written.into_iter().partition(is_there);
         present.extend(old);
         let mut added_hashes = String::new();
