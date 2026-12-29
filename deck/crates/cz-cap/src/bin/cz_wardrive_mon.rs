@@ -350,7 +350,8 @@ fn open_existing_loot_dir(loot_dir: &str) -> Result<File, String> {
 
 fn open_state_dir() -> Result<File, String> {
     let run = open_dir_nofollow(Path::new("/run"))?;
-    open_or_create_dir_nofollow(run.as_raw_fd(), STATE_DIR_NAME, 0o700, 0, 0)
+    // czctl runs as the user, and looks here for a capture that still runs.
+    open_or_create_dir_nofollow(run.as_raw_fd(), STATE_DIR_NAME, 0o750, 0, TARGET_GID)
 }
 
 fn nm_is_managed(iface: &str) -> bool {
@@ -421,7 +422,7 @@ fn state_file_path(iface: &str) -> PathBuf {
 fn write_state_file(dir_fd: RawFd, iface: &str, json: &str) -> Result<(), String> {
     let name = format!("{iface}.json");
     let c = CString::new(name.as_str()).map_err(|_| format!("invalid state name '{name}'"))?;
-    // SAFETY: root-owned 0700 state dir, `O_NOFOLLOW`.
+    // SAFETY: root-owned state dir that only root can write to, `O_NOFOLLOW`.
     let fd = unsafe {
         libc::openat(
             dir_fd,
@@ -434,8 +435,12 @@ fn write_state_file(dir_fd: RawFd, iface: &str, json: &str) -> Result<(), String
         return Err(format!("write {name}: {}", std::io::Error::last_os_error()));
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
+    // SAFETY: descriptor was just opened.
     unsafe {
-        let _ = libc::fchmod(file.as_raw_fd(), 0o600);
+        if libc::geteuid() == 0 {
+            let _ = libc::fchown(file.as_raw_fd(), 0, TARGET_GID);
+        }
+        let _ = libc::fchmod(file.as_raw_fd(), 0o640);
     }
     file.write_all(json.as_bytes())
         .map_err(|e| format!("write {name}: {e}"))?;
