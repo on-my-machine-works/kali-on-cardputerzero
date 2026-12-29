@@ -499,7 +499,7 @@ mod gui {
                 if let Some(card) = card {
                     card.run(
                         &mut st25,
-                        || !stop.load(Ordering::Relaxed) && !passive_enabled(),
+                        || !stop.load(Ordering::Relaxed),
                         |stats| post_for(no, move |i| i.model.set_card_stats(stats)),
                     );
                     drop(st25);

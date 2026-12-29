@@ -216,7 +216,7 @@ impl PiccSession {
                     self.end(backend, false);
                     return;
                 }
-                TargetEvent::BadFrame | TargetEvent::Activated => {}
+                TargetEvent::Activated | TargetEvent::BadFrame | TargetEvent::Called => {}
                 TargetEvent::RxFrame(frame) => {
                     if frame.is_empty() {
                         backend.target_unmask_rx();

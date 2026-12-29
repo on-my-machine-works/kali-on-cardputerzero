@@ -8,12 +8,11 @@ use std::os::fd::RawFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::nfc_fmt::{build_pt_a_memory, tag_to_ndef};
 use crate::picc::{build_ats, PiccSession};
 use crate::st25::{fsc_from_code, NfcBackend, NfcProtocol, NfcTag, TargetEvent};
 
-use crate::nfc_fmt::{build_pt_a_memory, tag_to_ndef};
-
-/// A lost interrupt edge costs this much, and a stop takes no longer.
+/// A stop takes no longer.
 const IDLE_WAIT: Duration = Duration::from_millis(25);
 /// A new number on the LCD takes the SPI bus away from the chip for 32 ms, and a reader waits only
 /// 4.4 ms for a page. So nobody hears a number before the reader is quiet for this long.
@@ -416,8 +415,9 @@ impl Card {
         })
     }
 
-    /// Back to where a real card goes after an error. The chip then answers a new selection by
-    /// itself, and the field of the reader can stay on.
+    /// Back to where a real card goes after an error: to HALT if it came from there, and to IDLE
+    /// if not (NTAG213/215/216, 8.4). The chip then answers a new selection by itself, and the
+    /// field of the reader can stay on.
     fn deselect<B: NfcBackend>(&mut self, chip: &mut B) {
         self.link = None;
         if self.halted {
@@ -497,11 +497,11 @@ impl Card {
                 self.halted = false;
                 self.deselect(chip);
             }
+            TargetEvent::Called => self.deselect(chip),
             TargetEvent::BadFrame => {
-                // In a link this is noise, and the reader asks again. But a call for a new
-                // selection looks the same, and it comes more than once.
+                // One is noise, and the reader can ask again.
                 self.broken_frames += 1;
-                if self.link.is_none() || self.broken_frames > 1 {
+                if matches!(self.memory, Memory::None) || self.broken_frames > 1 {
                     self.deselect(chip);
                 }
             }
@@ -512,8 +512,8 @@ impl Card {
         }
     }
 
-    /// Plays the card while `go` says so. `report` gets the numbers when the reader is quiet.
-    /// False when the chip did not start.
+    /// Plays the card while `go` says so, or until Passive. `report` gets the numbers when the
+    /// reader is quiet. False when the chip did not start.
     pub fn run<B: NfcBackend>(
         mut self,
         chip: &mut B,
@@ -527,7 +527,7 @@ impl Card {
         let mut shown = Stats::default();
         let mut heard = Instant::now();
         let mut changed = None;
-        while go() {
+        while go() && chip.target_listening() {
             match chip.target_poll() {
                 TargetEvent::Idle => {
                     if self.stats != shown {
@@ -572,8 +572,10 @@ fn wait(irq: Option<RawFd>) {
 mod tests {
     use super::*;
     use crate::pn532::{MockNfcBackend, MockTargetChannel};
+    use crate::st25::target_tests::{on_sim, Reader, SimChip};
     use crate::ENV_LOCK;
     use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use std::sync::MutexGuard;
 
     /// Other tests turn Passive on, and that stops the chip.
@@ -938,13 +940,114 @@ mod tests {
     fn noise_does_not_end_a_link_but_a_new_call_does() {
         let start = [TargetEvent::Activated, rx(&[0xE0, 0x80])];
         let read = rx(&[&[0x02][..], &SELECT_APP].concat());
-        let run = |bad: usize| {
-            let noise = std::iter::repeat_n(TargetEvent::BadFrame, bad);
-            let events = start.iter().cloned().chain(noise).chain([read.clone()]);
+        let run = |between: &[TargetEvent]| {
+            let events = start.iter().chain(between).chain([&read]).cloned();
             play(&type4(&uri(3)), events.collect()).0.len()
         };
-        assert_eq!(run(1), 2);
-        assert_eq!(run(2), 1);
+        assert_eq!(run(&[TargetEvent::BadFrame]), 2);
+        assert_eq!(run(&[TargetEvent::BadFrame, TargetEvent::BadFrame]), 1);
+        assert_eq!(run(&[TargetEvent::Called]), 1);
+    }
+
+    /// The card on the real driver, with a simulated chip and reader.
+    fn on_chip(tag: &NfcTag, script: Vec<Reader>) -> (Vec<Vec<u8>>, Rc<RefCell<SimChip>>) {
+        let _g = quiet();
+        let (chip, mut st25) = on_sim();
+        let mut ready = Some(script);
+        let start = Instant::now();
+        let go = || {
+            let mut chip = chip.borrow_mut();
+            if let Some(script) = ready.take() {
+                chip.play(script);
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "the reader waits: {chip:?}");
+            !chip.finished()
+        };
+        let go = RefCell::new(go);
+        assert!(Card::new(tag).unwrap().run(&mut st25, || go.borrow_mut()(), |_| {}));
+        let answers = chip.borrow_mut().take_answers();
+        (answers, chip)
+    }
+
+    fn sends(frames: impl IntoIterator<Item = Vec<u8>>) -> impl Iterator<Item = Reader> {
+        frames.into_iter().map(Reader::Sends)
+    }
+
+    fn without_crc(answers: &[Vec<u8>]) -> Vec<&[u8]> {
+        answers.iter().map(|a| if a.len() > 1 { &a[..a.len() - 2] } else { a }).collect()
+    }
+
+    /// The frames of `mf_ultralight_poller.c`: it asks for each page alone and keeps only the
+    /// first one of an answer.
+    fn flipper_reads(pages: u8) -> Vec<Reader> {
+        let mut script = vec![Reader::Selects];
+        script.extend(sends([vec![0x30, 0], HLTA.to_vec()]));
+        script.push(Reader::Selects);
+        script.extend(sends([vec![0x60], vec![0x3C, 0]]));
+        script.extend(sends((0..pages).map(|page| vec![0x30, page])));
+        // CHECK_TEARING_EVENT, which an NTAG does not have.
+        script.extend(sends([vec![0x3E, 2]]));
+        script.push(Reader::Selects);
+        script.extend(sends([vec![0x1B, 0xFF, 0xFF, 0xFF, 0xFF], HLTA.to_vec()]));
+        script
+    }
+
+    /// What a Flipper Zero shows after `flipper_reads`.
+    fn flipper_got(answers: &[Vec<u8>], pages: usize) -> Vec<[u8; 4]> {
+        let got = without_crc(answers);
+        assert_eq!(got.len(), pages + 5);
+        assert_eq!((got[1].len(), got[2].len()), (8, 32), "it stops without these two");
+        assert_eq!((got[pages + 3], got[pages + 4]), (&[NACK][..], &[0, 0][..]));
+        got[3..pages + 3].iter().map(|a| a[..4].try_into().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_flipper_zero_reads_every_page_though_each_command_comes_at_once() {
+        let mut tag = ntag215();
+        (tag.pages[133], tag.pages[134]) = ([0; 4], [0; 4]);
+        let (answers, chip) = on_chip(&tag, flipper_reads(135));
+        assert_eq!(flipper_got(&answers, 135), tag.pages);
+        // Only the last answer before each HLTA or refusal has no command behind it.
+        assert!(chip.borrow().together >= 135, "{}", chip.borrow().together);
+    }
+
+    #[test]
+    fn two_passes_a_refusal_and_a_fast_read_lose_no_frame() {
+        let tag = ntag215();
+        let mut script = vec![Reader::Selects, Reader::Sends(HLTA.to_vec()), Reader::Selects];
+        script.extend(sends([vec![0x60], vec![0x3C, 0], vec![0x39, 0]]));
+        script.push(Reader::Selects);
+        script.extend(sends([vec![0x39, 1]]));
+        script.push(Reader::Selects);
+        script.extend(sends([vec![0x39, 2]]));
+        script.extend(sends((0..34).map(|i| vec![0x30, i * 4])));
+        script.extend(sends([vec![0x3A, 0x00, 0x86], vec![0x30, 0]]));
+        let (answers, _) = on_chip(&tag, script);
+        let got = without_crc(&answers);
+        assert_eq!(got.len(), 41);
+        assert_eq!((got[2], got[3], got[4]), (&[NACK][..], &[NACK][..], &[2, 1, 0][..]));
+        let seen = [&tag.pages[..133].concat()[..], &[0; 8]].concat();
+        assert_eq!(got[5..39].concat()[..540], seen);
+        assert_eq!(got[5..39].concat()[540..], tag.pages[0], "after the last page comes page 0");
+        assert_eq!(got[39], seen);
+        assert_eq!(got[40], tag.pages[..4].concat());
+    }
+
+    #[test]
+    fn a_disturbed_command_can_be_sent_again_and_a_call_starts_again() {
+        let tag = ntag215();
+        let (answers, chip) = on_chip(
+            &tag,
+            vec![
+                Reader::Selects,
+                Reader::SendsBadly(vec![0x30, 4]),
+                Reader::Sends(vec![0x30, 4]),
+            ],
+        );
+        assert_eq!(without_crc(&answers), [tag.pages[4..8].concat()]);
+        assert_eq!(chip.borrow().stops, 0);
+        let again = vec![Reader::Selects, Reader::Calls, Reader::Selects, Reader::Sends(vec![0x60])];
+        assert_eq!(on_chip(&tag, again).0.len(), 1);
     }
 
     #[test]

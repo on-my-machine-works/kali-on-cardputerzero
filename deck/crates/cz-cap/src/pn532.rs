@@ -1485,7 +1485,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 return Some(self.error_frame_reply(Pn532Status::OpNotAllowed));
             }
             match self.backend.target_poll() {
-                TargetEvent::Activated | TargetEvent::BadFrame => continue,
+                TargetEvent::Activated | TargetEvent::BadFrame | TargetEvent::Called => continue,
                 TargetEvent::FieldLost => {
                     // Brief phone field-detect bursts drop before RATS; return to SENSE and keep listening.
                     self.backend.target_sense();
@@ -1538,7 +1538,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                                     prefetched = Some(Vec::new());
                                     break;
                                 }
-                                TargetEvent::Activated | TargetEvent::BadFrame => continue,
+                                TargetEvent::Activated | TargetEvent::BadFrame | TargetEvent::Called => continue,
                                 TargetEvent::Idle => {
                                     if t_ats.elapsed() >= pps_window {
                                         break;
@@ -1634,7 +1634,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                     self.stop_picc_target();
                     return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                 }
-                TargetEvent::Activated | TargetEvent::BadFrame => continue,
+                TargetEvent::Activated | TargetEvent::BadFrame | TargetEvent::Called => continue,
                 TargetEvent::RxFrame(frame) => {
                     self.bump_rf();
                     let outcome = self
@@ -1738,7 +1738,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                         self.abort_picc_listen();
                         return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                     }
-                    TargetEvent::Activated | TargetEvent::BadFrame => {}
+                    TargetEvent::Activated | TargetEvent::BadFrame | TargetEvent::Called => {}
                     TargetEvent::Idle => {
                         if !allow_blocking_poll {
                             break;
@@ -1798,7 +1798,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                         self.abort_picc_listen();
                         return Some(self.status_reply(resp_cmd, Pn532Status::TargetReleased));
                     }
-                    TargetEvent::Activated | TargetEvent::BadFrame => {}
+                    TargetEvent::Activated | TargetEvent::BadFrame | TargetEvent::Called => {}
                     TargetEvent::RxFrame(rx) => {
                         self.bump_rf();
                         let Some(&r_pcb) = rx.first() else {

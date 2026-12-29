@@ -28,6 +28,8 @@ const REG_TIMER_EMV: u8 = 0x12;
 const REG_IRQ_MASK_MAIN: u8 = 0x16;
 const REG_IRQ_MAIN: u8 = 0x1A;
 const REG_FIFO_STATUS1: u8 = 0x1E;
+#[cfg(test)]
+const REG_FIFO_STATUS2: u8 = 0x1F;
 const REG_PASSIVE_TARGET_STATE: u8 = 0x21;
 const REG_NUM_TX1: u8 = 0x22;
 const REG_ANT_TUNE1: u8 = 0x26;
@@ -84,6 +86,7 @@ const MODE_TARGET_F: u8 = 0x98;
 
 const PT_LISTEN: u8 = 0x5C;
 const PT_D_106_AC_A: u8 = 0x01;
+const PT_STATE_OFF: u8 = 0x00;
 const PT_STATE_ACTIVE: u8 = 0x05;
 /// Set when the card was woken up from sleep.
 const PT_STATE_STAR: u8 = 0x08;
@@ -116,12 +119,18 @@ const I_WU_A: u32 = 0x0000_0001;
 const I_WU_A_X: u32 = 0x0000_0002;
 const I_WU_F: u32 = 0x0000_0010;
 const I_RX_BAD: u32 = I_CRC | I_PAR | I_ERR1 | I_ERR2;
+const I_SELECTED: u32 = I_WU_A | I_WU_A_X;
 
 const FIFO_LEN: usize = 512;
 /// The whole memory of an NTAG216 in one answer.
 const MAX_TARGET_TX: usize = 924;
 /// The time of one byte and its parity bit at 106 kbit/s.
 const BYTE_US: u64 = 85;
+
+/// How often an emulated card looks whether Passive is on, while no reader waits for it.
+const PASSIVE_EVERY: Duration = Duration::from_millis(200);
+/// And when a reader never leaves it a moment.
+const PASSIVE_AT_LATEST: Duration = Duration::from_secs(1);
 
 const FC_HZ: u64 = 13_560_000;
 const FSC_TABLE: [usize; 9] = [16, 24, 32, 40, 48, 64, 96, 128, 256];
@@ -993,6 +1002,8 @@ pub enum TargetEvent {
     Activated,
     RxFrame(Vec<u8>),
     BadFrame,
+    /// REQA or WUPA while the card is selected. The reader starts again.
+    Called,
     FieldLost,
 }
 
@@ -1035,6 +1046,10 @@ pub trait NfcBackend {
     /// `id7` for the memory of a 7-byte UID.
     fn target_start_a(&mut self, _id7: bool, _pt: &[u8; 15]) -> bool {
         false
+    }
+    /// Whether the card is still there for a reader. Passive ends it.
+    fn target_listening(&self) -> bool {
+        true
     }
     fn target_poll(&mut self) -> TargetEvent {
         TargetEvent::FieldLost
@@ -1218,6 +1233,21 @@ pub struct St25 {
     mode: u8,
     listening: bool,
     was_active: bool,
+    passive_checked: Instant,
+}
+
+/// What the chip tells about an emulated card, in one transfer.
+struct TargetStatus {
+    irqs: u32,
+    bytes: usize,
+    last_bits: usize,
+    state: u8,
+}
+
+/// The bytes in the FIFO, and the bits of the last one when it is not whole.
+fn fifo_count(status: [u8; 2]) -> (usize, usize) {
+    let bytes = usize::from(status[0]) | (usize::from(status[1] & 0xC0) << 2);
+    (bytes, usize::from((status[1] >> 1) & 7))
 }
 
 impl St25 {
@@ -1232,6 +1262,7 @@ impl St25 {
             mode: 0,
             listening: false,
             was_active: false,
+            passive_checked: Instant::now(),
         }
     }
 
@@ -1261,6 +1292,20 @@ impl St25 {
             }
             #[cfg(test)]
             Bus::Sim(chip) => chip.borrow_mut().xfer(b),
+        }
+    }
+
+    fn send_all(&self, parts: &[&[u8]]) {
+        match &self.bus {
+            Bus::Spi(spi) => {
+                let _ = spi.send_all(parts);
+            }
+            #[cfg(test)]
+            Bus::Sim(chip) => {
+                for part in parts {
+                    chip.borrow_mut().xfer(&mut part.to_vec());
+                }
+            }
         }
     }
 
@@ -1341,6 +1386,9 @@ impl St25 {
             let left = timeout.saturating_sub(t0.elapsed());
             if left.is_zero() {
                 return 0;
+            }
+            if self.listening && self.irq.is_some() && self.irq_is_up() {
+                continue;
             }
             let slice = left.min(Duration::from_millis(2));
             match self.irq.as_mut() {
@@ -1470,12 +1518,10 @@ impl St25 {
         self.wr_n(REG_NRT1, &nrt.to_be_bytes());
     }
 
-    /// The bytes in the FIFO, and the bits of the last one when it is not whole.
     fn fifo_fill(&self) -> (usize, usize) {
         let mut st = [0u8; 2];
         self.rd_n(REG_FIFO_STATUS1, &mut st);
-        let bytes = st[0] as usize | ((st[1] as usize & 0xC0) << 2);
-        (bytes, ((st[1] >> 1) & 7) as usize)
+        fifo_count(st)
     }
 
     fn load_fifo(&self, bytes: &[u8]) {
@@ -1485,16 +1531,17 @@ impl St25 {
         self.xfer(&mut load);
     }
 
-    fn read_fifo_with_bits(&self) -> Option<(Vec<u8>, usize)> {
-        let (bytes, last_bits) = self.fifo_fill();
-        if bytes == 0 {
-            return None;
-        }
+    fn read_fifo_bytes(&self, bytes: usize) -> Vec<u8> {
         let mut rd = vec![0u8; bytes + 1];
         rd[0] = OP_FIFO_READ;
         self.xfer(&mut rd);
         rd.remove(0);
-        Some((rd, last_bits))
+        rd
+    }
+
+    fn read_fifo_with_bits(&self) -> Option<(Vec<u8>, usize)> {
+        let (bytes, last_bits) = self.fifo_fill();
+        (bytes > 0).then(|| (self.read_fifo_bytes(bytes), last_bits))
     }
 
     fn read_fifo(&self) -> Option<Vec<u8>> {
@@ -1928,38 +1975,89 @@ impl St25 {
         self.irq.as_ref().map(GpioLine::fd)
     }
 
+    /// The registers from the interrupts to the state of the card are next to each other. Between
+    /// the end of a command and the answer there is time for only a few transfers.
+    fn target_status(&self) -> TargetStatus {
+        let mut r = [0u8; (REG_PASSIVE_TARGET_STATE - REG_IRQ_MAIN) as usize + 2];
+        r[0] = OP_READ | REG_IRQ_MAIN;
+        self.xfer(&mut r);
+        let [_, main, timer, error, target, fifo1, fifo2, _, state] = r;
+        let (bytes, last_bits) = fifo_count([fifo1, fifo2]);
+        TargetStatus {
+            irqs: u32::from_be_bytes([main, timer, error, target]),
+            bytes,
+            last_bits,
+            state: state & 0x0F,
+        }
+    }
+
+    /// Whether the chip has an interrupt that nobody has read. True when the line cannot tell.
+    fn irq_is_up(&self) -> bool {
+        self.irq.as_ref().is_none_or(|l| l.get().unwrap_or(true))
+    }
+
+    /// Passive is in a file, and a reader waits only 4.4 ms for an answer. So the file is not
+    /// read for each frame.
+    fn passive_since(&mut self, every: Duration) -> bool {
+        if self.passive_checked.elapsed() < every {
+            return false;
+        }
+        self.passive_checked = Instant::now();
+        passive_enabled()
+    }
+
+    /// The field detector can report a short dip too. Only a card without power is not selected
+    /// any more.
+    fn field_is_gone(&self) -> bool {
+        !self.external_field_detected()
+            || self.rd(REG_PASSIVE_TARGET_STATE) & 0x0F == PT_STATE_OFF
+    }
+
     fn target_tx(&mut self, payload: &[u8], bits: usize, command: u8) -> bool {
-        let fits = (1..=MAX_TARGET_TX).contains(&payload.len());
-        if passive_enabled() || !self.listening || !fits {
-            if passive_enabled() {
-                self.listen_stop();
-            }
+        if !self.listening || !(1..=MAX_TARGET_TX).contains(&payload.len()) {
             return false;
         }
-        let pre = self.pending | self.read_irqs();
-        self.pending = pre;
-        if (pre & (I_RXE | I_EOF)) != 0 {
+        if self.irq_is_up() {
+            self.pending |= self.read_irqs();
+        }
+        // A reader that has sent or selected again does not wait for this answer any more.
+        if self.pending & (I_RXE | I_SELECTED) != 0
+            || self.pending & I_EOF != 0 && self.field_is_gone()
+        {
             return false;
         }
-        self.wr(REG_ISO14443A, 0x00);
-        self.cmd(CMD_CLEAR_FIFO);
         let (first, rest) = payload.split_at(payload.len().min(FIFO_LEN));
-        self.load_fifo(first);
+        let mut load = [0u8; FIFO_LEN + 1];
+        load[0] = OP_FIFO_LOAD;
+        load[1..=first.len()].copy_from_slice(first);
         // Whole bytes from bit 3 on, and below them the bits of the last part of a byte.
-        self.wr_n(REG_NUM_TX1, &(bits as u16).to_be_bytes());
-        self.cmd(command);
-        let tx_us = (payload.len() as u64).saturating_mul(95) + 12_000;
+        let [high, low] = (bits as u16).to_be_bytes();
+        self.send_all(&[
+            &[CMD_CLEAR_FIFO],
+            &load[..=first.len()],
+            &[REG_NUM_TX1, high, low],
+            &[command],
+        ]);
+        let limit = Duration::from_micros((payload.len() as u64).saturating_mul(95) + 12_000);
+        let started = Instant::now();
         if !self.feed_fifo(rest) {
             self.cmd(CMD_STOP_ALL);
             self.cmd(CMD_CLEAR_FIFO);
             return false;
         }
-        let hit = self.wait_irq(I_TXE | I_EOF, Duration::from_micros(tx_us));
-        if (hit & I_EOF) != 0 {
-            self.pending |= I_EOF;
-            return false;
+        loop {
+            // Only these two are taken. The next command of the reader can be in the same read,
+            // and it stays in `pending` for `target_poll`.
+            let hit = self.wait_irq(I_TXE | I_EOF, limit.saturating_sub(started.elapsed()));
+            self.pending |= hit & I_EOF;
+            if hit & I_TXE != 0 {
+                return true;
+            }
+            if hit == 0 || self.field_is_gone() {
+                return false;
+            }
+            self.pending &= !I_EOF;
         }
-        (hit & I_TXE) != 0
     }
 
     /// Fills up the FIFO while it is being sent. False when it did not get emptier.
@@ -1982,18 +2080,14 @@ impl St25 {
     }
 
     fn target_goto(&mut self, sleep: bool) {
-        self.wr(REG_ISO14443A, 0x00);
-        self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
-        self.modify(REG_PASSIVE_TARGET, 0, PT_D_106_AC_A);
-        // The four bits of an ACK or NACK would stay for the answers after this one.
-        self.wr_n(REG_NUM_TX1, &[0, 0]);
-        self.cmd(CMD_STOP_ALL);
-        self.cmd(if sleep {
-            CMD_GOTO_SLEEP
-        } else {
-            CMD_GOTO_SENSE
-        });
+        self.send_all(&[
+            // The four bits of an ACK or NACK would stay for the answers after this one.
+            &[REG_NUM_TX1, 0, 0],
+            &[CMD_STOP_ALL],
+            &[if sleep { CMD_GOTO_SLEEP } else { CMD_GOTO_SENSE }],
+        ]);
         self.was_active = false;
+        self.pending &= I_EOF;
     }
 }
 
@@ -2410,53 +2504,72 @@ impl NfcBackend for St25 {
         self.cmd(CMD_GOTO_SENSE);
         self.listening = true;
         self.was_active = false;
+        self.passive_checked = Instant::now();
         true
     }
 
+    fn target_listening(&self) -> bool {
+        self.listening
+    }
+
     fn target_poll(&mut self) -> TargetEvent {
-        if passive_enabled() || !self.listening {
+        if !self.listening || self.passive_since(PASSIVE_AT_LATEST) {
             self.listen_stop();
             return TargetEvent::FieldLost;
         }
         if let Some(l) = self.irq.as_mut() {
             drain_events(l, 0);
         }
-        let irqs = self.pending | self.read_irqs();
-        self.pending = 0;
+        let mut now = self.target_status();
+        // The line stays high when the next interrupt comes while the last one is read. Then
+        // there is no edge that ends a wait.
+        if now.irqs == 0 && self.pending == 0 && self.irq.is_some() && self.irq_is_up() {
+            now = self.target_status();
+        }
+        let irqs = std::mem::take(&mut self.pending) | now.irqs;
+        if irqs == 0 {
+            if self.passive_since(PASSIVE_EVERY) {
+                self.listen_stop();
+                return TargetEvent::FieldLost;
+            }
+            return TargetEvent::Idle;
+        }
 
-        if (irqs & (I_WU_A | I_WU_A_X)) != 0 {
+        if irqs & I_SELECTED != 0 {
             // No register is written here: the first command can come 86 us after the SAK, and
             // a new setting in the middle of it would lose it.
             self.was_active = true;
             // Preserve any coalesced RXE/EOF/error bits for the immediate next poll. Errors
             // without a frame are from calls of other card types before the selection.
-            self.pending = irqs & !(I_WU_A | I_WU_A_X | I_EON);
+            self.pending = irqs & !(I_SELECTED | I_EON);
             if (irqs & I_RXE) == 0 {
                 self.pending &= !I_RX_BAD;
             }
             return TargetEvent::Activated;
         }
 
-        if (irqs & I_RXE) != 0 && (irqs & I_EOF) == 0 && self.was_active {
-            let Some((mut rd, last_bits)) = self.read_fifo_with_bits() else {
+        if (irqs & I_EOF) != 0 && self.field_is_gone() {
+            self.was_active = false;
+            return TargetEvent::FieldLost;
+        }
+
+        if (irqs & I_RXE) != 0 && self.was_active {
+            if now.bytes == 0 {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
                 return TargetEvent::Idle;
-            };
-            if (irqs & I_RX_BAD) != 0 || last_bits != 0 || rd.is_empty() {
+            }
+            let mut rd = self.read_fifo_bytes(now.bytes);
+            // A call has no CRC, and the chip can count that as an error.
+            if now.last_bits == 7 && matches!(rd[..], [0x26 | 0x52]) && irqs & I_ERR1 == 0 {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
-                return TargetEvent::BadFrame;
+                return TargetEvent::Called;
             }
             drop_crc_a(&mut rd);
-            if rd.is_empty() {
+            if (irqs & I_RX_BAD) != 0 || now.last_bits != 0 || rd.is_empty() {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
                 return TargetEvent::BadFrame;
             }
             return TargetEvent::RxFrame(rd);
-        }
-
-        if (irqs & I_EOF) != 0 && !self.external_field_detected() {
-            self.was_active = false;
-            return TargetEvent::FieldLost;
         }
 
         TargetEvent::Idle
@@ -2471,39 +2584,40 @@ impl NfcBackend for St25 {
     }
 
     fn target_unmask_rx(&mut self) {
-        // A frame that is in already gets read first.
-        if self.listening && !passive_enabled() && self.pending & I_RXE == 0 {
+        // A frame that is in already gets read first, and after a selection the receiver is on.
+        if self.listening && self.pending & (I_RXE | I_SELECTED) == 0 {
             self.cmd(CMD_UNMASK_RECEIVE_DATA);
         }
     }
 
     fn target_note_halted(&mut self) {
-        if !self.listening || passive_enabled() {
+        if !self.listening {
             return;
         }
         self.was_active = false;
-        self.pending |= self.read_irqs();
-        if (self.pending & (I_WU_A | I_WU_A_X)) != 0 {
+        let now = self.target_status();
+        self.pending |= now.irqs;
+        if self.pending & I_SELECTED != 0 {
             return;
         }
+        let ready: [&[u8]; 2] = [&[CMD_CLEAR_FIFO], &[CMD_UNMASK_RECEIVE_DATA]];
         // The chip leaves HLTA to us (DS12484, 4.2.14). Its state tells whether it is selected
         // still, and without the command it would not answer the next wake-up.
-        let state = self.rd(REG_PASSIVE_TARGET_STATE) & 0x0F;
-        if state & !PT_STATE_STAR == PT_STATE_ACTIVE {
-            self.cmd(CMD_GOTO_SLEEP);
+        if now.state & !PT_STATE_STAR == PT_STATE_ACTIVE {
+            self.send_all(&[&[CMD_GOTO_SLEEP], ready[0], ready[1]]);
+        } else {
+            self.send_all(&ready);
         }
-        self.cmd(CMD_CLEAR_FIFO);
-        self.cmd(CMD_UNMASK_RECEIVE_DATA);
     }
 
     fn target_sense(&mut self) {
-        if self.listening && !passive_enabled() {
+        if self.listening {
             self.target_goto(false);
         }
     }
 
     fn target_sleep(&mut self) {
-        if self.listening && !passive_enabled() {
+        if self.listening {
             self.target_goto(true);
         }
     }
@@ -2634,11 +2748,24 @@ mod tests {
 
 /// The passive target mode against a chip that behaves as DS12484 describes it.
 #[cfg(test)]
-mod target_tests {
+pub(crate) mod target_tests {
     use super::*;
     use crate::ENV_LOCK;
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::rc::Rc;
+
+    /// What a reader does next. It waits for an answer to each frame but HLTA, and then it goes on
+    /// at once: the driver never gets to see the end of an answer alone.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum Reader {
+        Selects,
+        Sends(Vec<u8>),
+        /// With an error that a disturbed field makes.
+        SendsBadly(Vec<u8>),
+        /// WUPA in 7 bits, while the card is selected.
+        Calls,
+    }
 
     const IDLE: u8 = 0x01;
     const HALT: u8 = 0x09;
@@ -2661,6 +2788,23 @@ mod target_tests {
         writes: Vec<u8>,
         overrun: bool,
         keeps_crc: bool,
+        script: VecDeque<Reader>,
+        waits: bool,
+        /// How often the end of an answer and the next command came in one read.
+        pub(crate) together: usize,
+        pub(crate) transfers: usize,
+        /// The field goes away for a moment while the next answer is sent.
+        dip: bool,
+        /// Stops while the reader was not at its end.
+        pub(crate) stops: usize,
+    }
+
+    impl std::fmt::Debug for SimChip {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let Self { state, masked, irqs, waits, .. } = self;
+            write!(f, "state {state:x}, masked {masked}, irqs {irqs:08x}, waits {waits}, ")?;
+            write!(f, "next {:?}", self.script.front())
+        }
     }
 
     impl SimChip {
@@ -2680,7 +2824,64 @@ mod target_tests {
                 writes: Vec::new(),
                 overrun: false,
                 keeps_crc: true,
+                script: VecDeque::new(),
+                waits: false,
+                together: 0,
+                transfers: 0,
+                dip: false,
+                stops: 0,
             }
+        }
+
+        pub(crate) fn play(&mut self, script: impl IntoIterator<Item = Reader>) {
+            self.script.extend(script);
+            self.read_on();
+        }
+
+        pub(crate) fn finished(&self) -> bool {
+            self.script.is_empty() && !self.waits && self.irqs == 0
+        }
+
+        pub(crate) fn take_answers(&mut self) -> Vec<Vec<u8>> {
+            std::mem::take(&mut self.answers)
+        }
+
+
+        /// All that the reader can do before it has to wait.
+        fn read_on(&mut self) {
+            while !self.waits {
+                match self.script.front().cloned() {
+                    Some(Reader::Selects) if self.select() => {}
+                    Some(Reader::Sends(frame)) if self.selected() => {
+                        self.send(&frame);
+                        self.waits = frame != [0x50, 0x00];
+                    }
+                    Some(Reader::SendsBadly(frame)) if self.selected() => {
+                        self.send(&frame);
+                        self.irqs |= I_CRC;
+                        self.script.pop_front();
+                        return;
+                    }
+                    Some(Reader::Calls) if self.selected() => {
+                        self.call();
+                        self.script.pop_front();
+                        return;
+                    }
+                    _ => return,
+                }
+                self.script.pop_front();
+            }
+        }
+
+        fn selected(&self) -> bool {
+            matches!(self.state, ACTIVE | ACTIVE_STAR) && !self.masked
+        }
+
+        fn call(&mut self) {
+            self.send(&[]);
+            self.fifo = vec![0x52];
+            self.last_bits = 7;
+            self.irqs |= I_CRC;
         }
 
         fn load(&mut self, bytes: &[u8]) {
@@ -2693,6 +2894,10 @@ mod target_tests {
             let Some((total, crc)) = self.sending else {
                 return;
             };
+            if std::mem::take(&mut self.dip) {
+                self.irqs |= I_EOF | I_EON;
+                return;
+            }
             let n = self.fifo.len().min(40).min(total - self.sent.len());
             self.sent.extend(self.fifo.drain(..n));
             if self.sent.len() == total {
@@ -2704,11 +2909,14 @@ mod target_tests {
                 self.sending = None;
                 self.masked = false;
                 self.irqs |= I_TXE;
+                self.waits = false;
+                self.read_on();
             }
         }
 
         pub fn xfer(&mut self, b: &mut [u8]) {
             self.air();
+            self.transfers += 1;
             match b[0] {
                 CMD_SPACE_B if b[1] & OP_READ != 0 => b[2] = self.regs_b[usize::from(b[1] & 0x3F)],
                 CMD_SPACE_B => {
@@ -2724,10 +2932,16 @@ mod target_tests {
                 }
                 c if c & 0xC0 == 0xC0 => self.command(c),
                 op if op & OP_READ != 0 => {
-                    for (i, out) in b[1..].iter_mut().enumerate() {
-                        *out = self.read(op & 0x3F, i);
+                    let from = op & 0x3F;
+                    if from == REG_IRQ_MAIN {
+                        // A selection takes some milliseconds, so it is never there before this.
+                        self.read_on();
                     }
-                    if op & 0x3F == REG_IRQ_MAIN {
+                    for (reg, out) in (from..).zip(b[1..].iter_mut()) {
+                        *out = self.read(reg);
+                    }
+                    if from == REG_IRQ_MAIN {
+                        self.together += usize::from(self.irqs & (I_TXE | I_RXE) == I_TXE | I_RXE);
                         self.irqs = 0;
                     }
                 }
@@ -2739,25 +2953,30 @@ mod target_tests {
             }
         }
 
-        fn read(&self, reg: u8, i: usize) -> u8 {
+        fn read(&self, reg: u8) -> u8 {
             match reg {
-                REG_IRQ_MAIN => self.irqs.to_be_bytes()[i],
-                REG_FIFO_STATUS1 if i == 0 => self.fifo.len() as u8,
-                REG_FIFO_STATUS1 => ((self.fifo.len() >> 2) as u8 & 0xC0) | self.last_bits << 1,
+                REG_IRQ_MAIN..REG_FIFO_STATUS1 => {
+                    self.irqs.to_be_bytes()[usize::from(reg - REG_IRQ_MAIN)]
+                }
+                REG_FIFO_STATUS1 => self.fifo.len() as u8,
+                REG_FIFO_STATUS2 => ((self.fifo.len() >> 2) as u8 & 0xC0) | self.last_bits << 1,
                 REG_PASSIVE_TARGET_STATE => self.state,
                 REG_AUX_DISPLAY => AUX_DISPLAY_EFD_O,
-                _ => self.regs[usize::from(reg) + i],
+                _ => self.regs[usize::from(reg)],
             }
         }
 
         fn command(&mut self, c: u8) {
             self.commands.push(c);
+            self.stops += usize::from(c == CMD_STOP_ALL && (self.waits || !self.script.is_empty()));
             match c {
                 CMD_GOTO_SENSE => self.state = IDLE,
                 CMD_GOTO_SLEEP => self.state = HALT,
-                CMD_CLEAR_FIFO => {
+                // Both take the interrupts away too (DS12484, 4.3.1).
+                CMD_CLEAR_FIFO | CMD_STOP_ALL => {
                     self.fifo.clear();
                     self.last_bits = 0;
+                    self.irqs = 0;
                 }
                 CMD_UNMASK_RECEIVE_DATA => self.masked = false,
                 CMD_TRANSMIT_WITH_CRC | CMD_TRANSMIT_WITHOUT_CRC => {
@@ -2790,7 +3009,9 @@ mod target_tests {
         fn send(&mut self, frame: &[u8]) {
             assert!(!self.masked, "the receiver is still off");
             self.masked = true;
-            self.fifo.extend_from_slice(frame);
+            // A new reception starts with an empty FIFO.
+            self.fifo = frame.to_vec();
+            self.last_bits = 0;
             if self.keeps_crc {
                 self.fifo.extend(crc_a(frame));
             }
@@ -2798,9 +3019,14 @@ mod target_tests {
         }
     }
 
-    fn listening() -> (Rc<RefCell<SimChip>>, St25) {
+    pub(crate) fn on_sim() -> (Rc<RefCell<SimChip>>, St25) {
         let chip = Rc::new(RefCell::new(SimChip::new()));
-        let mut st25 = St25::on(Bus::Sim(Rc::clone(&chip)));
+        let st25 = St25::on(Bus::Sim(Rc::clone(&chip)));
+        (chip, st25)
+    }
+
+    fn listening() -> (Rc<RefCell<SimChip>>, St25) {
+        let (chip, mut st25) = on_sim();
         assert!(st25.target_start_a(true, &[0; 15]));
         let mut c = chip.borrow_mut();
         c.commands.clear();
@@ -2881,10 +3107,8 @@ mod target_tests {
             assert_eq!(st25.target_poll(), TargetEvent::BadFrame, "{bad:08x}");
             assert!(!chip.borrow().masked);
         }
-        chip.borrow_mut().send(&[0x52]);
-        chip.borrow_mut().last_bits = 7;
-        assert_eq!(st25.target_poll(), TargetEvent::BadFrame, "a WUPA is no command");
-        chip.borrow_mut().last_bits = 0;
+        chip.borrow_mut().call();
+        assert_eq!(st25.target_poll(), TargetEvent::Called, "a WUPA is no command");
         chip.borrow_mut().send(&[]);
         assert_eq!(st25.target_poll(), TargetEvent::BadFrame);
         chip.borrow_mut().send(&[0x60]);
@@ -2905,6 +3129,73 @@ mod target_tests {
         st25.target_sense();
         assert_eq!(chip.borrow().regs[nbtx..nbtx + 2], [0, 0]);
         assert!(chip.borrow_mut().select());
+    }
+
+    #[test]
+    fn a_command_that_comes_with_the_end_of_an_answer_is_not_lost() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        let read = |page: u8| Reader::Sends(vec![0x30, page]);
+        chip.borrow_mut().play([Reader::Selects, read(0), read(4), read(8)]);
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        for page in [0, 4, 8] {
+            assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x30, page]));
+            let before = chip.borrow().transfers;
+            assert!(st25.target_tx_crc_a(&[page; 16]));
+            assert!(chip.borrow().transfers - before <= 8, "the reader waits");
+        }
+        assert_eq!(chip.borrow().together, 2);
+        assert_eq!(st25.target_poll(), TargetEvent::Idle);
+    }
+
+    #[test]
+    fn a_reader_that_selects_again_does_not_get_the_old_answer() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        chip.borrow_mut().play([Reader::Selects, Reader::Sends(vec![0x60])]);
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x60]));
+        // The field went away for a moment, and the chip has answered the next call.
+        chip.borrow_mut().state = IDLE;
+        assert!(chip.borrow_mut().select());
+        chip.borrow_mut().commands.clear();
+        assert!(!st25.target_tx_crc_a(&[1; 8]));
+        st25.target_unmask_rx();
+        assert!(chip.borrow().commands.is_empty(), "the receiver is on already");
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+    }
+
+    #[test]
+    fn a_dip_of_the_field_does_not_end_an_answer_but_a_lost_field_does() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        chip.borrow_mut().play([Reader::Selects, Reader::Sends(vec![0x30, 0])]);
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x30, 0]));
+        chip.borrow_mut().dip = true;
+        assert!(st25.target_tx_crc_a(&[7; 16]));
+        assert!(!chip.borrow().dip);
+        assert_eq!(st25.target_poll(), TargetEvent::Idle);
+        chip.borrow_mut().irqs |= I_EOF;
+        chip.borrow_mut().state = PT_STATE_OFF;
+        assert_eq!(st25.target_poll(), TargetEvent::FieldLost);
+    }
+
+    #[test]
+    fn passive_ends_the_card_soon_but_is_not_looked_up_for_each_frame() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        std::env::set_var("CZ_STEALTH", "passive");
+        chip.borrow_mut().play([Reader::Selects, Reader::Sends(vec![0x60])]);
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x60]));
+        assert!(st25.target_tx_crc_a(&[1; 8]), "the reader waits");
+        assert_eq!(st25.target_poll(), TargetEvent::Idle);
+        st25.passive_checked -= Duration::from_millis(250);
+        assert_eq!(st25.target_poll(), TargetEvent::FieldLost);
+        assert!(!st25.target_listening() && !st25.target_tx_crc_a(&[1; 8]));
+        assert!(!st25.target_start_a(true, &[0; 15]));
+        std::env::remove_var("CZ_STEALTH");
     }
 
     #[test]
