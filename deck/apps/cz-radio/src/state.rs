@@ -10,7 +10,7 @@ use cz_kit::audio::{
 use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::nav::ListNav;
-use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 use cz_kit::system::Posture;
 use cz_kit::{Chip, Kv, Row, Softkey, Tone};
 
@@ -23,6 +23,9 @@ use crate::sweep::{
 use crate::tcp::{
     self, bind_toggle_softkey, stream_softkey, NetEndpoints, TcpBind, TcpClientState, RTL_TCP_PORT,
 };
+
+/// More than the row shows, because the whole of it opens with Enter.
+const MAX_ERROR_CHARS: usize = 600;
 
 pub const APP: &str = "cz-radio";
 pub const TITLE: &str = "Radio SDR";
@@ -151,6 +154,7 @@ pub struct Model {
     pub view: View,
     pub help: bool,
     pub qr: Option<QrOverlay>,
+    pub popup: Option<InspectPopup>,
     pub hw: HardwareStatus,
     pub endpoints: NetEndpoints,
     pub posture: Posture,
@@ -211,7 +215,7 @@ impl Model {
         let mut hw_nav = ListNav::detail();
         hw_nav.set_len(8);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(5);
+        help_nav.set_len(6);
         let posture = if passive {
             Posture::Passive
         } else {
@@ -222,6 +226,7 @@ impl Model {
             view: View::Ism,
             help: false,
             qr: None,
+            popup: None,
             hw,
             endpoints,
             posture,
@@ -962,6 +967,9 @@ impl Model {
             DeckKey::TypeChar(c @ '4'..='8') => DeckKey::Soft(c as u8 - b'4'),
             key => key,
         };
+        if InspectPopup::take_key(&mut self.popup, key) {
+            return true;
+        }
         if key == DeckKey::Help {
             self.help = !self.help;
             self.help_nav.select(0);
@@ -1069,10 +1077,14 @@ impl Model {
                     self.sweep_detail_nav.set_len(8);
                     self.view = View::SweepDetail;
                 }
+                View::IsmDetail => self.popup = self.ism_open.as_ref().map(IsmEvent::inspect),
                 View::SweepDetail => self.open_sweep_handoff(),
                 View::SweepHandoff => {
                     let sel = self.handoff_nav.sel;
                     self.execute_handoff(sel, out);
+                }
+                View::Tcp if self.sdr_ready() => {
+                    self.popup = InspectPopup::row(&self.tcp_nav, &self.tcp_items());
                 }
                 _ => self.trigger_primary(out),
             },
@@ -1193,7 +1205,7 @@ impl Model {
                     || low.contains("usb_claim_interface")
                     || low.contains("permission denied")
                 {
-                    self.last_error = Some(cz_kit::fit(t, 44));
+                    self.last_error = Some(cz_kit::fit(t, MAX_ERROR_CHARS));
                 }
             }
             Msg::JobExited(code) => {
@@ -1500,9 +1512,9 @@ impl Model {
             None => "No usable RTL2832U".into(),
         };
         let log_line = if let Some(err) = &self.last_error {
-            (fit_px(err, 224), Tone::Bad)
+            (err.clone(), Tone::Bad)
         } else if !self.tcp_state.last_line.is_empty() {
-            (fit_px(&self.tcp_state.last_line, 224), Tone::Dim)
+            (self.tcp_state.last_line.clone(), Tone::Dim)
         } else if !self.hw.tools.rtl_tcp {
             ("rtl_tcp missing (apt install rtl-sdr)".into(), Tone::Warn)
         } else {
@@ -1514,12 +1526,12 @@ impl Model {
             TcpBind::Lan(_) => format!("{addr} ({})", self.tcp_bind.iface_label(&self.endpoints)),
         };
         vec![
-            Kv::new("Bind", fit_px(&bind_note, 224)).tone(Tone::Accent),
+            Kv::new("Bind", bind_note).tone(Tone::Accent),
             Kv::new("Connect", format!("rtl_tcp={addr}")).tone(Tone::Fg),
             Kv::new("URI", uri).tone(Tone::Fg),
             Kv::new("Clients", clients_text).tone(clients_tone),
             Kv::new("Expose", exp_text).tone(exp_tone),
-            Kv::new("Device", fit_px(&dev_text, 224)).tone(Tone::Dim),
+            Kv::new("Device", dev_text).tone(Tone::Dim),
             Kv::new("Log", log_line.0).tone(log_line.1),
             Kv::new("Guard", "Never on 0.0.0.0").tone(Tone::Dim),
         ]
@@ -1529,6 +1541,7 @@ impl Model {
         let items = [
             Kv::new("What", "Receive with an RTL-SDR dongle"),
             Kv::new("Modes", "ISM packets, sweep, audio, IQ server"),
+            Kv::new("Enter", "Shows a whole event or IQ server row"),
             Kv::new("Audio", "Default HP (80%); [7] SPK (50%, Stealth off)"),
             Kv::new("Sweep", "Up/Down cursor; Enter -> Jump to Audio/CLI"),
             Kv::new("Posture", "Stealth/Passive block SPK; Passive locks LAN IQ"),
@@ -1792,6 +1805,7 @@ impl Model {
             body,
             popup: None,
         }
+        .with_popup(&self.popup)
     }
 }
 
@@ -2210,6 +2224,40 @@ mod tests {
         m.key(DeckKey::Back, &mut out);
         m.key(DeckKey::Right, &mut out);
         assert!(m.ism.raw_lines.is_empty() && !m.render().softkeys[3].usable());
+    }
+
+    #[test]
+    fn enter_opens_the_whole_event_and_the_whole_row() {
+        let mut m = ready_model();
+        let mut out = Vec::new();
+        let long = "ab".repeat(90);
+        let line = format!(r#"{{"model":"Dev","id":7,"data":"{long}","mod":"ASK"}}"#);
+        m.apply(Msg::IsmBatch(vec![line]), &mut out);
+        m.key(DeckKey::Enter, &mut out);
+        assert_eq!((m.view, m.popup.is_none()), (View::IsmDetail, true));
+        m.key(DeckKey::Enter, &mut out);
+        let whole: String =
+            m.popup.as_ref().unwrap().lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(whole.contains(&long) && whole.contains("mod: ASK"), "{whole}");
+        assert!(m.render().text().contains("[Dev 1-"));
+
+        // The window keeps the keys of the view under it.
+        m.key(DeckKey::TypeChar('8'), &mut out);
+        m.key(DeckKey::Soft(3), &mut out);
+        assert!(out.is_empty() && m.running.is_none());
+        m.key(DeckKey::Esc, &mut out);
+        assert_eq!((m.view, m.popup.is_none()), (View::IsmDetail, true));
+
+        m.view = View::Tcp;
+        m.running = Some(Preset::Tcp);
+        let error = format!("usb_claim_interface error -6 on {}", "bus 1 port 3 ".repeat(12));
+        m.apply(Msg::StderrLine(error.clone()), &mut out);
+        m.tcp_nav.select(6);
+        m.key(DeckKey::Enter, &mut out);
+        let popup = m.popup.as_ref().unwrap();
+        let whole: Vec<_> = popup.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!((popup.title.as_str(), whole.join(" ")), ("Log", error.trim_end().into()));
+        assert_eq!(m.running, Some(Preset::Tcp), "Enter does not stop the stream");
     }
 
     #[test]

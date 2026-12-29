@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use cz_hub::{Kind, Target};
-use cz_kit::geometry::fit_px;
+use cz_kit::screen::InspectPopup;
 use cz_kit::Kv;
 use cz_runner::Spec;
 use serde_json::{Map, Value};
@@ -156,15 +156,30 @@ impl IsmEvent {
             self.modulation.clone()
         };
         vec![
-            Kv::new("Model", fit_px(&self.model, 236)),
-            Kv::new("ID / Ch", fit_px(&self.id_cell(), 236)),
+            Kv::new("Model", self.model.clone()),
+            Kv::new("ID / Ch", self.id_cell()),
             Kv::new("Freq", format!("{} (hits x{})", self.freq_short, self.hits)),
-            Kv::new("Data", fit_px(&self.telemetry_short, 236)),
+            Kv::new("Data", self.telemetry_short.clone()),
             Kv::new("RF", rf),
             Kv::new("Mod", format!("{mod_text} | Batt {batt}")),
-            Kv::new("Time", fit_px(&self.last_time, 236)),
-            Kv::new("Raw", fit_px(&self.raw_json, 236)),
+            Kv::new("Time", self.last_time.clone()),
+            Kv::new("Raw", self.raw_json.clone()),
         ]
+    }
+
+    pub fn inspect(&self) -> InspectPopup {
+        let head = format!("Seen {} time(s) on {}\n", self.hits, self.freq_short);
+        let fields = match serde_json::from_str(&self.raw_json) {
+            Ok(Value::Object(map)) => map
+                .iter()
+                .map(|(k, v)| match v {
+                    Value::String(s) => format!("{k}: {s}\n"),
+                    v => format!("{k}: {v}\n"),
+                })
+                .collect(),
+            _ => self.raw_json.clone(),
+        };
+        InspectPopup::text(self.model.as_str(), &(head + &fields))
     }
 
     pub fn to_hub_target(&self) -> Target {

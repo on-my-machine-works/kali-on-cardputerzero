@@ -1,5 +1,5 @@
 // A DeckBody filled from Rust (state::Model::render), or the sweep histogram.
-import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+import { DeckScaffold, DeckInspect, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
 export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
 
 export struct SweepBar {
@@ -214,4 +214,5 @@ export component AppWindow inherits DeckScaffold {
         has-bins: root.has-bins;
         bins: root.bins;
     }
+    DeckInspect { }
 }
