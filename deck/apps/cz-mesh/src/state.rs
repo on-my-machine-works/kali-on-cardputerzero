@@ -7,7 +7,7 @@ use cz_kit::geometry::{fit_px, wrap_px};
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
-use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 use serde::Serialize;
 
 use crate::backend::Outgoing;
@@ -89,6 +89,7 @@ pub struct PipeInfo {
 }
 
 pub struct Model {
+    pub popup: Option<InspectPopup>,
     pub stack: ViewStack<View>,
     pub demo: bool,
     pub passive: bool,
@@ -146,13 +147,14 @@ impl Model {
         let mut adv_nav = ListNav::detail();
         adv_nav.set_len(5);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(6);
+        help_nav.set_len(7);
         let root = if preflight.ready {
             View::Chat
         } else {
             View::Preflight
         };
         Self {
+            popup: None,
             stack: ViewStack::new(root),
             demo,
             passive,
@@ -649,7 +651,33 @@ impl Model {
         }
     }
 
+    /// What all rows of the node view leave out.
+    fn inspect_node(&self) -> Option<InspectPopup> {
+        let n = self.selected_node.as_ref()?;
+        let position = match (n.lat, n.lon) {
+            (Some(lat), Some(lon)) => format!("{lat:.6}, {lon:.6}"),
+            _ => "not known".into(),
+        };
+        let text = format!(
+            "Name: {}\nShort name: {}\nNode ID: !{:08x}\nNode number: {}\nPosition: {position}\n\
+             Distance: {}\nRSSI: {} dBm, SNR {:+.1} dB\nHops: {}\nLast heard: {}",
+            n.long_name,
+            n.short_name,
+            n.num,
+            n.num,
+            self.node_distance(n),
+            n.rssi,
+            n.snr,
+            n.hops,
+            age_label(n.last_heard, self.now_s),
+        );
+        Some(InspectPopup::text("Node", &text))
+    }
+
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        if InspectPopup::take_key(&mut self.popup, key) {
+            return Vec::new();
+        }
         if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
@@ -808,7 +836,11 @@ impl Model {
                 _ => Vec::new(),
             },
             View::NodeDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => {
+                DeckKey::Enter => {
+                    self.popup = self.inspect_node();
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
                     self.open_compose();
                     Vec::new()
                 }
@@ -886,7 +918,11 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Soft(3) => vec![Effect::SaveLoot],
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::RetryPreflight],
+                DeckKey::Enter => {
+                    self.popup = InspectPopup::row(&self.adv_nav, &self.advanced_items());
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => vec![Effect::RetryPreflight],
                 k if self.adv_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
@@ -909,6 +945,25 @@ impl Model {
             }
         }
         "No GPS pos".into()
+    }
+
+    fn advanced_items(&self) -> Vec<Kv> {
+        let node_hex = self
+            .selected_node
+            .as_ref()
+            .or_else(|| self.nodes.first())
+            .map(|n| format!("!{:08x} RSSI:{} SNR:{:+.1}", n.num, n.rssi, n.snr))
+            .unwrap_or_else(|| "-".into());
+        vec![
+            Kv::new("Backend", self.pipe.backend_name.clone()).tone(Tone::Accent),
+            Kv::new("Endpoint", self.pipe.host.clone()),
+            Kv::new("Node Hex", node_hex),
+            Kv::new("Alerts", self.pipe.alerts_path.clone()),
+            Kv::new(
+                "Events",
+                self.logs.back().cloned().unwrap_or_else(|| "none".into()),
+            ),
+        ]
     }
 
     pub fn render(&self) -> Screen {
@@ -1352,22 +1407,7 @@ impl Model {
                 }
             }
             View::Advanced => {
-                let node_hex = self
-                    .selected_node
-                    .as_ref()
-                    .or_else(|| self.nodes.first())
-                    .map(|n| format!("!{:08x} RSSI:{} SNR:{:+.1}", n.num, n.rssi, n.snr))
-                    .unwrap_or_else(|| "-".into());
-                let items = vec![
-                    Kv::new("Backend", self.pipe.backend_name.clone()).tone(Tone::Accent),
-                    Kv::new("Endpoint", self.pipe.host.clone()),
-                    Kv::new("Node Hex", node_hex),
-                    Kv::new("Alerts", fit_px(&self.pipe.alerts_path, 236)),
-                    Kv::new(
-                        "Events",
-                        self.logs.back().cloned().unwrap_or_else(|| "none".into()),
-                    ),
-                ];
+                let items = self.advanced_items();
                 Screen {
                     title: "Advanced".into(),
                     chips,
@@ -1390,6 +1430,7 @@ impl Model {
                     Kv::new("What", "Off-grid Meshtastic chat & alert pipe"),
                     Kv::new("Hardware", "Cap LoRa-1262 with 868/915 MHz whip"),
                     Kv::new("Keys", "Left/Right switches Chat, Nodes, Alerts"),
+                    Kv::new("Enter", "Shows a node or an Advanced row in full"),
                     Kv::new("Alerts", "Forwards Wardrive hits with rate limits"),
                     Kv::new("Region", "[5] in Chat sets the LoRa region"),
                     Kv::new("Safety", "Confirms RP-SMA antenna before first TX"),
@@ -1412,7 +1453,7 @@ impl Model {
             }
         };
         screen.busy |= self.region_busy.is_some();
-        screen
+        screen.with_popup(&self.popup)
     }
 }
 
@@ -1630,6 +1671,48 @@ mod tests {
             hops: Some(2),
             ..ChatMessage::default()
         }
+    }
+
+    #[test]
+    fn enter_shows_a_node_and_an_advanced_row_in_full() {
+        let mut m = online();
+        let long_name = "Relay station on the north ridge, above the old quarry road";
+        m.put_node(MeshNode {
+            num: 0x0011_2233,
+            long_name: long_name.into(),
+            short_name: "RDG".into(),
+            rssi: -97,
+            snr: -3.25,
+            lat: Some(37.783_912),
+            lon: Some(-122.409_417),
+            ..MeshNode::default()
+        });
+        let whole = |m: &Model| -> String {
+            let popup = m.popup.as_ref().unwrap();
+            assert!(m.render().text().contains(&format!("[{} 1-", popup.title)));
+            popup.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join(" ")
+        };
+        m.on_key(DeckKey::Right);
+        m.on_key(DeckKey::Enter);
+        assert_eq!((m.view(), m.popup.is_none()), (View::NodeDetail, true));
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        let text = whole(&m);
+        for part in [long_name, "!00112233", "37.783912, -122.409417", "-97 dBm"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty() && m.view() == View::NodeDetail);
+        m.on_key(DeckKey::Back);
+        assert_eq!((m.view(), m.popup.is_none()), (View::NodeDetail, true));
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.view(), View::Compose, "the key for a message is still there");
+
+        m.stack.reset(View::Chat);
+        m.stack.push(View::Advanced);
+        let error = format!("meshtasticd: {}", "connection reset by peer ".repeat(6));
+        m.logs.push_back(error.clone());
+        m.on_key(DeckKey::End);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert_eq!(whole(&m), error.trim_end());
     }
 
     #[test]
