@@ -33,6 +33,7 @@ const SNOP: u8 = 0x3D;
 
 const REG_IOCFG2: u8 = 0x00;
 const REG_IOCFG0: u8 = 0x02;
+const IOCFG_ASYNC_SERIAL: u8 = 0x0D;
 const IOCFG_HIZ: u8 = 0x2E;
 pub(crate) const REG_PKTLEN: u8 = 0x06;
 pub(crate) const REG_PKTCTRL0: u8 = 0x08;
@@ -94,12 +95,34 @@ trait Cc1101TeardownBus {
     fn release_gdo0_line(&mut self);
 }
 
+trait Cc1101OokBus: Cc1101TeardownBus {
+    fn claim_gdo0_nonblocking(&mut self) -> Result<(), String>;
+    fn stage_ook_rx(&mut self, band: BandPreset);
+    fn wait_cc_rx(&mut self) -> bool;
+}
+
 fn quiet_gdo0_teardown(bus: &mut impl Cc1101TeardownBus) {
     // Before GPIO15 is given back: it is also RXD0, which must not see the edges of the slicer.
     bus.write_cc_reg(REG_IOCFG0, IOCFG_HIZ);
     bus.strobe_cc(SIDLE);
     bus.wait_cc_idle();
     bus.release_gdo0_line();
+}
+
+fn enter_ook_rx_on(bus: &mut impl Cc1101OokBus, band: BandPreset) -> Result<(), String> {
+    bus.write_cc_reg(REG_IOCFG0, IOCFG_HIZ);
+    if let Err(e) = bus.claim_gdo0_nonblocking() {
+        quiet_gdo0_teardown(bus);
+        return Err(e);
+    }
+    bus.stage_ook_rx(band);
+    bus.write_cc_reg(REG_IOCFG0, IOCFG_ASYNC_SERIAL);
+    bus.strobe_cc(SRX);
+    if !bus.wait_cc_rx() {
+        quiet_gdo0_teardown(bus);
+        return Err("CC1101 did not enter OOK async RX".into());
+    }
+    Ok(())
 }
 
 pub fn check_ook_uart_preflight(uart_active: bool) -> Result<(), String> {
@@ -351,32 +374,7 @@ impl Cc1101Radio {
     pub fn enter_ook_rx(&mut self, band: BandPreset) -> Result<(), String> {
         self.leave_ook_rx();
         check_ook_uart_preflight(self.uart_conflict || is_cap_uart_enabled())?;
-
-        self.wait_ready();
-        self.idle();
-        let regs = FifoPreset::ook_async_registers(band);
-        self.apply_regs(&regs);
-        let _ = self.apply_rf_switch(band.center_hz());
-        self.strobe(SFRX);
-        self.strobe(SCAL);
-        let _ = self.wait_state(MARC_IDLE, Duration::from_millis(5));
-
-        let gdo0 = GpioLine::request(GPIO_CC1101_GDO0, LineMode::InputBothEdges, "cz-subghz-gdo0")
-            .map_err(|e| format!("claim GPIO15 (CC1101 GDO0): {e}"))?;
-        if let Err(e) = gdo0.set_nonblocking() {
-            drop(gdo0);
-            quiet_gdo0_teardown(self);
-            return Err(format!("GPIO15 non-blocking setup failed: {e}"));
-        }
-        self.gdo0 = Some(gdo0);
-        self.ook_active = true;
-
-        self.strobe(SRX);
-        if !self.wait_state(MARC_RX, Duration::from_millis(5)) {
-            self.leave_ook_rx();
-            return Err("CC1101 did not enter OOK async RX".into());
-        }
-        Ok(())
+        enter_ook_rx_on(self, band)
     }
 
     pub fn poll_ook_bursts(
@@ -585,6 +583,36 @@ impl Cc1101TeardownBus for Cc1101Radio {
 
     fn release_gdo0_line(&mut self) {
         self.gdo0 = None;
+        self.ook_active = false;
+    }
+}
+
+impl Cc1101OokBus for Cc1101Radio {
+    fn claim_gdo0_nonblocking(&mut self) -> Result<(), String> {
+        let gdo0 = GpioLine::request(GPIO_CC1101_GDO0, LineMode::InputBothEdges, "cz-subghz-gdo0")
+            .map_err(|e| format!("claim GPIO15 (CC1101 GDO0): {e}"))?;
+        self.gdo0 = Some(gdo0);
+        if let Err(e) = self.gdo0.as_ref().expect("just set").set_nonblocking() {
+            return Err(format!("GPIO15 non-blocking setup failed: {e}"));
+        }
+        self.ook_active = true;
+        Ok(())
+    }
+
+    fn stage_ook_rx(&mut self, band: BandPreset) {
+        self.wait_ready();
+        self.idle();
+        let mut regs = FifoPreset::ook_async_registers(band);
+        regs[REG_IOCFG0 as usize] = IOCFG_HIZ;
+        self.apply_regs(&regs);
+        let _ = self.apply_rf_switch(band.center_hz());
+        self.strobe(SFRX);
+        self.strobe(SCAL);
+        let _ = self.wait_state(MARC_IDLE, Duration::from_millis(5));
+    }
+
+    fn wait_cc_rx(&mut self) -> bool {
+        self.wait_state(MARC_RX, Duration::from_millis(5))
     }
 }
 
@@ -625,14 +653,32 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq)]
     enum TeardownOp {
+        ClaimGdo0,
+        SetNonblocking,
+        StageRx,
         WriteReg(u8, u8),
         Strobe(u8),
         WaitIdle,
+        WaitRx,
         ReleaseGdo0,
     }
 
     struct MockTeardownBus {
         ops: Vec<TeardownOp>,
+        claim_ok: bool,
+        nonblock_ok: bool,
+        rx_ok: bool,
+    }
+
+    impl Default for MockTeardownBus {
+        fn default() -> Self {
+            Self {
+                ops: Vec::new(),
+                claim_ok: true,
+                nonblock_ok: true,
+                rx_ok: true,
+            }
+        }
     }
 
     impl Cc1101TeardownBus for MockTeardownBus {
@@ -653,13 +699,99 @@ mod tests {
         }
     }
 
+    impl Cc1101OokBus for MockTeardownBus {
+        fn claim_gdo0_nonblocking(&mut self) -> Result<(), String> {
+            self.ops.push(TeardownOp::ClaimGdo0);
+            if !self.claim_ok {
+                return Err("claim GPIO15 failed".into());
+            }
+            self.ops.push(TeardownOp::SetNonblocking);
+            if !self.nonblock_ok {
+                return Err("nonblocking failed".into());
+            }
+            Ok(())
+        }
+
+        fn stage_ook_rx(&mut self, _band: BandPreset) {
+            self.ops.push(TeardownOp::StageRx);
+        }
+
+        fn wait_cc_rx(&mut self) -> bool {
+            self.ops.push(TeardownOp::WaitRx);
+            self.rx_ok
+        }
+    }
+
     #[test]
     fn quiet_gdo0_teardown_tristates_iocfg0_before_sidle_and_gpio15_release() {
-        let mut bus = MockTeardownBus { ops: Vec::new() };
+        let mut bus = MockTeardownBus::default();
         quiet_gdo0_teardown(&mut bus);
         assert_eq!(
             bus.ops,
             vec![
+                TeardownOp::WriteReg(REG_IOCFG0, IOCFG_HIZ),
+                TeardownOp::Strobe(SIDLE),
+                TeardownOp::WaitIdle,
+                TeardownOp::ReleaseGdo0,
+            ]
+        );
+    }
+
+    #[test]
+    fn enter_ook_claims_gpio15_before_0x0d_and_resets_0x2e_before_release_on_every_error() {
+        let mut ok = MockTeardownBus::default();
+        enter_ook_rx_on(&mut ok, BandPreset::Mhz433).unwrap();
+        let at = |op: TeardownOp| ok.ops.iter().position(|x| *x == op).unwrap();
+        assert!(at(TeardownOp::ClaimGdo0) < at(TeardownOp::SetNonblocking));
+        assert!(
+            at(TeardownOp::SetNonblocking)
+                < at(TeardownOp::WriteReg(REG_IOCFG0, IOCFG_ASYNC_SERIAL))
+        );
+
+        let mut claim_err = MockTeardownBus {
+            claim_ok: false,
+            ..Default::default()
+        };
+        assert!(enter_ook_rx_on(&mut claim_err, BandPreset::Mhz433).is_err());
+        assert!(!claim_err
+            .ops
+            .contains(&TeardownOp::WriteReg(REG_IOCFG0, IOCFG_ASYNC_SERIAL)));
+        assert_eq!(
+            claim_err.ops[claim_err.ops.len() - 4..],
+            [
+                TeardownOp::WriteReg(REG_IOCFG0, IOCFG_HIZ),
+                TeardownOp::Strobe(SIDLE),
+                TeardownOp::WaitIdle,
+                TeardownOp::ReleaseGdo0,
+            ]
+        );
+
+        let mut nb_err = MockTeardownBus {
+            nonblock_ok: false,
+            ..Default::default()
+        };
+        assert!(enter_ook_rx_on(&mut nb_err, BandPreset::Mhz433).is_err());
+        assert!(!nb_err
+            .ops
+            .contains(&TeardownOp::WriteReg(REG_IOCFG0, IOCFG_ASYNC_SERIAL)));
+        assert_eq!(
+            nb_err.ops[nb_err.ops.len() - 4..],
+            [
+                TeardownOp::WriteReg(REG_IOCFG0, IOCFG_HIZ),
+                TeardownOp::Strobe(SIDLE),
+                TeardownOp::WaitIdle,
+                TeardownOp::ReleaseGdo0,
+            ]
+        );
+
+        let mut rx_err = MockTeardownBus {
+            rx_ok: false,
+            ..Default::default()
+        };
+        assert!(enter_ook_rx_on(&mut rx_err, BandPreset::Mhz433).is_err());
+        assert_eq!(
+            rx_err.ops[rx_err.ops.len() - 4..],
+            [
                 TeardownOp::WriteReg(REG_IOCFG0, IOCFG_HIZ),
                 TeardownOp::Strobe(SIDLE),
                 TeardownOp::WaitIdle,
