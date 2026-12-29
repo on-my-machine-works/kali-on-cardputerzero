@@ -1,6 +1,7 @@
 //! `Settings -> System -> Date & Time`.
 
 use flipper_ui::clock;
+#[cfg(feature = "device")]
 use flipper_ui::evdev::TypedEvent;
 use flipper_ui::keyboard::Exit;
 use flipper_ui::leds::cz;
@@ -373,6 +374,7 @@ impl Edit {
         }
     }
 
+    #[cfg(feature = "device")]
     pub fn typed(&mut self, key: TypedEvent) -> Option<Exit> {
         let key = match key {
             TypedEvent::Char(ch) => {
@@ -673,6 +675,7 @@ mod tests {
         assert_eq!(edit.field, MONTH);
     }
 
+    #[cfg(feature = "device")]
     #[test]
     fn enter_sets_the_time_and_esc_leaves_it() {
         let mut edit = Edit::new(false);
