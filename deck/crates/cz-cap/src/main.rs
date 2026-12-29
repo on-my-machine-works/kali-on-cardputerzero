@@ -466,6 +466,11 @@ fn emulate_trace(file: &Path, time: Duration) -> Result<(), String> {
         println!("Data: {pages}");
     }
     println!("Hold the reader against the Cap. Ends after {} s, or with Ctrl+C.", time.as_secs());
+    if let Err(e) = st25.check_fifo() {
+        drop(st25);
+        session.restore();
+        return Err(e);
+    }
     st25.start_trace();
     let end = Instant::now() + time;
     let stats = Cell::new(Stats::default());

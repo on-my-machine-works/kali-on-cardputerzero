@@ -8,7 +8,7 @@ use std::fmt;
 use crate::io::monotonic_ns;
 
 pub const EVENTS: usize = 256;
-const SHOWN_BYTES: usize = 6;
+const SHOWN_BYTES: usize = 8;
 /// How long a Flipper Zero waits for the answer of a Type 2 tag: 60000 / 13.56 MHz.
 const READER_WAITS_US: u32 = 4_425;
 
@@ -24,6 +24,32 @@ pub enum Action {
     Sent,
     /// The reader did not wait, or the field was gone.
     NotSent,
+}
+
+/// Why the driver did not give a frame of the reader to the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    Empty,
+    Crc,
+    Parity,
+    Framing,
+    PartOfAByte,
+    NotSelected,
+    FieldGone,
+}
+
+impl Lost {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Crc => "crc",
+            Self::Parity => "parity",
+            Self::Framing => "framing",
+            Self::PartOfAByte => "part of a byte",
+            Self::NotSelected => "not selected",
+            Self::FieldGone => "field gone",
+        }
+    }
 }
 
 /// Where the driver put the card after it.
@@ -56,6 +82,9 @@ pub struct Event {
     /// The time until the driver had read the interrupt.
     pub woke_us: u32,
     pub irqs: u32,
+    /// The two status registers of the FIFO, for each frame that the chip reported.
+    pub fifo: Option<[u8; 2]>,
+    pub lost: Option<Lost>,
     pub rx_len: u16,
     pub rx: [u8; SHOWN_BYTES],
     pub tx_len: u16,
@@ -107,8 +136,9 @@ impl Trace {
         &mut self.ring[self.seen.saturating_sub(1) % EVENTS]
     }
 
-    pub(crate) fn frame(&mut self, frame: &[u8]) {
+    pub(crate) fn frame(&mut self, frame: &[u8], fifo: [u8; 2]) {
         let last = self.last();
+        last.fifo = Some(fifo);
         last.rx_len = frame.len() as u16;
         let n = frame.len().min(SHOWN_BYTES);
         last.rx[..n].copy_from_slice(&frame[..n]);
@@ -116,6 +146,10 @@ impl Trace {
 
     pub(crate) fn action(&mut self, action: Action) {
         self.last().action = action;
+    }
+
+    pub(crate) fn lost(&mut self, why: Lost) {
+        self.last().lost = Some(why);
     }
 
     pub(crate) fn rest(&mut self, rest: Rest) {
@@ -181,14 +215,22 @@ impl fmt::Display for Trace {
         }
         writeln!(
             f,
-            "{:>10}  {:<14} {:<20} {:<18} {:>6} {:>9} {:>9}",
-            "at ms", "interrupts", "reader sent", "card", "bytes", "after ms", "end ms"
+            "{:>10}  {:<14} {:>4} {:<2} {:<26} {:<18} {:>6} {:>9} {:>9}",
+            "at ms", "interrupts", "fifo", "s2", "reader sent", "card", "bytes", "after ms", "end ms"
         )?;
         for e in self.events() {
             let shown = usize::from(e.rx_len).min(SHOWN_BYTES);
             let mut rx: Vec<String> = e.rx[..shown].iter().map(|b| format!("{b:02X}")).collect();
             if usize::from(e.rx_len) > shown {
                 rx.push("..".into());
+            }
+            let mut rx = rx.join(" ");
+            let [s1, s2] = e.fifo.unwrap_or_default();
+            if let Some(why) = e.lost {
+                rx = match why {
+                    Lost::Empty => format!("drop: empty s1={s1:02X} s2={s2:02X}"),
+                    _ => format!("drop: {} [{rx}]", why.label()),
+                };
             }
             let answered = e.tx_len > 0;
             let rest = match e.rest {
@@ -198,10 +240,11 @@ impl fmt::Display for Trace {
             };
             writeln!(
                 f,
-                "{:>10}  {:<14} {:<20} {:<18} {:>6} {:>9} {:>9}",
+                "{:>10}  {:<14} {:>4} {:<2} {rx:<26} {:<18} {:>6} {:>9} {:>9}",
                 ms(e.at_us),
                 irq_names(e.irqs),
-                rx.join(" "),
+                e.fifo.map_or(String::new(), |_| e.rx_len.to_string()),
+                e.fifo.map_or(String::new(), |_| format!("{s2:02X}")),
                 format!("{}{rest}", e.action.label()),
                 if answered { e.tx_len.to_string() } else { String::new() },
                 if answered { ms(e.answer_us) } else { String::new() },
@@ -234,7 +277,7 @@ mod tests {
         let start = trace.start_ns;
         for i in 0..EVENTS + 3 {
             trace.interrupt(Some(start + i as u64 * 1000), 0x1000_0000);
-            trace.frame(&[0x30, i as u8]);
+            trace.frame(&[0x30, i as u8], [2, 0]);
         }
         assert_eq!((trace.seen(), trace.events().count()), (259, EVENTS));
         assert_eq!(trace.events().next().unwrap().at_us, 3);
@@ -256,7 +299,7 @@ mod tests {
         let e = *trace.events().next().unwrap();
         assert_eq!(e.woke_us, 0);
         assert_eq!(irq_names(e.irqs), "RXE+TXE+WU_A");
-        trace.frame(&[0; 9]);
-        assert!(trace.to_string().contains("00 00 00 00 00 00 .."));
+        trace.frame(&[0; 9], [9, 0]);
+        assert!(trace.to_string().contains("   9 00 00 00 00 00 00 00 00 00 .."), "{trace}");
     }
 }

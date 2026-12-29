@@ -134,7 +134,7 @@ If a reader does not get the whole tag, close `NFC`, and run this command in a t
 cz-cap nfc-emulate-trace ~/captures/cz-nfc/tag.nfc --seconds 20
 ```
 
-It emulates the tag like the app does. At the end it prints what the reader sent, what the card answered, and how long each answer took. A Flipper Zero waits 4.4 ms for an answer.
+It emulates the tag like the app does. At the end it prints what the reader sent, what the card answered, and how long each answer took. A Flipper Zero waits 4.4 ms for an answer. A frame that the card did not use has a `drop:` note with the reason.
 
 `Passive` stops the emulation. For the same Cap in the Unleashed emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
 

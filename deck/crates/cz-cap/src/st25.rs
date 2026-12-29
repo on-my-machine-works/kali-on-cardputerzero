@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::io::{GpioLine, GpioV2LineEvent, LineMode, Spi};
-use crate::nfc_trace::{Action, Rest, Trace};
+use crate::nfc_trace::{Action, Lost, Rest, Trace};
 use crate::passive_enabled;
 use crate::pins::{GPIO_NFC_IRQ, SPI_CAP_PRIMARY, SPI_NFC};
 use crate::probe::lora1262_expander_present;
@@ -2001,6 +2001,28 @@ impl St25 {
         }
     }
 
+    fn note_lost(&mut self, why: Lost) {
+        if let Some(trace) = &mut self.trace {
+            trace.lost(why);
+        }
+    }
+
+    /// Puts frames in the FIFO and takes them out like `target_poll` does.
+    pub fn check_fifo(&mut self) -> Result<(), String> {
+        for frame in [&[0x30, 0x00, 0x02, 0xA8][..], &[0x60, 0xF8, 0x32], &[0x5A; 300]] {
+            self.cmd(CMD_CLEAR_FIFO);
+            self.load_fifo(frame);
+            self.read_irqs();
+            let (got, last_bits) = self.read_frame();
+            if got != frame || last_bits != 0 {
+                let len = got.len();
+                return Err(format!("the FIFO got {} bytes and gave back {len}", frame.len()));
+            }
+        }
+        self.cmd(CMD_CLEAR_FIFO);
+        Ok(())
+    }
+
     pub fn start_trace(&mut self) {
         self.trace = Some(Trace::default());
     }
@@ -2080,6 +2102,17 @@ impl St25 {
             rest = left;
         }
         true
+    }
+
+    /// What the reader sent, with its CRC, and the bits of the last byte when it is not whole.
+    fn read_frame(&mut self) -> (Vec<u8>, usize) {
+        let status = self.fifo_status();
+        let (bytes, last_bits) = fifo_count(status);
+        let frame = if bytes == 0 { Vec::new() } else { self.read_fifo_bytes(bytes) };
+        if let Some(trace) = &mut self.trace {
+            trace.frame(&frame, status);
+        }
+        (frame, last_bits)
     }
 
     fn target_goto(&mut self, sleep: bool) {
@@ -2554,36 +2587,52 @@ impl NfcBackend for St25 {
             return TargetEvent::Activated;
         }
 
-        if (irqs & I_EOF) != 0 && self.field_is_gone() {
-            self.was_active = false;
-            self.note(Action::FieldLost);
-            return TargetEvent::FieldLost;
+        let field_gone = irqs & I_EOF != 0 && self.field_is_gone();
+        if irqs & I_RXE == 0 || field_gone || !self.was_active {
+            // Nobody waits for an answer now, so there is time to look what is in the FIFO.
+            if irqs & I_RXE != 0 && self.trace.is_some() {
+                self.read_frame();
+                self.note_lost(if field_gone { Lost::FieldGone } else { Lost::NotSelected });
+            }
+            if field_gone {
+                self.was_active = false;
+                self.note(Action::FieldLost);
+                return TargetEvent::FieldLost;
+            }
+            return TargetEvent::Idle;
         }
 
-        if (irqs & I_RXE) != 0 && self.was_active {
-            let Some((mut rd, last_bits)) = self.read_fifo_with_bits() else {
-                self.cmd(CMD_UNMASK_RECEIVE_DATA);
-                return TargetEvent::Idle;
-            };
-            if let Some(trace) = &mut self.trace {
-                trace.frame(&rd);
-            }
-            // A call has no CRC, and the chip can count that as an error.
-            if last_bits == 7 && matches!(rd[..], [0x26 | 0x52]) && irqs & I_ERR1 == 0 {
-                self.cmd(CMD_UNMASK_RECEIVE_DATA);
-                self.note(Action::Called);
-                return TargetEvent::Called;
-            }
-            drop_crc_a(&mut rd);
-            if (irqs & I_RX_BAD) != 0 || last_bits != 0 || rd.is_empty() {
-                self.cmd(CMD_UNMASK_RECEIVE_DATA);
-                self.note(Action::BadFrame);
-                return TargetEvent::BadFrame;
-            }
-            return TargetEvent::RxFrame(rd);
+        let (mut frame, last_bits) = self.read_frame();
+        // A call has no CRC, and the chip can count that as an error.
+        if last_bits == 7 && matches!(frame[..], [0x26 | 0x52]) && irqs & I_ERR1 == 0 {
+            self.cmd(CMD_UNMASK_RECEIVE_DATA);
+            self.note(Action::Called);
+            return TargetEvent::Called;
         }
-
-        TargetEvent::Idle
+        let why = if frame.is_empty() {
+            Lost::Empty
+        } else if irqs & I_ERR1 != 0 {
+            Lost::Framing
+        } else if irqs & I_PAR != 0 {
+            Lost::Parity
+        } else if last_bits != 0 {
+            Lost::PartOfAByte
+        } else if irqs & (I_CRC | I_ERR2) != 0 {
+            Lost::Crc
+        } else {
+            drop_crc_a(&mut frame);
+            if !frame.is_empty() {
+                return TargetEvent::RxFrame(frame);
+            }
+            Lost::Crc
+        };
+        self.cmd(CMD_UNMASK_RECEIVE_DATA);
+        self.note_lost(why);
+        if why == Lost::Empty {
+            return TargetEvent::Idle;
+        }
+        self.note(Action::BadFrame);
+        TargetEvent::BadFrame
     }
 
     fn target_tx_crc_a(&mut self, payload: &[u8]) -> bool {
@@ -2803,6 +2852,7 @@ pub(crate) mod target_tests {
         /// The count of the FIFO at the last read that started at 0x1C to 0x1F. The real chip
         /// (identity 2A) gives this one to a read that starts before and goes on to the count.
         count: [u8; 2],
+        broken_count: bool,
         script: VecDeque<Reader>,
         waits: bool,
         /// How often the end of an answer and the next command came in one read.
@@ -2840,6 +2890,7 @@ pub(crate) mod target_tests {
                 overrun: false,
                 keeps_crc: true,
                 count: [0; 2],
+                broken_count: false,
                 script: VecDeque::new(),
                 waits: false,
                 together: 0,
@@ -2953,7 +3004,9 @@ pub(crate) mod target_tests {
                         // A selection takes some milliseconds, so it is never there before this.
                         self.read_on();
                     }
-                    if (0x1C..=REG_FIFO_STATUS2).contains(&from) {
+                    if self.broken_count {
+                        self.count = [0; 2];
+                    } else if (0x1C..=REG_FIFO_STATUS2).contains(&from) {
                         let len = self.fifo.len();
                         self.count = [len as u8, ((len >> 2) as u8 & 0xC0) | self.last_bits << 1];
                     }
@@ -3157,6 +3210,7 @@ pub(crate) mod target_tests {
     fn the_first_command_after_the_selection_gets_its_answer() {
         let _g = quiet();
         let (chip, mut st25) = listening();
+        st25.start_trace();
         assert!(chip.borrow_mut().select());
         assert_eq!(st25.target_poll(), TargetEvent::Activated);
         // The end of the SAK, 0.2 ms later.
@@ -3174,6 +3228,63 @@ pub(crate) mod target_tests {
         let mut both = [0; 6];
         st25.rd_n(REG_IRQ_MAIN, &mut both);
         assert_eq!((both[4], st25.fifo_fill().0), (4, 3));
+    }
+
+    #[test]
+    fn the_fifo_check_sees_a_wrong_count() {
+        let _g = quiet();
+        let (chip, mut st25) = on_sim();
+        assert_eq!(st25.check_fifo(), Ok(()));
+        chip.borrow_mut().last_bits = 0;
+        chip.borrow_mut().broken_count = true;
+        let text = st25.check_fifo().unwrap_err();
+        assert_eq!(text, "the FIFO got 4 bytes and gave back 0");
+    }
+
+    #[test]
+    fn a_trace_says_why_a_frame_was_not_used() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        st25.start_trace();
+        let mut lost = |frame: &[u8], irqs: u32, last_bits: u8| {
+            {
+                let mut c = chip.borrow_mut();
+                c.masked = false;
+                c.send(frame);
+                (c.irqs, c.last_bits) = (irqs | I_RXS | I_RXE, last_bits);
+            }
+            let event = st25.target_poll();
+            let trace = st25.trace.as_ref().unwrap();
+            (event, trace.events().last().unwrap().lost, trace.to_string())
+        };
+        let (event, why, text) = lost(&[0x30, 0], 0, 0);
+        assert_eq!((event, why), (TargetEvent::Idle, Some(Lost::NotSelected)));
+        assert!(text.contains("  4 00 drop: not selected [30 00 02 A8]"), "{text}");
+
+        lost(&[], I_WU_A, 0);
+        lost(&[], 0, 0);
+        for (irqs, bits, why, says) in [
+            (I_CRC, 0, Lost::Crc, "00 drop: crc [30 00 02 A8]"),
+            (I_PAR, 0, Lost::Parity, "00 drop: parity [30 00 02 A8]"),
+            (I_ERR1, 0, Lost::Framing, "00 drop: framing [30 00 02 A8]"),
+            (0, 3, Lost::PartOfAByte, "06 drop: part of a byte [30 00 02 A8]"),
+        ] {
+            let (event, got, text) = lost(&[0x30, 0], irqs, bits);
+            assert_eq!((event, got), (TargetEvent::BadFrame, Some(why)));
+            assert!(text.contains(says), "{text}");
+        }
+        chip.borrow_mut().keeps_crc = false;
+        let mut empty = |irqs| {
+            let mut c = chip.borrow_mut();
+            (c.masked, c.fifo, c.last_bits) = (false, Vec::new(), 0);
+            c.irqs = I_RXE | irqs;
+            drop(c);
+            st25.target_poll();
+            st25.trace.as_ref().unwrap().to_string()
+        };
+        assert!(empty(0).contains("  0 00 drop: empty s1=00 s2=00"));
+        chip.borrow_mut().state = PT_STATE_OFF;
+        assert!(empty(I_EOF).contains("  0 00 drop: field gone []"));
     }
 
     #[test]
