@@ -8,10 +8,10 @@ use std::os::fd::RawFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cz_cap::picc::{build_ats, PiccSession};
-use cz_cap::st25::{fsc_from_code, NfcBackend, NfcProtocol, NfcTag, TargetEvent};
+use crate::picc::{build_ats, PiccSession};
+use crate::st25::{fsc_from_code, NfcBackend, NfcProtocol, NfcTag, TargetEvent};
 
-use crate::flipper_nfc::{build_pt_a_memory, tag_to_ndef};
+use crate::nfc_fmt::{build_pt_a_memory, tag_to_ndef};
 
 /// A lost interrupt edge costs this much, and a stop takes no longer.
 const IDLE_WAIT: Duration = Duration::from_millis(25);
@@ -559,10 +559,18 @@ fn wait(irq: Option<RawFd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cz_cap::pn532::{MockNfcBackend, MockTargetChannel};
+    use crate::pn532::{MockNfcBackend, MockTargetChannel};
+    use crate::ENV_LOCK;
     use std::cell::Cell;
+    use std::sync::MutexGuard;
+
+    /// Other tests turn Passive on, and that stops the chip.
+    fn quiet() -> MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn play(tag: &NfcTag, events: Vec<TargetEvent>) -> (Vec<Vec<u8>>, bool, Stats) {
+        let _g = quiet();
         let reader = MockTargetChannel::new(false);
         let mut chip = MockNfcBackend {
             target: reader.clone(),
@@ -591,6 +599,7 @@ mod tests {
 
     /// Leaves the channel as it is, for a look at what the card did with the chip.
     fn play_on(tag: &NfcTag, reader: &MockTargetChannel, events: Vec<TargetEvent>) -> usize {
+        let _g = quiet();
         let mut chip = MockNfcBackend {
             target: reader.clone(),
             ..MockNfcBackend::default()
@@ -614,15 +623,24 @@ mod tests {
     }
 
     fn ntag215() -> NfcTag {
-        let mut tag = crate::mock_tags()[0].clone();
-        for (i, page) in tag.pages.iter_mut().enumerate().skip(9) {
-            *page = [i as u8; 4];
+        let mut pages: Vec<[u8; 4]> = (0..135).map(|i| [i as u8; 4]).collect();
+        pages[0] = [0x04, 0xA1, 0xB2, 0x9F];
+        pages[1] = [0xC3, 0xD4, 0xE5, 0xF6];
+        pages[2] = [0; 4];
+        pages[3] = [0xE1, 0x10, 0x3E, 0x00];
+        pages[133] = [1, 2, 3, 4];
+        pages[134] = [0x80, 0x81, 0, 0];
+        NfcTag {
+            card_type: "NTAG215".into(),
+            uid: vec![0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6],
+            atqa: Some([0x44, 0x00]),
+            sak: Some(0x00),
+            pages,
+            pages_total: 135,
+            counter: Some(0x0102),
+            signature: Some((0..32).collect()),
+            ..NfcTag::default()
         }
-        tag.pages[133] = [1, 2, 3, 4];
-        tag.pages[134] = [0x80, 0x81, 0, 0];
-        tag.counter = Some(0x0102);
-        tag.signature = Some((0..32).collect());
-        tag
     }
 
     #[test]
@@ -789,7 +807,13 @@ mod tests {
     }
 
     fn badge() -> NfcTag {
-        crate::mock_tags()[1].clone()
+        NfcTag {
+            card_type: "MIFARE Classic 1K".into(),
+            uid: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            atqa: Some([0x04, 0x00]),
+            sak: Some(0x08),
+            ..NfcTag::default()
+        }
     }
 
     #[test]
@@ -920,10 +944,11 @@ mod tests {
         let mut holes = ntag215();
         holes.pages_missing = (20..100).collect();
         assert_eq!(Mode::text(&holes), "Type 2 Memory (55 of 135 pages)");
-        assert_eq!(Mode::of(&crate::mock_tags()[2]), Mode::FelicaId);
+        let felica = NfcTag { protocol: NfcProtocol::NfcF, ..NfcTag::default() };
+        assert_eq!(Mode::of(&felica), Mode::FelicaId);
         assert_eq!(Mode::of(&type4(&uri(3))), Mode::Type4Ndef);
         assert_eq!(Mode::of(&type4(&[])), Mode::Type4Plain);
-        let mut file = crate::flipper_nfc::parse_ndef_bytes(&uri(3)).unwrap();
+        let mut file = crate::nfc_fmt::parse_ndef_bytes(&uri(3)).unwrap();
         file.source_file = Some("badge.NDEF".into());
         assert_eq!(Mode::of(&file), Mode::Type4Ndef);
         assert_eq!(Card::new(&file).unwrap().pt[13], 0x20);

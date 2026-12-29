@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use cz_cap::emulate::{as_type4, Mode, Stats};
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
@@ -14,7 +15,6 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 
 use crate::an10833::{format_hex_spaced, NfcProtocol, NfcTag};
-use crate::emulate::{as_type4, Mode, Stats};
 
 pub const APP: &str = "cz-nfc";
 pub const TITLE: &str = "NFC";

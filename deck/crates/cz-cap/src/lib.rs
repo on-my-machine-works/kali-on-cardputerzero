@@ -1,4 +1,5 @@
 pub mod bus;
+pub mod emulate;
 pub mod gnss;
 pub mod gpsd;
 pub mod gpspipe;

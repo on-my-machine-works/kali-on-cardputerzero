@@ -10,7 +10,7 @@ use cz_cap::{
     app_hidden, check_preflight, check_preflight_until, loot, passive_preflight,
     set_app_background_active, BackgroundWork, ExpectedHardware, StorageMode, Worker, EXIT_WAIT,
 };
-use cz_cap::{exit_code_for_msg, passive_enabled};
+use cz_cap::{emulate, exit_code_for_msg, passive_enabled};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
@@ -20,7 +20,6 @@ use serde::Serialize;
 use slint::ComponentHandle;
 
 pub mod an10833;
-pub mod emulate;
 pub mod flipper_nfc;
 pub mod st25;
 #[cfg(feature = "gui")]
