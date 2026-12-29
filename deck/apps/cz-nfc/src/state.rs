@@ -375,7 +375,7 @@ impl Model {
             } else {
                 items.push(Kv::new(
                     "Pages",
-                    format!("{} read / {} total", t.pages.len(), t.pages_total),
+                    format!("{} read / {} total", t.pages_read(), t.pages_total),
                 ));
             }
             items.push(Kv::new("UID Hex", t.uid_hex()));
@@ -1042,7 +1042,7 @@ impl Model {
                             .clone()
                             .unwrap_or_else(|| {
                                 if !t.pages.is_empty() {
-                                    format!("{}/{} pages", t.pages.len(), t.pages_total)
+                                    format!("{}/{} pages", t.pages_read(), t.pages_total)
                                 } else {
                                     "UID / Header".into()
                                 }

@@ -158,8 +158,9 @@ pub fn format_flipper_nfc(tag: &NfcTag) -> String {
                 if !tag.pages.is_empty() {
                     let total = tag.pages_total.max(tag.pages.len());
                     out.push_str(&format!("Pages total: {total}\n"));
-                    out.push_str(&format!("Pages read: {}\n", tag.pages.len()));
-                    for (idx, p) in tag.pages.iter().enumerate() {
+                    out.push_str(&format!("Pages read: {}\n", tag.pages_read()));
+                    let known = |(idx, _): &(usize, _)| !tag.pages_missing.contains(idx);
+                    for (idx, p) in tag.pages.iter().enumerate().filter(known) {
                         out.push_str(&format!("Page {idx}: {}\n", format_hex_spaced(p)));
                     }
                 } else if !tag.ndef_raw.is_empty() {
@@ -374,8 +375,15 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
         };
     }
 
-    pages_indexed.sort_by_key(|(i, _)| *i);
-    let pages: Vec<[u8; 4]> = pages_indexed.into_iter().map(|(_, p)| p).collect();
+    // Each page keeps its number, so that the configuration at the end stays there.
+    let len = pages_indexed.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
+    let pages_missing: Vec<usize> = (0..len)
+        .filter(|n| !pages_indexed.iter().any(|(i, _)| i == n))
+        .collect();
+    let mut pages = vec![[0u8; 4]; len];
+    for (idx, page) in pages_indexed {
+        pages[idx] = page;
+    }
     if pages_total < pages.len() {
         pages_total = pages.len();
     }
@@ -460,6 +468,7 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
         dsfid,
         pages,
         pages_total,
+        pages_missing,
         ndef,
         source_file: None,
         security,
@@ -1057,5 +1066,21 @@ mod tests {
         let loaded = load_saved_tags(&[tmp.as_path()]);
         assert_eq!(loaded.len(), 3);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_dump_with_holes_keeps_the_place_of_each_page() {
+        let text = "Filetype: Flipper NFC device\nVersion: 4\nDevice type: NTAG/Ultralight\n\
+            UID: 04 A1 B2 C3 D4 E5 F6\nATQA: 00 44\nSAK: 00\nPages total: 135\nPages read: 7\n\
+            Page 0: 04 A1 B2 9F\nPage 1: C3 D4 E5 F6\nPage 2: 04 48 00 00\nPage 3: E1 10 3E 00\n\
+            Page 131: 04 00 00 04\nPage 132: 80 05 00 00\nPage 5: 01 02 03 04\n";
+        let tag = parse_flipper_nfc(text).unwrap();
+        assert_eq!((tag.pages.len(), tag.pages_total), (133, 135));
+        assert_eq!((tag.pages_missing.len(), tag.pages_read()), (126, 7));
+        assert_eq!(parse_flipper_nfc(&format_flipper_nfc(&tag)).unwrap(), tag);
+        assert_eq!(tag.pages[4], [0; 4]);
+        assert_eq!(tag.pages[5], [1, 2, 3, 4]);
+        assert_eq!(tag.pages[131], [4, 0, 0, 4], "CFG0");
+        assert_eq!(tag.security.as_deref(), Some("R+W-Pwd p04"));
     }
 }

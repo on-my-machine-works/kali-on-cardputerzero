@@ -255,6 +255,9 @@ pub struct NfcTag {
     pub dsfid: Option<u8>,
     pub pages: Vec<[u8; 4]>,
     pub pages_total: usize,
+    /// The numbers of `pages` that the dump does not have. They hold zeros.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages_missing: Vec<usize>,
     pub ndef: Vec<NdefRecord>,
     pub source_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,6 +294,7 @@ impl Default for NfcTag {
             dsfid: None,
             pages: Vec::new(),
             pages_total: 0,
+            pages_missing: Vec::new(),
             ndef: Vec::new(),
             source_file: None,
             security: None,
@@ -312,6 +316,10 @@ impl NfcTag {
 
     pub fn uid_compact(&self) -> String {
         self.uid.iter().map(|b| format!("{b:02X}")).collect()
+    }
+
+    pub fn pages_read(&self) -> usize {
+        self.pages.len().saturating_sub(self.pages_missing.len())
     }
 
     pub fn emulatable(&self) -> bool {

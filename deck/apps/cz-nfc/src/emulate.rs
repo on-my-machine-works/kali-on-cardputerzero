@@ -72,9 +72,9 @@ impl Mode {
     /// A dump with holes says how much of the memory it has.
     pub fn text(tag: &NfcTag) -> String {
         let mode = Self::of(tag);
-        match type2_chip(&tag.card_type) {
-            Some((_, total)) if mode == Self::Type2 && tag.pages.len() < total => {
-                format!("Type 2 Memory ({} of {total} pages)", tag.pages.len())
+        match type2_chip(tag) {
+            Some((_, total)) if mode == Self::Type2 && tag.pages_read() < total => {
+                format!("Type 2 Memory ({} of {total} pages)", tag.pages_read())
             }
             _ => mode.label().into(),
         }
@@ -116,9 +116,13 @@ struct Type2 {
     counter: Option<u32>,
 }
 
-/// `GET_VERSION` and the number of pages. A dump keeps only the name of the chip.
-fn type2_chip(card_type: &str) -> Option<([u8; 8], usize)> {
-    let (product, subtype, storage, pages) = match card_type {
+/// `GET_VERSION` and the number of pages. A dump keeps only the name of the chip, and some
+/// keep only the name of the family. Then the size of the memory tells which one it is.
+fn type2_chip(tag: &NfcTag) -> Option<([u8; 8], usize)> {
+    let family = tag.card_type.to_ascii_lowercase();
+    let by_size = ["ntag", "ultralight"].iter().any(|f| family.contains(f))
+        && !family.contains("i2c");
+    let (product, subtype, storage, pages) = match &tag.card_type {
         t if t.contains("EV1 (11)") => (0x03, 0x01, 0x0B, 20),
         t if t.contains("EV1 (21)") => (0x03, 0x01, 0x0E, 41),
         t if t.contains("NTAG210") => (0x04, 0x01, 0x0B, 20),
@@ -126,6 +130,14 @@ fn type2_chip(card_type: &str) -> Option<([u8; 8], usize)> {
         t if t.contains("NTAG213") => (0x04, 0x02, 0x0F, 45),
         t if t.contains("NTAG215") => (0x04, 0x02, 0x11, 135),
         t if t.contains("NTAG216") => (0x04, 0x02, 0x13, 231),
+        _ if by_size => match tag.pages_total {
+            20 => (0x03, 0x01, 0x0B, 20),
+            41 => (0x03, 0x01, 0x0E, 41),
+            45 => (0x04, 0x02, 0x0F, 45),
+            135 => (0x04, 0x02, 0x11, 135),
+            231 => (0x04, 0x02, 0x13, 231),
+            _ => return None,
+        },
         _ => return None,
     };
     Some(([0x00, 0x04, product, subtype, 0x01, 0x00, storage, 0x03], pages))
@@ -133,7 +145,7 @@ fn type2_chip(card_type: &str) -> Option<([u8; 8], usize)> {
 
 impl Type2 {
     fn new(tag: &NfcTag) -> Self {
-        let chip = type2_chip(&tag.card_type);
+        let chip = type2_chip(tag);
         let mut pages = tag.pages.clone();
         if let Some((_, total)) = chip {
             pages.resize(total.max(pages.len()), [0; 4]);
@@ -660,6 +672,7 @@ mod tests {
         let mut old = tag.clone();
         old.card_type = "MIFARE Ultralight / NTAG".into();
         old.pages.truncate(16);
+        old.pages_total = 16;
         let got = ask(&old, &[&[0x60], &[0x30, 14]]);
         assert_eq!(got[0], [NACK]);
         assert_eq!(got[1], [old.pages[14], old.pages[15], old.pages[0], old.pages[1]].concat());
@@ -701,6 +714,26 @@ mod tests {
         play_on(&ntag215(), &reader, events);
         let st = reader.state.lock().unwrap();
         assert_eq!((st.unmasked, st.tx_frames.len()), (2, 1));
+    }
+
+    #[test]
+    fn a_dump_with_only_the_family_name_still_has_a_version() {
+        for (total, product, storage) in
+            [(20, 3, 0x0B), (41, 3, 0x0E), (45, 4, 0x0F), (135, 4, 0x11), (231, 4, 0x13)]
+        {
+            let mut tag = ntag215();
+            tag.card_type = "NTAG/Ultralight".into();
+            tag.pages.resize(total, [0; 4]);
+            tag.pages_total = total;
+            let got = &ask(&tag, &[&[0x60]])[0];
+            assert_eq!((got[2], got[6]), (product, storage), "{total} pages");
+        }
+        let mut other = ntag215();
+        other.card_type = "NTAG I2C plus 1K".into();
+        assert_eq!(ask(&other, &[&[0x60]])[0], [NACK]);
+        other.card_type = "MIFARE Ultralight C".into();
+        other.pages_total = 48;
+        assert_eq!(ask(&other, &[&[0x60]])[0], [NACK]);
     }
 
     #[test]
@@ -884,6 +917,9 @@ mod tests {
         let mut partly = ntag215();
         partly.pages.truncate(12);
         assert_eq!(Mode::text(&partly), "Type 2 Memory (12 of 135 pages)");
+        let mut holes = ntag215();
+        holes.pages_missing = (20..100).collect();
+        assert_eq!(Mode::text(&holes), "Type 2 Memory (55 of 135 pages)");
         assert_eq!(Mode::of(&crate::mock_tags()[2]), Mode::FelicaId);
         assert_eq!(Mode::of(&type4(&uri(3))), Mode::Type4Ndef);
         assert_eq!(Mode::of(&type4(&[])), Mode::Type4Plain);
