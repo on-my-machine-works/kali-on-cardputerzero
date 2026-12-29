@@ -36,6 +36,8 @@ pub const RTL433_BIN: &str = "/usr/bin/rtl_433";
 pub const RTL433_TIMEOUT: Duration = Duration::from_millis(1_800);
 pub const RTL433_MAX_STDOUT: usize = 65_536;
 const SUB_RAW_PAIRS_PER_LINE: usize = 256;
+/// Much more than an event of `rtl_433` has.
+const MAX_DECODE_JSON: usize = 4_096;
 
 static NEXT_BURST_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -114,6 +116,9 @@ pub struct Rtl433Decode {
     pub action: Option<String>,
     pub mic: Option<String>,
     pub repeats: u16,
+    /// The event with all its fields.
+    #[serde(skip)]
+    pub json: String,
 }
 
 impl Rtl433Decode {
@@ -1123,6 +1128,7 @@ pub fn parse_rtl433_json_lines(raw: &str) -> Option<Rtl433Decode> {
             action,
             mic,
             repeats: 1,
+            json: trimmed.chars().take(MAX_DECODE_JSON).collect(),
         });
     }
     best

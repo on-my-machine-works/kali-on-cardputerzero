@@ -7,13 +7,14 @@ use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
-use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 
 use crate::bands::{
     format_mhz, BandPreset, FifoPacket, FifoPreset, SweepSample, DEFAULT_SQUELCH_DBM, SWEEP_BINS,
 };
 use crate::ook::{
-    build_wave_bars, FixedCode24, OokBadge, OokBurst, Rtl433Decode, WaveBar, MAX_OOK_BURSTS,
+    build_wave_bars, FixedCode24, OokBadge, OokBurst, Rtl433Decode, WaveBar, MAX_BURST_PULSES,
+    MAX_OOK_BURSTS,
 };
 
 pub const APP: &str = "cz-subghz";
@@ -23,7 +24,7 @@ pub const MAX_LOG_LINES: usize = 200;
 pub const RSSI_MIN_DBM: i16 = -115;
 pub const RSSI_MAX_DBM: i16 = -30;
 
-/// The rows of the Advanced view above its log.
+/// The rows of the Advanced view above its log. The last one is the last capture.
 const ADV_ROWS: usize = 6;
 
 const PKT_COLS: &[Col] = &[("Captured Frame", 6, 246, false)];
@@ -84,7 +85,71 @@ pub fn signal_word(dbm: i16) -> &'static str {
     }
 }
 
+fn packet_row(p: &FifoPacket) -> Row {
+    let word = signal_word(p.rssi_dbm);
+    let title = if p.ascii_preview().contains("SENS:") {
+        "Sensor Telemetry"
+    } else {
+        "Radio Frame"
+    };
+    let sub = format!("{word} ({} dBm) · {}", p.rssi_dbm, fit_px(&p.ascii_preview(), 150));
+    let (badge, tone) = if p.crc_ok { ("[OK]", Tone::Ok) } else { ("[BAD]", Tone::Warn) };
+    Row::new([title.to_string()]).sub(sub).badge(badge, tone)
+}
+
+fn burst_row(b: &OokBurst) -> Row {
+    let (badge, tone) = match b.badge() {
+        OokBadge::Rtl433 => ("[RTL]", Tone::Ok),
+        OokBadge::Decoding => ("[..]", Tone::Dim),
+        OokBadge::FixedPwm => ("[PWM]", Tone::Accent),
+        OokBadge::Raw => ("[OOK]", Tone::Dim),
+    };
+    Row::new([b.row_title()]).sub(fit_px(&b.row_subtitle(), 252)).badge(badge, tone)
+}
+
+fn inspect_packet(p: &FifoPacket) -> InspectPopup {
+    let text = format!(
+        "{:.3} MHz, {}\nSignal: {} dBm, LQI {}\nCheck: {}\nTime: {}\nPayload: {} bytes",
+        f64::from(p.freq_hz) / 1e6,
+        p.preset.label(),
+        p.rssi_dbm,
+        p.lqi,
+        if p.crc_ok { "ok" } else { "failed" },
+        p.ts,
+        p.payload.len(),
+    );
+    InspectPopup::text("Frame", &text).and_bytes(&p.payload, &[])
+}
+
+/// The event of `rtl_433` with all its fields, and the time of every pulse.
+fn inspect_burst(b: &OokBurst) -> InspectPopup {
+    let mut text = format!(
+        "{:.3} MHz, {}dBm\n{}, Te {} us, {:.1} ms\n",
+        f64::from(b.freq_hz) / 1e6,
+        b.peak_rssi_dbm,
+        b.profile.encoding.label(),
+        b.profile.te_us,
+        b.profile.duration_ms,
+    );
+    if let Some(code) = b.profile.fixed_code {
+        text.push_str(&format!("Fixed24: {}, {} frames\n", code.hex(), code.repeats));
+    }
+    if let Some(d) = &b.rtl433 {
+        text.push_str(&format!("{}\n{}\n", d.header_summary(), d.telemetry_summary()));
+        text.push_str(&format!("rtl_433: {}\n", d.json));
+    }
+    text.push_str(&format!("{} pulses, carrier + and silence - in us:\n", b.pulses.len()));
+    let shown = b.pulses.iter().take(MAX_BURST_PULSES);
+    let times: Vec<_> = shown.map(|p| format!("+{} -{}", p.mark_us, p.gap_us)).collect();
+    text.push_str(&times.join(" "));
+    if b.pulses.len() > MAX_BURST_PULSES {
+        text.push_str(" and more");
+    }
+    InspectPopup::text("OOK Frame", &text)
+}
+
 pub struct Model {
+    pub popup: Option<InspectPopup>,
     pub stack: ViewStack<View>,
     pub demo: bool,
     pub preflight: PreflightCheck,
@@ -138,13 +203,14 @@ impl Model {
         let mut tx_nav = ListNav::detail();
         tx_nav.set_len(4);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(5);
+        help_nav.set_len(6);
         let root = if preflight.ready {
             View::BandActivity
         } else {
             View::Preflight
         };
         let mut model = Self {
+            popup: None,
             stack: ViewStack::new(root),
             demo,
             preflight,
@@ -223,7 +289,27 @@ impl Model {
                 .replace_in_place(View::Preflight, View::BandActivity);
         } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
             self.stack.reset(View::Preflight);
+            self.popup = None;
         }
+    }
+
+    fn inspect_advanced(&self) -> Option<InspectPopup> {
+        if self.adv_nav.sel + 1 != ADV_ROWS {
+            return InspectPopup::row(&self.adv_nav, &self.advanced_items());
+        }
+        if self.preset.is_ook() {
+            self.last_burst().map(inspect_burst)
+        } else {
+            self.last_packet().map(inspect_packet)
+        }
+    }
+
+    fn last_burst(&self) -> Option<&OokBurst> {
+        self.selected_ook.as_ref().or_else(|| self.ook_bursts.first())
+    }
+
+    fn last_packet(&self) -> Option<&FifoPacket> {
+        self.selected_packet.as_ref().or_else(|| self.packets.first())
     }
 
     fn setup_items(&self) -> (&'static str, Vec<Kv>) {
@@ -329,17 +415,10 @@ impl Model {
         if let Some(d) = &decoded {
             self.push_log(format!("rtl_433: {}", d.header_summary()));
         }
-        for b in &mut self.ook_bursts {
+        for b in self.ook_bursts.iter_mut().chain(&mut self.selected_ook) {
             if b.id == burst_id {
                 b.decode_pending = false;
-                b.rtl433 = decoded.clone();
-                break;
-            }
-        }
-        if let Some(sel) = &mut self.selected_ook {
-            if sel.id == burst_id {
-                sel.decode_pending = false;
-                sel.rtl433 = decoded;
+                b.rtl433.clone_from(&decoded);
             }
         }
     }
@@ -429,6 +508,9 @@ impl Model {
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        if InspectPopup::take_key(&mut self.popup, key) {
+            return Vec::new();
+        }
         if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
@@ -526,7 +608,11 @@ impl Model {
                 _ => Vec::new(),
             },
             View::PacketDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
+                DeckKey::Enter => {
+                    self.popup = self.selected_packet.as_ref().map(inspect_packet);
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
                 DeckKey::Soft(1) => {
                     if self.selected_packet.is_some() {
                         self.qr_frame_idx = 0;
@@ -560,7 +646,11 @@ impl Model {
                 _ => Vec::new(),
             },
             View::OokDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => {
+                DeckKey::Enter => {
+                    self.popup = self.selected_ook.as_ref().map(inspect_burst);
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
                     if let Some(b) = self.selected_ook.clone() {
                         vec![Effect::SaveOokBurst(Box::new(b))]
                     } else {
@@ -632,6 +722,10 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Advanced => match key {
+                DeckKey::Enter if self.adv_nav.sel > 0 => {
+                    self.popup = self.inspect_advanced();
+                    Vec::new()
+                }
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     self.preset = self.preset.next();
                     if !self.preset.is_ook() {
@@ -739,6 +833,59 @@ impl Model {
         }
     }
 
+    fn advanced_items(&self) -> Vec<Kv> {
+        let sw = self.band.switch_path();
+        let mut items = vec![
+            Kv::new("Preset", self.preset.label()).tone(Tone::Accent),
+            Kv::new(
+                "Squelch",
+                format!("{} dBm (Up/Down on graph)", self.squelch_dbm),
+            ),
+            Kv::new(
+                "OOK Gate",
+                format!("{} ({} noise)", self.ook_gate_label(), self.ook_noise_count),
+            )
+            .tone(if self.ook_raw_all {
+                Tone::Warn
+            } else {
+                Tone::Ok
+            }),
+            Kv::new(
+                "RF Path",
+                format!(
+                    "SW0={} SW1={} (0x{:02X})",
+                    u8::from(sw.rf_sw0_gpio14),
+                    u8::from(sw.rf_sw1),
+                    sw.iocfg2_gdo2
+                ),
+            ),
+            Kv::new(
+                "TX State",
+                if self.tx_armed_for_band() {
+                    "ARMED"
+                } else {
+                    "SAFE RX ONLY"
+                },
+            )
+            .tone(if self.tx_armed_for_band() {
+                Tone::Warn
+            } else {
+                Tone::Ok
+            }),
+            if self.preset.is_ook() {
+                let last = self.last_burst().map(OokBurst::row_title);
+                Kv::new("Last OOK", last.unwrap_or_else(|| "-".into()))
+            } else {
+                let last = self.last_packet().map(FifoPacket::hex_preview);
+                Kv::new("Last Hex", last.unwrap_or_else(|| "-".into()))
+            },
+        ];
+        for (i, l) in self.logs.iter().rev().take(4).enumerate() {
+            items.push(Kv::new(format!("Log {i}"), l.clone()).tone(Tone::Dim));
+        }
+        items
+    }
+
     pub fn render(&self) -> Screen {
         let mut chips = Vec::new();
         if self.demo {
@@ -751,7 +898,7 @@ impl Model {
 
         let close = Softkey::close(!self.stack.at_root());
 
-        match self.stack.current() {
+        let screen = match self.stack.current() {
             View::Preflight => {
                 let (heading, items) = self.setup_items();
                 Screen {
@@ -792,18 +939,7 @@ impl Model {
                 let is_ook = self.preset.is_ook();
                 let mode_key = Softkey::new(if is_ook { "FSK" } else { "OOK" }).active(is_ook);
                 let table = if is_ook {
-                    Table::windowed(PKT_COLS, &self.ook_nav, |i| {
-                        let b = &self.ook_bursts[i];
-                        let (badge, tone) = match b.badge() {
-                            OokBadge::Rtl433 => ("[RTL]", Tone::Ok),
-                            OokBadge::Decoding => ("[..]", Tone::Dim),
-                            OokBadge::FixedPwm => ("[PWM]", Tone::Accent),
-                            OokBadge::Raw => ("[OOK]", Tone::Dim),
-                        };
-                        Row::new([b.row_title()])
-                            .sub(fit_px(&b.row_subtitle(), 252))
-                            .badge(badge, tone)
-                    })
+                    Table::windowed(PKT_COLS, &self.ook_nav, |i| burst_row(&self.ook_bursts[i]))
                     .header(format!(
                         "{} OOK Bursts ({})",
                         self.band.antenna_label(),
@@ -812,24 +948,7 @@ impl Model {
                     .badge(266, 44)
                     .empty("Listening for OOK pulses above squelch")
                 } else {
-                    Table::windowed(PKT_COLS, &self.pkt_nav, |i| {
-                        let p = &self.packets[i];
-                        let word = signal_word(p.rssi_dbm);
-                        let title = if p.ascii_preview().contains("SENS:") {
-                            "Sensor Telemetry"
-                        } else {
-                            "Radio Frame"
-                        };
-                        let sub = format!(
-                            "{word} ({} dBm) · {}",
-                            p.rssi_dbm,
-                            fit_px(&p.ascii_preview(), 150)
-                        );
-                        Row::new([title.to_string()]).sub(sub).badge(
-                            if p.crc_ok { "[OK]" } else { "[BAD]" },
-                            if p.crc_ok { Tone::Ok } else { Tone::Warn },
-                        )
-                    })
+                    Table::windowed(PKT_COLS, &self.pkt_nav, |i| packet_row(&self.packets[i]))
                     .header(format!(
                         "{} Packets ({})",
                         self.band.antenna_label(),
@@ -1047,68 +1166,7 @@ impl Model {
                 }
             }
             View::Advanced => {
-                let sw = self.band.switch_path();
-                let mut items = vec![
-                    Kv::new("Preset", self.preset.label()).tone(Tone::Accent),
-                    Kv::new(
-                        "Squelch",
-                        format!("{} dBm (Up/Down on graph)", self.squelch_dbm),
-                    ),
-                    Kv::new(
-                        "OOK Gate",
-                        format!("{} ({} noise)", self.ook_gate_label(), self.ook_noise_count),
-                    )
-                    .tone(if self.ook_raw_all {
-                        Tone::Warn
-                    } else {
-                        Tone::Ok
-                    }),
-                    Kv::new(
-                        "RF Path",
-                        format!(
-                            "SW0={} SW1={} (0x{:02X})",
-                            u8::from(sw.rf_sw0_gpio14),
-                            u8::from(sw.rf_sw1),
-                            sw.iocfg2_gdo2
-                        ),
-                    ),
-                    Kv::new(
-                        "TX State",
-                        if self.tx_armed_for_band() {
-                            "ARMED"
-                        } else {
-                            "SAFE RX ONLY"
-                        },
-                    )
-                    .tone(if self.tx_armed_for_band() {
-                        Tone::Warn
-                    } else {
-                        Tone::Ok
-                    }),
-                    Kv::new(
-                        if self.preset.is_ook() {
-                            "Last OOK"
-                        } else {
-                            "Last Hex"
-                        },
-                        if self.preset.is_ook() {
-                            self.selected_ook
-                                .as_ref()
-                                .or_else(|| self.ook_bursts.first())
-                                .map(OokBurst::row_title)
-                                .unwrap_or_else(|| "-".into())
-                        } else {
-                            self.selected_packet
-                                .as_ref()
-                                .or_else(|| self.packets.first())
-                                .map(|p| p.hex_preview())
-                                .unwrap_or_else(|| "-".into())
-                        },
-                    ),
-                ];
-                for (i, l) in self.logs.iter().rev().take(4).enumerate() {
-                    items.push(Kv::new(format!("Log {i}"), l.clone()).tone(Tone::Dim));
-                }
+                let items = self.advanced_items();
                 Screen {
                     title: "Advanced".into(),
                     chips,
@@ -1183,6 +1241,7 @@ impl Model {
                     Kv::new("Hardware", "Cap CC1101 + NFC with matching whip"),
                     Kv::new("Antennas", "315 / 433 / 868-915 MHz RP-SMA whips"),
                     Kv::new("Keys", "Left/Right band, Up/Down squelch"),
+                    Kv::new("Enter", "Shows an open frame or a log line in full"),
                     Kv::new("Safety", "RX-only until you confirm antenna"),
                 ];
                 Screen {
@@ -1201,7 +1260,8 @@ impl Model {
                     ..Default::default()
                 }
             }
-        }
+        };
+        screen.with_popup(&self.popup)
     }
 }
 
@@ -1354,6 +1414,60 @@ mod tests {
         m.on_key(DeckKey::Soft(1));
         assert_eq!(m.toast, "OOK Gate: Raw All");
         assert!(m.admits_ook(&noise));
+    }
+
+    fn listening() -> Model {
+        let ready = PreflightCheck::ok(ExpectedHardware::Cc1101Subghz);
+        let mut m = Model::new(false, ready, false, None);
+        for p in crate::mock_packets(m.band, m.preset) {
+            m.record_packet(p);
+        }
+        for b in crate::ook::demo_ook_bursts(m.band) {
+            m.record_ook_burst(b);
+        }
+        m.on_key(DeckKey::Soft(1));
+        m
+    }
+
+    fn popup_text(m: &Model) -> String {
+        let popup = m.popup.as_ref().unwrap();
+        assert!(m.render().text().contains(&format!("[{} 1-", popup.title)));
+        popup.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn enter_shows_frames_pulses_and_log_lines_in_full() {
+        let mut m = listening();
+        m.packets[0].payload = (0..61).collect();
+        m.on_key(DeckKey::Enter);
+        assert!(m.on_key(DeckKey::Enter).is_empty(), "nothing is saved");
+        let text = popup_text(&m);
+        assert!(text.contains("433.920 MHz, GFSK 38k") && text.contains("Payload: 61 bytes"));
+        assert!(text.contains("038: 38 39 3A 3B 3C"), "{text}");
+        assert!(m.on_key(DeckKey::Soft(2)).is_empty() && m.view() == View::PacketDetail);
+        m.on_key(DeckKey::Enter);
+
+        m.on_key(DeckKey::Soft(3));
+        m.on_key(DeckKey::Enter);
+        assert!(m.popup.is_none(), "the first row still changes the preset");
+        m.on_key(DeckKey::Soft(4));
+        let why = format!("open err: {}", "no CC1101 answered on /dev/spidev0.1 ".repeat(4));
+        m.push_log(why.clone());
+        m.adv_nav.select(ADV_ROWS);
+        m.on_key(DeckKey::Enter);
+        assert_eq!(popup_text(&m), why.trim_end());
+        m.on_key(DeckKey::Esc);
+
+        let json = r#"{"model":"Nexus-TH","id":42,"temperature_C":21.5,"extra":"0xBEEF"}"#;
+        let decoded = crate::ook::parse_rtl433_json_lines(json);
+        m.apply_ook_decode(m.ook_bursts[0].id, decoded);
+        m.preset = FifoPreset::OokAsync;
+        m.adv_nav.select(ADV_ROWS - 1);
+        m.on_key(DeckKey::Enter);
+        let text = popup_text(&m);
+        assert!(text.contains("0xBEEF"), "{text}");
+        let p = m.ook_bursts[0].pulses[0];
+        assert!(text.contains(&format!("in us: +{} -{} +", p.mark_us, p.gap_us)), "{text}");
     }
 
     #[test]

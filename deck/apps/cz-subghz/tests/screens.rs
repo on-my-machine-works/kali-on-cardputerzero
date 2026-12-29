@@ -67,11 +67,14 @@ fn subghz_progressive_flow_and_shots() {
     let app = cz_subghz::App::new().unwrap();
     app.ui.show().unwrap();
     let w = app.ui.window();
-    let save = |name: &str| {
-        assert_native_softkeys(&app);
+    let shoot = |name: &str| {
         let f = shot::capture();
         f.assert_chrome();
         f.save_png(shot::shot_dir().join(format!("cz-subghz_{name}.png")));
+    };
+    let save = |name: &str| {
+        assert_native_softkeys(&app);
+        shoot(name);
     };
 
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
@@ -162,7 +165,12 @@ fn subghz_progressive_flow_and_shots() {
     assert!(app.inspect(|m| m.render().qr().is_some()).unwrap());
     save("2f_ook_qr");
     shot::press(w, DeckKey::Soft(0)); // -> OokDetail
+    shot::press(w, DeckKey::Enter); // the window with all timings, above the logic strip
+    assert!(app.inspect(|m| m.popup.is_some()).unwrap());
+    shoot("2g_ook_inspect");
+    shot::press(w, DeckKey::Enter);
     shot::press(w, DeckKey::Soft(0)); // -> Packets
+
     shot::press(w, DeckKey::Soft(1)); // -> back to FSK mode
 
     // Advanced drawer via [7] Adv.
