@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::pins::GPIOCHIP;
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct SpiIocTransfer {
     tx_buf: u64,
     rx_buf: u64,
@@ -22,7 +22,9 @@ struct SpiIocTransfer {
 }
 const _: () = assert!(std::mem::size_of::<SpiIocTransfer>() == 32);
 
+const SPI_IOC_MESSAGE_0: libc::c_ulong = 0x4000_6B00;
 const SPI_IOC_MESSAGE_1: libc::c_ulong = 0x4020_6B00;
+const PARTS_PER_MESSAGE: usize = 6;
 const SPI_IOC_WR_MODE: libc::c_ulong = 0x4001_6B01;
 const SPI_IOC_WR_BITS_PER_WORD: libc::c_ulong = 0x4001_6B03;
 const SPI_IOC_WR_MAX_SPEED_HZ: libc::c_ulong = 0x4004_6B04;
@@ -87,6 +89,29 @@ impl Spi {
         // SAFETY: `tr` matches Linux `struct spi_ioc_transfer` (32 bytes) and `buf` outlives the call.
         let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), SPI_IOC_MESSAGE_1 as _, &tr) };
         if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Sends each part with its own chip select, but all of them in one message. Between two
+    /// messages the LCD, which is on the same bus, can take it for 19 ms.
+    pub fn send_all(&self, parts: &[&[u8]]) -> io::Result<()> {
+        assert!((1..=PARTS_PER_MESSAGE).contains(&parts.len()));
+        let mut tr = [SpiIocTransfer::default(); PARTS_PER_MESSAGE];
+        for (i, (tr, part)) in tr.iter_mut().zip(parts).enumerate() {
+            tr.tx_buf = part.as_ptr() as u64;
+            tr.len = part.len() as u32;
+            tr.speed_hz = self.speed_hz;
+            tr.bits_per_word = 8;
+            // On the last part this would leave the chip selected.
+            tr.cs_change = u8::from(i + 1 < parts.len());
+        }
+        let size = (parts.len() * size_of::<SpiIocTransfer>()) as libc::c_ulong;
+        let message = SPI_IOC_MESSAGE_0 | size << 16;
+        // SAFETY: `message` names the size of the first `parts.len()` entries of `tr`, and each
+        // part outlives the call. Without `rx_buf` nothing is written.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), message as _, tr.as_ptr()) } < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
