@@ -15,8 +15,8 @@ use crate::bands::{
     encode_hex, freq_to_regs, rssi_byte_to_dbm, BandPreset, FifoPacket, FifoPreset, SweepSample,
     CC1101_NREGS, SWEEP_BINS,
 };
-use crate::listen::{self, Air};
-use crate::ook::{OokBurst, OokSegmenter, PulsePair};
+use crate::listen::{Air, Caught, Listener};
+use crate::ook::{OokBurst, PulsePair};
 use crate::replay::{check_tx, send_bits, send_frame, OokBits, TxError, TxFifo};
 
 const MARC_IDLE: u8 = 0x01;
@@ -76,10 +76,6 @@ impl Air for Gdo0Air<'_> {
 
     fn rssi_dbm(&mut self) -> i16 {
         rssi_byte_to_dbm(read_status(self.spi, STATUS_RSSI))
-    }
-
-    fn wait_for_edges(&mut self) -> Result<bool, String> {
-        self.line.poll_readable(12).map_err(|e| format!("poll GPIO15 (GDO0): {e}"))
     }
 
     fn read_edges(&mut self, out: &mut Vec<GpioV2LineEvent>) -> Result<bool, String> {
@@ -392,23 +388,21 @@ impl Cc1101Radio {
         Ok(())
     }
 
-    /// `seg` and `ev_buf` keep what one call leaves for the next.
     pub fn poll_ook_bursts(
         &mut self,
         band: BandPreset,
         squelch_dbm: i16,
-        seg: &mut OokSegmenter,
-        ev_buf: &mut Vec<GpioV2LineEvent>,
+        listener: &mut Listener,
     ) -> Result<Vec<OokBurst>, String> {
         if passive_enabled() {
             self.leave_ook_rx();
-            seg.reset();
+            listener.reset();
             return Err("OOK RX stopped: Passive mode is active".into());
         }
         check_ook_uart_preflight(self.uart_conflict || is_cap_uart_enabled()).inspect_err(
             |_| {
                 self.leave_ook_rx();
-                seg.reset();
+                listener.reset();
             },
         )?;
         if self.marcstate() == MARC_IDLE {
@@ -418,12 +412,12 @@ impl Cc1101Radio {
             return Err("CC1101 GDO0 edge line is not open".into());
         };
         let mut air = Gdo0Air { spi: &self.spi, line };
-        let bursts = listen::poll(&mut air, seg, ev_buf, squelch_dbm).inspect_err(|_| {
+        let bursts = listener.poll(&mut air, squelch_dbm).inspect_err(|_| {
             self.leave_ook_rx();
-            seg.reset();
+            listener.reset();
         })?;
-        let burst = |(peak_dbm, pulses)| {
-            OokBurst::from_pulses(band, band.center_hz(), peak_dbm, pulses, utc_hms())
+        let burst = |b: Caught| {
+            OokBurst::from_pulses(band, band.center_hz(), b.peak_dbm, b.pulses, utc_hms())
         };
         Ok(bursts.into_iter().map(burst).collect())
     }

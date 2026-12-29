@@ -22,15 +22,23 @@ pub const MIN_RAW_PULSES: usize = 18;
 /// Slicer chatter is this short: it is the noise that the glitch filter lets through.
 pub(crate) const MIN_TE_US: u32 = 90;
 /// How far a carrier must be above the ambient noise to open a burst. The best of a row of
-/// readings holds it open, and that is up to 11 dB above the average of noise.
-pub const NOISE_MARGIN_DB: i16 = 14;
-/// An open burst ends when the carrier is this far below the gate that opened it...
+/// readings of noise gets there too, but its edges have no timing.
+pub const NOISE_MARGIN_DB: i16 = 9;
+/// A reading this far below the gate of an open burst is not the carrier of its transmitter.
 pub const HOLD_HYSTERESIS_DB: i16 = 4;
-/// ...for this long.
-pub const CARRIER_DROP_CLOSE_US: u64 = 4_000;
-pub const BURST_GAP_CLOSE_US: u32 = 20_000;
-pub const MAX_BURST_PULSES: usize = 2_048;
-pub const MAX_BURST_WINDOW_US: u64 = 400_000;
+/// Without a carrier or without edges for so long, a burst is over. Sensors wait up to 30 ms
+/// between two frames, and `rtl_433` needs all the frames together.
+pub const QUIET_CLOSE_US: u32 = 35_000;
+/// What a capture has for its last gap, which has no end.
+pub const LAST_GAP_US: u32 = 20_000;
+/// The slicer makes such spikes in a gap. A real mark is not so short.
+const MAX_SPIKE_US: u32 = 65;
+/// No signal ends with one mark after such a gap.
+const LONE_MARK_GAP_US: u32 = 8_000;
+/// A gap that is longer than those between bits.
+const SYNC_GAP_US: u64 = 2_000;
+pub const MAX_BURST_PULSES: usize = 3_072;
+pub const MAX_BURST_WINDOW_US: u64 = 650_000;
 pub const MAX_OOK_BURSTS: usize = 64;
 pub const WAVE_INNER_W: i32 = 304;
 pub const RTL433_BIN: &str = "/usr/bin/rtl_433";
@@ -328,8 +336,9 @@ pub struct OokSegmenter {
     cur_rise_ns: Option<u64>,
     pending_mark: Option<(u32, u64)>,
     pulses: Vec<PulsePair>,
-    /// Average of the readings below the squelch, in 1/16 dB.
-    noise_floor_x16: Option<i32>,
+    /// Average of the readings of noise, in 1/1024 dB.
+    noise_floor: Option<i32>,
+    floor_readings: i32,
     open_gate_dbm: i16,
     drop: Option<CarrierDrop>,
 }
@@ -357,25 +366,29 @@ impl OokSegmenter {
             cur_rise_ns: None,
             pending_mark: None,
             pulses: Vec::new(),
-            noise_floor_x16: None,
+            noise_floor: None,
+            floor_readings: 0,
             open_gate_dbm: 0,
             drop: None,
         }
     }
 
-    /// Feeds a reading to the ambient average. Only those below the squelch count, and not
-    /// the gaps of an open burst, so a signal does not raise its own gate.
+    /// Feeds a reading to the ambient average, which takes a quarter of a second to follow. Only
+    /// those below the gate count, and not the gaps of an open burst, so a signal does not raise
+    /// its own gate.
     pub fn observe_ambient(&mut self, rssi_dbm: i16, squelch_dbm: i16) {
-        if self.in_burst || rssi_dbm >= squelch_dbm {
+        let is_loud = self.noise_floor.is_some() && rssi_dbm >= self.gate_dbm(squelch_dbm);
+        if self.in_burst || is_loud {
             return;
         }
-        let sample = i32::from(rssi_dbm) * 16;
-        let floor = self.noise_floor_x16.map_or(sample, |f| f + (sample - f) / 8);
-        self.noise_floor_x16 = Some(floor);
+        let sample = i32::from(rssi_dbm) * 1024;
+        self.floor_readings = (self.floor_readings + 1).min(64);
+        let floor = self.noise_floor.unwrap_or(sample);
+        self.noise_floor = Some(floor + (sample - floor) / self.floor_readings);
     }
 
     pub fn noise_floor_dbm(&self) -> Option<i16> {
-        self.noise_floor_x16.map(|f| (f / 16) as i16)
+        self.noise_floor.map(|f| (f / 1024) as i16)
     }
 
     pub fn gate_dbm(&self, squelch_dbm: i16) -> i16 {
@@ -411,7 +424,7 @@ impl OokSegmenter {
             if !weak {
                 self.drop = None;
             } else if let Some(drop) = self.drop {
-                if ts_ns.saturating_sub(drop.since_ns) / 1_000 >= CARRIER_DROP_CLOSE_US {
+                if ts_ns.saturating_sub(drop.since_ns) / 1_000 >= u64::from(QUIET_CLOSE_US) {
                     return self.close_at(drop);
                 }
             }
@@ -433,7 +446,7 @@ impl OokSegmenter {
         if let Some(mark_us) = drop.last_mark_us {
             self.pulses.push(PulsePair {
                 mark_us,
-                gap_us: BURST_GAP_CLOSE_US,
+                gap_us: LAST_GAP_US,
             });
         }
         self.take_burst()
@@ -458,10 +471,10 @@ impl OokSegmenter {
                     self.cur_rise_ns = Some(orig_rise);
                     return None;
                 }
-                if gap_us >= BURST_GAP_CLOSE_US {
+                if gap_us >= QUIET_CLOSE_US {
                     self.pulses.push(PulsePair {
                         mark_us: prev_mark_us,
-                        gap_us: BURST_GAP_CLOSE_US,
+                        gap_us: LAST_GAP_US,
                     });
                     self.pending_mark = None;
                     let out = self.take_burst();
@@ -485,7 +498,12 @@ impl OokSegmenter {
         } else {
             let rise_ns = self.cur_rise_ns.take()?;
             let mark_us = (ts_ns.saturating_sub(rise_ns) / 1_000) as u32;
-            if mark_us < MIN_PULSE_US {
+            let in_sync_gap = self.pending_mark.is_some_and(|(_, prev_fall_ns)| {
+                rise_ns.saturating_sub(prev_fall_ns) / 1_000 >= SYNC_GAP_US
+            });
+            let is_weak = self.hold_dbm().is_some_and(|hold| rssi_dbm < hold);
+            let spike_us = if in_sync_gap || is_weak { MAX_SPIKE_US } else { MIN_PULSE_US };
+            if mark_us < spike_us {
                 // `pending_mark` stays, so the gap goes on over the spike.
                 if self.pending_mark.is_none() && self.pulses.is_empty() {
                     self.reset();
@@ -505,7 +523,7 @@ impl OokSegmenter {
             if self.pulses.len() + 1 >= MAX_BURST_PULSES || elapsed_us >= MAX_BURST_WINDOW_US {
                 self.pulses.push(PulsePair {
                     mark_us: clamped_mark,
-                    gap_us: BURST_GAP_CLOSE_US,
+                    gap_us: LAST_GAP_US,
                 });
                 return self.take_burst();
             }
@@ -532,7 +550,7 @@ impl OokSegmenter {
                 }
                 self.pulses.push(PulsePair {
                     mark_us: MAX_BURST_WINDOW_US as u32,
-                    gap_us: BURST_GAP_CLOSE_US,
+                    gap_us: LAST_GAP_US,
                 });
                 return self.take_burst();
             }
@@ -540,11 +558,11 @@ impl OokSegmenter {
         }
         if let Some((prev_mark_us, prev_fall_ns)) = self.pending_mark {
             let quiet_us = now_ns.saturating_sub(prev_fall_ns) / 1_000;
-            if quiet_us >= u64::from(BURST_GAP_CLOSE_US) {
+            if quiet_us >= u64::from(QUIET_CLOSE_US) {
                 self.pending_mark = None;
                 self.pulses.push(PulsePair {
                     mark_us: prev_mark_us,
-                    gap_us: BURST_GAP_CLOSE_US,
+                    gap_us: LAST_GAP_US,
                 });
                 return self.take_burst();
             }
@@ -568,7 +586,8 @@ impl OokSegmenter {
     }
 
     fn take_burst(&mut self) -> Option<Vec<PulsePair>> {
-        let pulses = std::mem::take(&mut self.pulses);
+        let mut pulses = std::mem::take(&mut self.pulses);
+        drop_spikes(&mut pulses);
         self.in_burst = false;
         self.burst_start_ns = 0;
         self.cur_rise_ns = None;
@@ -591,7 +610,7 @@ impl OokProfile {
         let mut total_us = 0u64;
         for (i, p) in pulses.iter().enumerate() {
             total_us += u64::from(p.mark_us);
-            let is_trailing_close = i + 1 == pulse_count && p.gap_us >= BURST_GAP_CLOSE_US;
+            let is_trailing_close = i + 1 == pulse_count && p.gap_us >= LAST_GAP_US;
             if !is_trailing_close {
                 total_us += u64::from(p.gap_us);
             }
@@ -615,6 +634,38 @@ impl OokProfile {
             wave_bars,
         }
     }
+}
+
+/// Takes out what noise left at the ends of a burst and in its gaps: marks that are much shorter
+/// than those of the signal.
+fn drop_spikes(pulses: &mut Vec<PulsePair>) {
+    let te_us = estimate_te_us(pulses);
+    let is_spike = |p: &PulsePair| p.mark_us < te_us * 6 / 10;
+    let first = pulses.iter().position(|p| !is_spike(p)).unwrap_or(0);
+    let mut kept = Vec::with_capacity(pulses.len());
+    let mut rest = &pulses[first..];
+    while let Some((&(mut pulse), after)) = rest.split_first() {
+        let (spikes, after) = after.split_at(after.iter().take_while(|p| is_spike(p)).count());
+        rest = after;
+        let whole_us = spikes.iter().fold(pulse.gap_us, |sum, p| sum + p.mark_us + p.gap_us);
+        match spikes.last() {
+            Some(last) if after.is_empty() => pulse.gap_us = last.gap_us,
+            Some(_) if whole_us >= 5 * te_us / 2 => pulse.gap_us = whole_us,
+            _ => {
+                kept.push(pulse);
+                kept.extend_from_slice(spikes);
+                continue;
+            }
+        }
+        kept.push(pulse);
+    }
+    if let [.., before, last] = &mut kept[..] {
+        if before.gap_us >= LONE_MARK_GAP_US {
+            before.gap_us = last.gap_us;
+            kept.pop();
+        }
+    }
+    *pulses = kept;
 }
 
 fn estimate_te_us(pulses: &[PulsePair]) -> u32 {
@@ -873,7 +924,7 @@ pub fn build_wave_bars(pulses: &[PulsePair], te_us: u32) -> Vec<WaveBar> {
         total += u64::from(m);
 
         let is_last = idx + 1 == slice.len();
-        if is_last && p.gap_us >= BURST_GAP_CLOSE_US {
+        if is_last && p.gap_us >= LAST_GAP_US {
             break;
         }
         let is_sync = p.gap_us >= sync_cut;
@@ -1169,7 +1220,7 @@ pub fn synth_pwm24_pulses(code: u32, te_us: u32, repeats: usize) -> Vec<PulsePai
         pulses.push(PulsePair {
             mark_us: te_us,
             gap_us: if r + 1 == repeats {
-                BURST_GAP_CLOSE_US
+                QUIET_CLOSE_US
             } else {
                 sync_gap
             },
@@ -1203,7 +1254,7 @@ pub fn synth_nexus_th_pulses(id: u8, channel: u8, temp_tenths_c: i16, rh: u8) ->
         }
         if r == 3 {
             if let Some(last) = pulses.last_mut() {
-                last.gap_us = BURST_GAP_CLOSE_US;
+                last.gap_us = QUIET_CLOSE_US;
             }
         }
     }
@@ -1266,7 +1317,7 @@ mod tests {
         }
 
         let burst = seg
-            .flush_idle(t + u64::from(BURST_GAP_CLOSE_US) * 1_000)
+            .flush_idle(t + u64::from(QUIET_CLOSE_US) * 1_000)
             .expect("burst closed on quiet gap");
         assert_eq!(burst.len(), 8);
         assert_eq!(burst[2].mark_us, 350);
@@ -1321,6 +1372,10 @@ mod tests {
             .collect()
     }
 
+    fn pairs(raw: &[(u32, u32)]) -> Vec<PulsePair> {
+        raw.iter().map(|&(mark_us, gap_us)| PulsePair { mark_us, gap_us }).collect()
+    }
+
     fn burst(pulses: Vec<PulsePair>) -> OokBurst {
         OokBurst::from_pulses(BandPreset::Mhz433, 433_920_000, -60, pulses, String::new())
     }
@@ -1355,6 +1410,16 @@ mod tests {
     }
 
     #[test]
+    fn one_odd_first_reading_does_not_set_the_gate() {
+        let mut seg = OokSegmenter::new();
+        for dbm in [-79, -88, -86, -87, -86, -88, -86, -87, -86, -86] {
+            seg.observe_ambient(dbm, -90);
+        }
+        assert_eq!(seg.noise_floor_dbm(), Some(-85));
+        assert_eq!(seg.gate_dbm(-90), -76);
+    }
+
+    #[test]
     fn a_lost_carrier_ends_the_burst_without_the_chatter_after_it() {
         let mut rng = Rng(7);
         let mut frame = synth_pwm24_pulses(0xA5C309, 350, 1);
@@ -1362,7 +1427,7 @@ mod tests {
         let mut seg = OokSegmenter::new();
         let (t0, out) = play(&mut seg, &frame, 1_000_000, -55, -78);
         assert!(out.is_empty());
-        let (_, mut out) = play(&mut seg, &noise(&mut rng, 80, 90.0), t0, -97, -78);
+        let (_, mut out) = play(&mut seg, &noise(&mut rng, 300, 90.0), t0, -97, -78);
         assert_eq!(out.len(), 1, "closed once, and the noise opened no other");
         let burst = out.remove(0);
         assert_eq!(burst.len(), 25);
@@ -1428,11 +1493,64 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_lasts_over_gaps_of_35_ms_and_noise_does_not_split_them() {
+        let frame = |gap_us| {
+            let mut frame = synth_pwm24_pulses(0xA5C309, 350, 1);
+            frame.last_mut().unwrap().gap_us = gap_us;
+            frame
+        };
+        for (gap_us, frames_together) in [(10_850, true), (34_000, true), (36_000, false)] {
+            let mut seg = OokSegmenter::new();
+            let (t, out) = play(&mut seg, &frame(4_000), 1_000_000, -55, -78);
+            assert!(out.is_empty());
+            // One spike with the carrier away, and one with the carrier of the next frame.
+            let (t, out) = play(&mut seg, &pairs(&[(64, 2_936)]), t, -95, -78);
+            assert!(out.is_empty());
+            let (t, out) = play(&mut seg, &pairs(&[(60, gap_us - 7_060)]), t, -55, -78);
+            assert!(out.is_empty());
+            let (t, mut out) = play(&mut seg, &frame(10_850), t, -55, -78);
+            out.extend(seg.flush_idle(t + 40_000_000));
+            if frames_together {
+                assert_eq!(out.len(), 1, "{gap_us} us");
+                assert_eq!(out[0].len(), 50, "{gap_us} us");
+                assert_eq!(out[0][24], PulsePair { mark_us: 350, gap_us });
+            } else {
+                assert_eq!(out.iter().map(Vec::len).collect::<Vec<_>>(), [25, 25]);
+            }
+        }
+    }
+
+    #[test]
+    fn spikes_go_and_short_marks_stay() {
+        let cleaned = |raw: &[(u32, u32)]| {
+            let mut pulses = pairs(raw);
+            drop_spikes(&mut pulses);
+            pulses
+        };
+        let data = [(350, 1_050), (1_050, 350), (350, 1_050), (1_050, 350)].repeat(4);
+        let with = |before: &[(u32, u32)], after: &[(u32, u32)]| [before, &data, after, &data].concat();
+        assert_eq!(cleaned(&with(&[(95, 60), (110, 900)], &[])), pairs(&with(&[], &[])));
+        assert_eq!(
+            cleaned(&with(&[], &[(350, 900), (100, 80), (120, 9_000)])),
+            pairs(&with(&[], &[(350, 10_200)])),
+        );
+        assert_eq!(
+            cleaned(&[&data[..], &[(350, 10_850), (200, LAST_GAP_US)]].concat()),
+            pairs(&[&data[..], &[(350, LAST_GAP_US)]].concat()),
+            "a lone mark at the end"
+        );
+        let short = with(&[], &[(200, 100)]);
+        assert_eq!(cleaned(&short), pairs(&short), "no room for a gap here");
+        let sync = with(&[(350, 9_000)], &[]);
+        assert_eq!(cleaned(&sync), pairs(&sync), "a sync mark comes first");
+    }
+
+    #[test]
     fn segmenter_enforces_max_window_cap() {
         let mut seg = OokSegmenter::new();
         let mut t = 1_000_000u64;
         let mut emitted = None;
-        for _ in 0..600 {
+        for _ in 0..900 {
             let _ = seg.push_edge(true, t, -60, -85);
             t += 500_000;
             if let Some(b) = seg.push_edge(false, t, -60, -85) {
@@ -1441,9 +1559,9 @@ mod tests {
             }
             t += 500_000;
         }
-        let burst = emitted.expect("400 ms window cap closed continuous stream");
+        let burst = emitted.expect("the longest window ends a signal without an end");
         assert!(burst.len() <= MAX_BURST_PULSES);
-        assert!(burst.len() >= 390);
+        assert!((645..=655).contains(&burst.len()), "{}", burst.len());
     }
 
     #[test]

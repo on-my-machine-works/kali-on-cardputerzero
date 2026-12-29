@@ -1,6 +1,6 @@
 pub mod bands;
 pub mod cc1101;
-mod listen;
+pub mod listen;
 pub mod ook;
 pub mod replay;
 pub mod saved;
@@ -330,13 +330,12 @@ pub fn ook_once(
             message: e,
         };
     }
-    let mut seg = ook::OokSegmenter::new();
-    let mut ev_buf = Vec::with_capacity(64);
+    let mut listener = listen::Listener::default();
     let mut bursts = Vec::new();
     let mut noise = 0u32;
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(timeout_ms) {
-        match radio.poll_ook_bursts(band, squelch_dbm, &mut seg, &mut ev_buf) {
+        match radio.poll_ook_bursts(band, squelch_dbm, &mut listener) {
             Ok(batch) => {
                 for mut b in batch {
                     if !raw && !b.is_coherent() {
@@ -800,12 +799,11 @@ mod gui {
                         return fail(e, explain());
                     }
                 }
-                let mut seg = ook::OokSegmenter::new();
-                let mut ev_buf = Vec::with_capacity(64);
+                let mut listener = listen::Listener::default();
                 let mut answered = Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     if want_ook {
-                        match radio.poll_ook_bursts(band, squelch_dbm, &mut seg, &mut ev_buf) {
+                        match radio.poll_ook_bursts(band, squelch_dbm, &mut listener) {
                             Ok(bursts) => {
                                 for b in bursts {
                                     post(no, move |i| i.ingest_ook_burst(b));
