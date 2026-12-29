@@ -30,7 +30,7 @@ shim: $(SHIMS)
 cz-splash: cz-splash.c
 	$(CC) $(CFLAGS) $(ARCH_CFLAGS) $< -o $@ $(LDFLAGS)
 
-check: apps
+check: apps shim
 	@set -e; \
 	tmp=$$(mktemp); \
 	trap 'rm -f "$$tmp"' EXIT; \
@@ -43,6 +43,11 @@ check: apps
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -DCZ_CAMERA_FAKE cz-camera-engine.cpp -ldl -pthread -o "$$tmp"; \
 	"$$tmp" --help 2>/dev/null; \
 	echo "[OK] QR resolution and sampling, camera engine"
+	@set -e; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	$(CC) $(CFLAGS) tests/mtp-gate.c -o "$$tmp/mtp-gate" -pthread; \
+	(cd "$$tmp" && ./mtp-gate "$(CURDIR)/libcz_mtp_gate.so")
 	@set -e; \
 	tmp=$$(mktemp); \
 	trap 'rm -f "$$tmp"' EXIT; \

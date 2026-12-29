@@ -9,13 +9,17 @@
  * Anything but a lock held by czctl counts as locked, so a dead panel or a
  * missing file keeps the share closed. ep0 is not held: it carries no file data,
  * and the USB link needs its answers.
+ *
+ * It also works around a fault of umtprd 1.3.10, see pthread_mutex_init.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +31,19 @@
 static ssize_t (*real_read)(int, void *, size_t);
 static ssize_t (*real_write)(int, const void *, size_t);
 static int permit = -1;
+
+/* The start of an MTP packet. The byte order is the one of ARM64 and x86-64. */
+struct packet {
+    uint32_t length;
+    uint16_t type, code;
+    uint32_t transaction, first, second;
+};
+enum { COMMAND = 1, DATA, RESPONSE };
+enum { GET_STORAGE_IDS = 0x1004, GET_OBJECT_HANDLES = 0x1007 };
+#define ALL_STORAGES 0xffffffffu
+
+static pthread_mutex_t *objects;
+static uint32_t only_storage;
 
 /* If the loader ignores LD_PRELOAD, systemd never gets READY=1. */
 static int notify_ready(const char *path)
@@ -92,6 +109,69 @@ static void wait_for_permit(void)
     errno = saved;
 }
 
+/*
+ * umtprd 1.3.10 refuses a wrong storage, and some uploads, without giving back the
+ * lock on its list of files. Its next request then waits forever. With this kind of
+ * lock, unlocking is harmless when the caller does not hold it.
+ */
+int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr)
+{
+    int (*real)(pthread_mutex_t *, const pthread_mutexattr_t *);
+    *(void **)&real = dlsym(RTLD_NEXT, "pthread_mutex_init");
+    if (!real)
+        return ENOSYS;
+    if (attr)
+        return real(mutex, attr);
+    pthread_mutexattr_t checked;
+    pthread_mutexattr_init(&checked);
+    pthread_mutexattr_settype(&checked, PTHREAD_MUTEX_ERRORCHECK);
+    int error = real(mutex, &checked);
+    pthread_mutexattr_destroy(&checked);
+    if (!error)
+        objects = mutex;
+    return error;
+}
+
+/* Only a whole packet has a type here, not a piece of a larger one. */
+static struct packet packet(const void *buf, size_t size)
+{
+    struct packet p = { 0 };
+    memcpy(&p, buf, size < sizeof p ? size : sizeof p);
+    if (p.length != size)
+        p.type = 0;
+    return p;
+}
+
+/* umtprd holds the lock while it reads the contents of a file, never for a command. */
+static int is_upload(void)
+{
+    if (!objects)
+        return 0;
+    int error = pthread_mutex_lock(objects);
+    if (!error)
+        pthread_mutex_unlock(objects);
+    return error == EDEADLK;
+}
+
+static void on_request(void *buf, size_t size)
+{
+    struct packet p = packet(buf, size);
+    if (p.type != COMMAND || is_upload())
+        return;
+    /* umtprd does not know "all storages", so ask it for the only one. */
+    if (p.code == GET_OBJECT_HANDLES && p.first == ALL_STORAGES && only_storage)
+        memcpy((char *)buf + offsetof(struct packet, first), &only_storage, sizeof only_storage);
+}
+
+static void on_answer(const void *buf, size_t size)
+{
+    struct packet p = packet(buf, size);
+    if (p.type == DATA && p.code == GET_STORAGE_IDS)
+        only_storage = p.first == 1 ? p.second : 0;
+    if (p.type == RESPONSE && objects)
+        pthread_mutex_unlock(objects);
+}
+
 ssize_t read(int fd, void *buf, size_t size)
 {
     ssize_t n = real_read(fd, buf, size);
@@ -102,8 +182,10 @@ ssize_t read(int fd, void *buf, size_t size)
             errno = EIO;
             return -1;
         }
-        if (data)
+        if (data) {
             wait_for_permit();
+            on_request(buf, n);
+        }
     }
     return n;
 }
@@ -115,7 +197,9 @@ ssize_t write(int fd, const void *buf, size_t size)
         errno = EIO;
         return -1;
     }
-    if (data)
+    if (data) {
         wait_for_permit();
+        on_answer(buf, size);
+    }
     return real_write(fd, buf, size);
 }
