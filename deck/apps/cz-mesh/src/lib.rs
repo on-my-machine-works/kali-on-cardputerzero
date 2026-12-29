@@ -12,10 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use backend::{MeshBackend, MeshEvent, MeshtasticTcp, Outbox, Outgoing};
 use cz_cap::gpsd::{ConstellationSummary, FixMode, GnssFix};
+use cz_cap::mesh::link::{self, LinkStatus};
 use cz_cap::{
     app_hidden, atomic_write_private, check_preflight, finish_links, hardware_key, loot,
-    ExpectedHardware, GnssLink, LinkEvent, LootDir, MeshStage0, PreflightCheck, StorageMode,
-    Worker, EXIT_WAIT,
+    BackgroundWork, ExpectedHardware, GnssLink, LinkEvent, LootDir, MeshStage0, PreflightCheck,
+    StorageMode, Worker, EXIT_WAIT,
 };
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::handoff::{self, find_executable, TermJob};
@@ -23,7 +24,7 @@ use history::{epoch_now, History, Store};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 
-use state::{ChatMessage, Effect, MeshNode, Model, TITLE};
+use state::{ChatMessage, Effect, MeshNode, Model, View, TITLE};
 
 slint::include_modules!();
 
@@ -195,6 +196,10 @@ static IN_VAULT: Mutex<Option<History>> = Mutex::new(None);
 const NODES_SAVE_S: u32 = 30;
 /// `cz-vault` can still be moving a file when the app sees that the vault is open.
 const LOOK_AGAIN_S: u32 = 6;
+/// How often the app looks whether it is seen. czctl freezes it soon after it is hidden, unless
+/// it listens, and before that the GNSS receiver has to be off.
+const WATCH_SEEN: Duration = Duration::from_millis(20);
+const WATCH_HIDDEN: Duration = Duration::from_millis(250);
 
 /// Brings `now` and the files together. Returns all that is known, or `None` on an error.
 fn sync_history(now: &History) -> Option<History> {
@@ -248,6 +253,13 @@ struct PipeStateFile {
     sent_count: u64,
     #[serde(default)]
     dropped_count: u64,
+}
+
+/// Gives up the claim on the connection, for `cz-mesh-pipe`.
+fn release_connection() {
+    if let Ok(dir) = link::shared_dir() {
+        let _ = LinkStatus::update(&dir, LinkStatus::release);
+    }
 }
 
 fn mock_preflight() -> bool {
@@ -306,6 +318,9 @@ struct Inner {
     shown_toast: String,
     listening: bool,
     hidden: bool,
+    /// The chat goes on in the background, also while the service restarts for another region.
+    background: Option<BackgroundWork>,
+    unread: u32,
     /// Counts the links, so that an event of an earlier link is not taken for a new one.
     gps_no: u32,
     /// What the last failed GNSS check depended on.
@@ -332,6 +347,10 @@ impl Inner {
             return;
         };
         self.model.now_s = epoch_now();
+        if self.listening && self.unread > 0 && self.chat_is_seen() {
+            self.unread = 0;
+            self.update_status(|s| s.unread = 0);
+        }
         let screen = self.model.render();
         cz_kit::apply_screen!(&ui, &screen);
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
@@ -408,10 +427,35 @@ impl Inner {
         }
     }
 
+    fn chat_is_seen(&self) -> bool {
+        !self.hidden && matches!(self.model.view(), View::Chat | View::ChatDetail)
+    }
+
+    fn update_status(&self, change: impl FnOnce(&mut LinkStatus)) {
+        let written = link::shared_dir().and_then(|dir| LinkStatus::update(&dir, change));
+        if let Err(e) = written {
+            eprintln!("mesh status: {e}");
+        }
+    }
+
+    /// Brings in the texts that `cz-mesh-pipe` heard while this app was not there.
+    fn take_kept_texts(&mut self) {
+        let Some(kept) = link::shared_dir().ok().and_then(|dir| link::take_kept(&dir)) else {
+            return;
+        };
+        self.model.add_history(History::from_jsonl(&kept));
+        self.chat_changed = true;
+        self.note_unsaved();
+    }
+
     fn on_mesh(&mut self, ev: MeshEvent) {
         match ev {
             MeshEvent::Message(msg) => {
-                self.model.push_message(msg);
+                let (id, incoming) = (msg.id, !msg.mine && msg.from != self.model.my_num);
+                if self.model.push_message(msg) && incoming && !self.chat_is_seen() {
+                    self.update_status(|s| s.count(id));
+                    self.unread = self.unread.saturating_add(1);
+                }
                 self.chat_changed = true;
             }
             MeshEvent::Node(node) => {
@@ -424,6 +468,12 @@ impl Inner {
                 self.chat_changed |= result.is_ok();
                 self.model.text_sent(out, result);
             }
+            MeshEvent::Forwarded(text) => {
+                let logs = &mut self.model.logs;
+                logs.push_back(format!("sent for cz-mesh-pipe: {text}"));
+                // A script can send for days while the app is in the background.
+                logs.drain(..logs.len().saturating_sub(64));
+            }
         }
         self.note_unsaved();
     }
@@ -432,6 +482,28 @@ impl Inner {
         self.listening = false;
         self.stop_gps();
         WORKER.stop();
+    }
+
+    /// Stops for good: czctl may freeze the app, and another program may connect.
+    fn leave_mesh(&mut self) {
+        self.stop_worker();
+        self.background = None;
+        if !self.model.demo {
+            release_connection();
+        }
+    }
+
+    fn service_stopped(&mut self, check: PreflightCheck) {
+        self.model.service_stopped(check);
+        if self.model.preflight.ready {
+            self.start_listener();
+            return;
+        }
+        self.leave_mesh();
+        self.unread = 0;
+        if let Ok(dir) = link::shared_dir() {
+            LinkStatus::remove(&dir);
+        }
     }
 
     fn stop_gps(&mut self) {
@@ -483,7 +555,9 @@ impl Inner {
             self.hidden = hidden;
             if hidden {
                 self.stop_gps();
+                self.hide_timer.set_interval(WATCH_HIDDEN);
             } else {
+                self.hide_timer.set_interval(WATCH_SEEN);
                 self.start_gps();
                 self.render();
             }
@@ -505,6 +579,7 @@ impl Inner {
                 self.start_gps();
             }
             self.refresh_pipe_state();
+            self.take_kept_texts();
         }
         if self.setup_open
             && cz_cap::meshtasticd_bin().is_some()
@@ -513,7 +588,9 @@ impl Inner {
             self.setup_open = false;
             self.run_effects(vec![Effect::RetryPreflight]);
         }
-        self.render();
+        if !self.hidden {
+            self.render();
+        }
     }
 
     fn next_check(&mut self) -> u32 {
@@ -551,6 +628,10 @@ impl Inner {
             return;
         }
         self.listening = true;
+        self.background.get_or_insert_with(BackgroundWork::start);
+        self.update_status(LinkStatus::claim);
+        self.unread = link::shared_dir().map_or(0, |dir| LinkStatus::read(&dir).unread);
+        self.take_kept_texts();
         let backend = Arc::clone(&self.backend);
         let outbox = Arc::clone(&self.outbox);
         WORKER.start(move |stop| {
@@ -558,7 +639,9 @@ impl Inner {
                 let _ = slint::invoke_from_event_loop(move || {
                     with(|i| {
                         i.on_mesh(ev);
-                        i.render();
+                        if !i.hidden {
+                            i.render();
+                        }
                     });
                 });
             });
@@ -573,7 +656,7 @@ impl Inner {
         for eff in effects {
             match eff {
                 Effect::Quit => {
-                    self.stop_worker();
+                    self.leave_mesh();
                     self.stop_pipe();
                     cz_kit::shutdown::quit();
                 }
@@ -678,7 +761,7 @@ impl Inner {
                     if mock_preflight() {
                         let chk =
                             check_preflight(ExpectedHardware::MeshtasticDaemon, mock_enabled());
-                        self.model.service_stopped(chk);
+                        self.service_stopped(chk);
                         continue;
                     }
                     self.checking = true;
@@ -700,10 +783,7 @@ impl Inner {
                                     return;
                                 }
                                 i.checking = false;
-                                i.model.service_stopped(chk);
-                                if i.model.preflight.ready {
-                                    i.start_listener();
-                                }
+                                i.service_stopped(chk);
                                 i.render();
                             });
                         });
@@ -918,6 +998,8 @@ impl App {
                 shown_toast: String::new(),
                 listening: false,
                 hidden: app_hidden(),
+                background: None,
+                unread: 0,
                 gps_no: 0,
                 gps_key: None,
                 setup_open: false,
@@ -972,7 +1054,7 @@ impl App {
             }
             i.hide_timer.start(
                 slint::TimerMode::Repeated,
-                Duration::from_millis(20),
+                WATCH_SEEN,
                 || {
                     with(|i| {
                         i.sync_hidden();
@@ -996,10 +1078,11 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         with(|i| {
-            i.stop_worker();
+            i.leave_mesh();
             i.stop_pipe();
         });
         finish_history();
+        WORKER.finish(EXIT_WAIT);
         finish_links();
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
@@ -1014,10 +1097,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
     cz_kit::shutdown::install();
     cz_kit::shutdown::on_exit(|| {
         close_gps();
-        // The connection holds nothing, so it ends with the app.
         WORKER.stop();
         finish_history();
         stop_pipe_child();
+        // It removes its socket within one step. Nothing else waits for it.
+        WORKER.finish(Duration::from_millis(400));
+        release_connection();
         finish_links();
         cz_cap::emergency_teardown();
     });

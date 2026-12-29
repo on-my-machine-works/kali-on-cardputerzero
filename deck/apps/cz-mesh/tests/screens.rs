@@ -38,6 +38,7 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     let tmpfs = dir.join("tmpfs");
     fs::create_dir_all(&dir).unwrap();
     std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
+    std::env::set_var("CZ_RUNTIME_DIR", &dir);
     std::env::set_var("CZ_CAPTURES_DIR", &captures);
     std::env::set_var("CZ_LOOT_TMPFS_DIR", &tmpfs);
     std::env::set_var("CZ_MOCK_VAULT", "locked");

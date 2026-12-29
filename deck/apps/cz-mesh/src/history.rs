@@ -10,6 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use cz_cap::mesh::link::HeardText;
 use cz_cap::{atomic_write_private, loot, StorageMode};
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,21 @@ impl ChatMessage {
             format!("!{:08x}", self.from)
         } else {
             self.sender.clone()
+        }
+    }
+}
+
+impl From<HeardText> for ChatMessage {
+    fn from(heard: HeardText) -> Self {
+        Self {
+            id: heard.id,
+            from: heard.from,
+            sender: String::new(),
+            body: heard.body,
+            epoch_s: heard.epoch_s,
+            snr: heard.snr,
+            hops: heard.hops,
+            mine: false,
         }
     }
 }
@@ -171,7 +187,7 @@ impl History {
     }
 
     /// Takes the lines that are whole and leaves out the others.
-    fn from_jsonl(text: &str) -> Self {
+    pub fn from_jsonl(text: &str) -> Self {
         let mut out = Self::default();
         for line in text.lines() {
             match serde_json::from_str(line) {
@@ -320,6 +336,20 @@ mod tests {
             lat: Some(37.5),
             ..MeshNode::default()
         }
+    }
+
+    #[test]
+    fn a_text_that_the_pipe_kept_is_a_line_of_the_history() {
+        let heard = HeardText {
+            id: 9,
+            from: 0x1122_3344,
+            body: "on my way".into(),
+            epoch_s: 1_798_000_000,
+            snr: Some(6.5),
+            hops: Some(1),
+        };
+        let line = serde_json::to_string(&heard).unwrap();
+        assert_eq!(History::from_jsonl(&line).messages, [heard.into()]);
     }
 
     fn history(messages: &[ChatMessage], nodes: &[MeshNode]) -> History {

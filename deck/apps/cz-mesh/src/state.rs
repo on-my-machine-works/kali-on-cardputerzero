@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use cz_cap::gpsd::{distance_bearing, format_distance, FixMode, GnssFix};
 use cz_cap::loot::{LootDir, StorageMode};
+use cz_cap::mesh::link::MAX_TEXT_BYTES;
 use cz_cap::{MeshStage0, PreflightCheck, TxInterlock};
 use cz_kit::geometry::{fit_px, wrap_px};
 use cz_kit::keys::DeckKey;
@@ -17,8 +18,6 @@ use crate::region::{self, Region, REGIONS};
 
 pub const APP: &str = "cz-mesh";
 pub const TITLE: &str = "Mesh";
-/// The longest text that fits in one packet.
-pub const MAX_TEXT_BYTES: usize = 230;
 
 const CHAT_COLS: &[Col] = &[("Chat", 6, 300, false)];
 const NODE_COLS: &[Col] = &[("Node", 6, 232, false)];
@@ -495,9 +494,10 @@ impl Model {
         vec![Effect::OpenSetup]
     }
 
-    pub fn push_message(&mut self, mut msg: ChatMessage) {
+    /// False for a message that is there already.
+    pub fn push_message(&mut self, mut msg: ChatMessage) -> bool {
         if self.messages.iter().any(|m| m.is_same(&msg)) {
-            return;
+            return false;
         }
         if let Some(n) = self.nodes.iter_mut().find(|n| n.num == msg.from) {
             if msg.sender.is_empty() {
@@ -508,6 +508,7 @@ impl Model {
         self.messages.push_front(msg);
         self.messages.truncate(MAX_MESSAGES);
         self.chat_nav.pushed_front(self.messages.len());
+        true
     }
 
     pub fn put_node(&mut self, node: MeshNode) {
