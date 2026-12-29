@@ -16,7 +16,10 @@ use cz_hub::posture::passive_enabled;
 use crate::bus::check_bus;
 use crate::lcd::check_lcd;
 use crate::power::rail_on;
-use crate::sysfs::{lock_status, power_off_header, read_rails, sysfs_root, CapLock};
+use crate::sysfs::{
+    lock_path, lock_status, power_off_header, read_rails, record_meshtastic_rail_lease, sysfs_root,
+    CapLock,
+};
 
 pub const MESHTASTIC_CONFIG_PATH: &str =
     "/etc/meshtasticd/config.d/cardputerzero-cap-lora1262.yaml";
@@ -256,10 +259,9 @@ pub fn lora_power_on() -> Result<LoraPowerReport, String> {
         let who = lk.holder.unwrap_or_else(|| lk.path.display().to_string());
         return Err(format!("cz-cap.lock busy: {who}"));
     }
-    // SAFETY: `getuid` has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    let own_rt = PathBuf::from(format!("/run/user/{uid}"));
-    let _lock = if std::env::var_os("CZ_CAP_LOCK").is_some() || (uid != 0 && own_rt.is_dir()) {
+    let _lock = if std::env::var_os("CZ_CAP_LOCK").is_some()
+        || lock_path().parent().is_some_and(Path::is_dir)
+    {
         Some(CapLock::acquire_with_cap("cz-cap", "lora-power-on").map_err(|e| e.to_string())?)
     } else {
         None
@@ -276,6 +278,7 @@ pub fn lora_power_on() -> Result<LoraPowerReport, String> {
         }
         check_lcd();
     }
+    record_meshtastic_rail_lease();
     let after = read_rails();
 
     if let Ok(dev) = I2cDev::open(I2C_BUS, PI4IOE_ADDR) {

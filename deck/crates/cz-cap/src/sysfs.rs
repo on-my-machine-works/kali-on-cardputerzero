@@ -223,6 +223,293 @@ pub fn lock_path() -> PathBuf {
     user_runtime_dir().join("cz-cap.lock")
 }
 
+fn leases_path() -> PathBuf {
+    lock_path().with_extension("leases.json")
+}
+
+fn match_parent_owner(file: &File, parent: &Path) {
+    // SAFETY: `geteuid` and `fchown` operate on a valid owned file descriptor.
+    unsafe {
+        if libc::geteuid() != 0 {
+            return;
+        }
+        if let Ok(meta) = fs::symlink_metadata(parent) {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != 0 {
+                let _ = libc::fchown(file.as_raw_fd(), meta.uid(), meta.gid());
+            }
+        }
+    }
+}
+
+pub(crate) fn proc_start_ticks(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.get(stat.rfind(')')? + 1..)?;
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn pid_lease_alive(pid: u32, start_ticks: u64) -> bool {
+    start_ticks != 0 && proc_start_ticks(pid) == Some(start_ticks)
+}
+
+pub(crate) fn meshtastic_service_active() -> bool {
+    if let Ok(raw) = std::env::var("CZ_MOCK_MESHTASTIC_ACTIVE") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return true,
+            "0" | "false" | "no" | "off" => return false,
+            _ => {}
+        }
+    }
+    if std::env::var_os("CZ_CAP_SYSFS_ROOT").is_some_and(|s| !s.is_empty()) {
+        return sysfs_root().join("run/meshtasticd.active").exists();
+    }
+    gnss::process_running("meshtasticd")
+        || Command::new("/usr/bin/systemctl")
+            .args(["is-active", "--quiet", "meshtasticd.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PidLease {
+    pid: u32,
+    start_ticks: u64,
+    app: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct RailLeases {
+    #[serde(default)]
+    pids: Vec<PidLease>,
+    #[serde(default)]
+    meshtasticd: bool,
+    #[serde(default)]
+    manual_hold: bool,
+}
+
+impl RailLeases {
+    fn load(path: &Path) -> Self {
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        else {
+            return Self::default();
+        };
+        let mut raw = Vec::new();
+        if file.take(16 * 1024).read_to_end(&mut raw).is_err() {
+            return Self::default();
+        }
+        serde_json::from_slice(&raw).unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if !parent.is_dir() && fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        if !self.manual_hold && !self.meshtasticd && self.pids.is_empty() {
+            let _ = fs::remove_file(path);
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(self) else {
+            return;
+        };
+        let tmp = parent.join(format!(".cz-cap.leases.tmp.{}", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        let Ok(mut file) = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)
+        else {
+            return;
+        };
+        if file.write_all(&bytes).is_ok() {
+            match_parent_owner(&file, parent);
+            let _ = file.sync_all();
+            drop(file);
+            if fs::rename(&tmp, path).is_ok() {
+                return;
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+
+    fn prune(&mut self) -> (bool, bool) {
+        let before = self.clone();
+        let pids_before = self.pids.len();
+        self.pids.retain(|l| pid_lease_alive(l.pid, l.start_ticks));
+        let mut reclaimed_dead = self.pids.len() < pids_before;
+        let mesh_live = meshtastic_service_active();
+        if self.meshtasticd && !mesh_live {
+            self.meshtasticd = false;
+            reclaimed_dead = true;
+        } else if mesh_live {
+            self.meshtasticd = true;
+        }
+        (reclaimed_dead, *self != before)
+    }
+
+    fn upsert_pid(&mut self, pid: u32, start_ticks: u64, app: &str) {
+        if start_ticks == 0 {
+            return;
+        }
+        self.pids.retain(|l| l.pid != pid);
+        self.pids.push(PidLease {
+            pid,
+            start_ticks,
+            app: app.to_string(),
+        });
+    }
+
+    fn remove_pid(&mut self, pid: u32) -> bool {
+        let before = self.pids.len();
+        self.pids.retain(|l| l.pid != pid);
+        self.pids.len() < before
+    }
+
+    fn live_holder(&self, exclude_pid: Option<u32>, ignore_manual: bool) -> Option<String> {
+        if let Some(p) = self.pids.iter().find(|l| Some(l.pid) != exclude_pid) {
+            return Some(format!("{} (pid {})", p.app, p.pid));
+        }
+        if self.meshtasticd && meshtastic_service_active() {
+            return Some("meshtasticd.service".into());
+        }
+        if !ignore_manual && self.manual_hold {
+            return Some("manual override".into());
+        }
+        None
+    }
+}
+
+pub fn record_meshtastic_rail_lease() {
+    let path = leases_path();
+    let mut leases = RailLeases::load(&path);
+    leases.prune();
+    leases.meshtasticd = true;
+    leases.save(&path);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseReport {
+    pub ext_5v_out: Option<bool>,
+    pub lock: LockStatus,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseError {
+    pub busy: bool,
+    pub ext_5v_out: Option<bool>,
+    pub lock: Box<LockStatus>,
+    pub message: String,
+}
+
+pub fn release_ext_5v(clear_manual: bool) -> Result<ReleaseReport, ReleaseError> {
+    let free_lock = || LockStatus {
+        locked: false,
+        holder: None,
+        owner: None,
+        path: lock_path(),
+    };
+    let guard = match CapLock::acquire_with_cap("cz-cap", "release") {
+        Ok(g) => g,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            let lock = lock_status();
+            let who = lock
+                .holder
+                .clone()
+                .unwrap_or_else(|| "another process".into());
+            let ext_5v_out = check_bus().ok().and_then(|()| read_rails().ext_5v_out);
+            return Err(ReleaseError {
+                busy: true,
+                ext_5v_out,
+                lock: Box::new(lock),
+                message: format!("refused: cz-cap.lock held by {who}"),
+            });
+        }
+        Err(e) => {
+            return Err(ReleaseError {
+                busy: false,
+                ext_5v_out: None,
+                lock: Box::new(free_lock()),
+                message: format!("cannot acquire cz-cap.lock: {e}"),
+            });
+        }
+    };
+
+    if let Err(fault) = check_bus() {
+        drop(guard);
+        return Err(ReleaseError {
+            busy: false,
+            ext_5v_out: None,
+            lock: Box::new(free_lock()),
+            message: format!("cannot switch ext_5v_out: {fault}"),
+        });
+    }
+
+    let lpath = leases_path();
+    let mut leases = RailLeases::load(&lpath);
+    let (_, mut changed) = leases.prune();
+    if clear_manual && leases.manual_hold {
+        leases.manual_hold = false;
+        changed = true;
+    }
+    if changed {
+        leases.save(&lpath);
+    }
+
+    let rails = read_rails();
+    if let Some(holder) = leases.live_holder(Some(std::process::id()), clear_manual) {
+        let lock = LockStatus {
+            locked: true,
+            holder: Some(holder.clone()),
+            owner: None,
+            path: guard.path().to_path_buf(),
+        };
+        drop(guard);
+        return Err(ReleaseError {
+            busy: true,
+            ext_5v_out: rails.ext_5v_out,
+            lock: Box::new(lock),
+            message: format!("refused: ext_5v_out held by {holder}"),
+        });
+    }
+
+    let had_rail = rails.ext_5v_out.is_some();
+    if had_rail {
+        if let Err(e) = power_down(&sysfs_root().join(LED_EXT_5V), None) {
+            drop(guard);
+            return Err(ReleaseError {
+                busy: false,
+                ext_5v_out: rails.ext_5v_out,
+                lock: Box::new(free_lock()),
+                message: format!("failed to turn off ext_5v_out: {e}"),
+            });
+        }
+    }
+    let after = read_rails();
+    drop(guard);
+    if had_rail {
+        check_lcd();
+    }
+    Ok(ReleaseReport {
+        ext_5v_out: after.ext_5v_out,
+        lock: free_lock(),
+        message: "ext_5v_out released (0)".into(),
+    })
+}
+
 /// Switches the header off for a caller that has made sure that no Cap app runs.
 pub fn power_off_header() -> io::Result<()> {
     let off = power_down(&sysfs_root().join(LED_EXT_5V), None);
@@ -271,6 +558,18 @@ pub fn set_rail(app: &str, rail: Rail, on: bool) -> Result<(), RailError> {
     if rail != Rail::GroveI2c {
         check_bus().map_err(RailError::Bus)?;
     }
+    if rail == Rail::Ext5v {
+        let lpath = leases_path();
+        let mut leases = RailLeases::load(&lpath);
+        leases.prune();
+        if !on {
+            leases.manual_hold = false;
+            leases.save(&lpath);
+            if let Some(who) = leases.live_holder(Some(std::process::id()), true) {
+                return Err(RailError::Busy(format!("ext_5v_out held by {who}")));
+            }
+        }
+    }
     let path = sysfs_root().join(rail.led());
     let switch = |on: bool| match rail {
         Rail::Ext5v if on => rail_on(&path).map(drop),
@@ -286,6 +585,13 @@ pub fn set_rail(app: &str, rail: Rail, on: bool) -> Result<(), RailError> {
         }
     }
     if rail == Rail::Ext5v {
+        if on {
+            let lpath = leases_path();
+            let mut leases = RailLeases::load(&lpath);
+            leases.prune();
+            leases.manual_hold = true;
+            leases.save(&lpath);
+        }
         check_lcd();
     }
     if read_led(rail.led()) == Some(on) {
@@ -506,6 +812,9 @@ impl CapLock {
             .truncate(false)
             .mode(0o600)
             .open(&path)?;
+        if let Some(parent) = path.parent() {
+            match_parent_owner(&file, parent);
+        }
         if let Err(err) = lock_file(&file, HANDOFF) {
             if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
                 let mut raw = String::new();
@@ -571,6 +880,8 @@ pub(crate) const RAIL_RAMP: Duration = Duration::from_millis(30);
 
 pub struct CapSession {
     lock: Option<CapLock>,
+    app: String,
+    start_ticks: u64,
     ext_5v_path: PathBuf,
     prev_ext_5v: Option<bool>,
     changed_ext_5v: AtomicBool,
@@ -598,6 +909,22 @@ impl CapSession {
         let rails_before = read_rails();
         let ext_5v_path = sysfs_root().join(LED_EXT_5V);
         let usb_mux_otg = rails_before.ext_usb_gpio_fun == Some(true);
+        let pid = std::process::id();
+        let start_ticks = proc_start_ticks(pid).unwrap_or(0);
+
+        let lpath = leases_path();
+        let mut leases = RailLeases::load(&lpath);
+        let (reclaimed_dead, mut leases_changed) = leases.prune();
+        let orphan_rail = rails_before.ext_5v_out == Some(true)
+            && reclaimed_dead
+            && leases.live_holder(Some(pid), false).is_none();
+        if orphan_rail {
+            leases.upsert_pid(pid, start_ticks, app);
+            leases_changed = true;
+        }
+        if leases_changed {
+            leases.save(&lpath);
+        }
 
         if let Ok(cpath) = CString::new(ext_5v_path.as_os_str().as_bytes()) {
             let bytes = cpath.as_bytes_with_nul();
@@ -608,7 +935,7 @@ impl CapSession {
                 }
             }
         }
-        SIG_RESTORE_ZERO.store(false, Ordering::Release);
+        SIG_RESTORE_ZERO.store(orphan_rail, Ordering::Release);
         SIG_RESTORING.store(false, Ordering::Release);
         SIG_STOP_GPSD.store(false, Ordering::Release);
         SIG_POWER_EN_FD.store(-1, Ordering::Release);
@@ -617,9 +944,11 @@ impl CapSession {
 
         Ok(Self {
             lock: Some(lock),
+            app: app.to_string(),
+            start_ticks,
             ext_5v_path,
             prev_ext_5v: rails_before.ext_5v_out,
-            changed_ext_5v: AtomicBool::new(false),
+            changed_ext_5v: AtomicBool::new(orphan_rail),
             off_at_end: false,
             power_en: None,
             bus_failed: false,
@@ -630,11 +959,14 @@ impl CapSession {
     }
 
     /// Turns the rail off at the end even when it was on before, so that the header of an idle
-    /// device has no power. Only `meshtasticd` works without the lock and keeps its rail.
+    /// device has no power. A running `meshtasticd` or explicit manual override keeps its rail.
     pub fn power_off_at_end(&mut self) {
-        if self.prev_ext_5v.is_some() && !gnss::process_running("meshtasticd") {
-            self.off_at_end = true;
-            SIG_RESTORE_ZERO.store(true, Ordering::Release);
+        if self.prev_ext_5v.is_some() && !meshtastic_service_active() {
+            let leases = RailLeases::load(&leases_path());
+            if !leases.manual_hold {
+                self.off_at_end = true;
+                SIG_RESTORE_ZERO.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -706,9 +1038,18 @@ impl CapSession {
         if gnss::real_hardware() {
             raise_nfc_select();
         }
+        let pid = std::process::id();
+        let lpath = leases_path();
+        let mut leases = RailLeases::load(&lpath);
+        leases.prune();
+        leases.upsert_pid(pid, self.start_ticks, &self.app);
+        leases.save(&lpath);
+
         if self.prev_ext_5v == Some(false) && !self.changed_ext_5v.load(Ordering::Acquire) {
             self.changed_ext_5v.store(true, Ordering::Release);
-            SIG_RESTORE_ZERO.store(true, Ordering::Release);
+            if leases.live_holder(Some(pid), false).is_none() {
+                SIG_RESTORE_ZERO.store(true, Ordering::Release);
+            }
             let started = rail_on(&self.ext_5v_path)?;
             while started.elapsed() < settle {
                 if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
@@ -738,37 +1079,39 @@ impl CapSession {
         Ok(true)
     }
 
-    /// Gives the Cap back. After a bus fault that takes seconds, so another thread does it and the
-    /// lock stays taken until then.
+    /// Gives the Cap back. Dropping the session also does this.
     pub fn restore(&mut self) {
         let Some(lock) = self.lock.take() else {
             return;
         };
         SIG_RESTORING.store(true, Ordering::Release);
+        let pid = std::process::id();
+        let lpath = leases_path();
+        let mut leases = RailLeases::load(&lpath);
+        let (_, pruned) = leases.prune();
+        let removed = leases.remove_pid(pid);
+        if pruned || removed {
+            leases.save(&lpath);
+        }
+        let other_live = leases.live_holder(Some(pid), false).is_some();
         let ext_5v = std::mem::take(&mut self.ext_5v_path);
         let power_en = self.power_en.take();
-        let off = self.off_at_end || self.changed_ext_5v.swap(false, Ordering::AcqRel);
-        let release = move || {
-            if off {
-                let _ = power_down(&ext_5v, power_en);
-            } else if let Some(line) = power_en {
-                let _ = line.make_input();
-            }
-            SIG_ACTIVE.store(false, Ordering::Release);
-            SIG_RESTORE_ZERO.store(false, Ordering::Release);
-            SIG_POWER_EN_FD.store(-1, Ordering::Release);
-            SIG_LOCK_FD.store(-1, Ordering::Release);
-            SIG_STOP_GPSD.store(false, Ordering::Release);
-            drop(lock);
-            // Without the lock, so the next app does not wait for this.
-            if off {
-                check_lcd();
-            }
-        };
-        if self.bus_failed {
-            thread::spawn(release);
-        } else {
-            release();
+        let off =
+            (self.off_at_end || self.changed_ext_5v.swap(false, Ordering::AcqRel)) && !other_live;
+        if off {
+            let _ = power_down(&ext_5v, power_en);
+        } else if let Some(line) = power_en {
+            let _ = line.make_input();
+        }
+        SIG_ACTIVE.store(false, Ordering::Release);
+        SIG_RESTORE_ZERO.store(false, Ordering::Release);
+        SIG_POWER_EN_FD.store(-1, Ordering::Release);
+        SIG_LOCK_FD.store(-1, Ordering::Release);
+        SIG_STOP_GPSD.store(false, Ordering::Release);
+        drop(lock);
+        // Without the lock, so the next app does not wait for this.
+        if off {
+            check_lcd();
         }
         if self.uses_gpsd.swap(false, Ordering::AcqRel) && !gnss::held_by_other_gnss_app() {
             gnss::stop_gpsd_service();
@@ -1018,6 +1361,71 @@ mod tests {
         // The bus stopped with this switch, so it goes back.
         assert_eq!(set_rail("test", Rail::GroveI2c, true), fault);
         assert_eq!(read_rails().grove_fun, Some(false));
+
+        drop_fake(&dir);
+    }
+
+    #[test]
+    fn release_reclaims_dead_pid_leases_and_preserves_live_meshtastic_and_manual_holds() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = make_fake_sysfs("leases", "0", false);
+        use_fake(&dir);
+
+        let mut child = Command::new("/bin/sleep").arg("20").spawn().unwrap();
+        let dead_pid = child.id();
+        let dead_ticks = proc_start_ticks(dead_pid).expect("live child start_ticks");
+        assert!(pid_lease_alive(dead_pid, dead_ticks));
+        fs::write(dir.join(LED_EXT_5V), "1").unwrap();
+        let mut crashed = RailLeases::default();
+        crashed.upsert_pid(dead_pid, dead_ticks, "cz-loramon");
+        crashed.save(&leases_path());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!pid_lease_alive(dead_pid, dead_ticks));
+
+        let rep = release_ext_5v(false).expect("reclaim dead lease");
+        assert_eq!(rep.ext_5v_out, Some(false));
+        assert_eq!(rail(&dir), "0");
+        assert!(!leases_path().exists());
+
+        fs::create_dir_all(dir.join("run")).unwrap();
+        fs::write(dir.join("run/meshtasticd.active"), "").unwrap();
+        fs::write(dir.join(LED_EXT_5V), "1").unwrap();
+        record_meshtastic_rail_lease();
+        assert!(matches!(
+            release_ext_5v(false),
+            Err(ReleaseError { busy: true, message, .. }) if message.contains("meshtasticd.service")
+        ));
+        assert_eq!(rail(&dir), "1");
+        fs::remove_file(dir.join("run/meshtasticd.active")).unwrap();
+        assert_eq!(release_ext_5v(false).unwrap().ext_5v_out, Some(false));
+        assert_eq!(rail(&dir), "0");
+
+        set_rail("test", Rail::Ext5v, true).unwrap();
+        assert_eq!(rail(&dir), "1");
+        assert!(matches!(
+            release_ext_5v(false),
+            Err(ReleaseError { busy: true, message, .. }) if message.contains("manual override")
+        ));
+        {
+            let mut s = CapSession::acquire_for("cz-nfc", "cc1101-nfc").unwrap();
+            s.enable_ext_5v(false).unwrap();
+            s.power_off_at_end();
+        }
+        assert_eq!(rail(&dir), "1", "manual hold must survive CapSession exit");
+        assert_eq!(release_ext_5v(true).unwrap().ext_5v_out, Some(false));
+        assert_eq!(rail(&dir), "0");
+
+        let mut live = CapSession::acquire_for("cz-subghz", "cc1101-nfc").unwrap();
+        live.enable_ext_5v(false).unwrap();
+        assert_eq!(rail(&dir), "1");
+        assert!(matches!(
+            release_ext_5v(false),
+            Err(ReleaseError { busy: true, message, .. }) if message.contains("cz-subghz")
+        ));
+        assert_eq!(rail(&dir), "1");
+        drop(live);
+        assert_eq!(rail(&dir), "0");
 
         drop_fake(&dir);
     }

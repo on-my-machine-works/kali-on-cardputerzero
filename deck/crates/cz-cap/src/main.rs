@@ -19,10 +19,10 @@ use cz_cap::pn532::{
 };
 use cz_cap::st25::{open_st25_session, NfcBackend};
 use cz_cap::{
-    check_bus, check_lcd, collect_setup_check, collect_status, exit_code_for_io, exit_code_for_msg,
-    lock_status, lora_power_on, mock_from_env, parse_mock_value, passive_enabled, power_off_header,
-    read_rails, reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LcdState, LockStatus,
-    MockCap, ProbeOptions, ProbeReport,
+    check_lcd, collect_setup_check, collect_status, exit_code_for_io, exit_code_for_msg,
+    lock_status, lora_power_on, mock_from_env, parse_mock_value, passive_enabled, read_rails,
+    reset_lcd_panel, run_probe, setup_meshtastic_root, CapKind, LcdState, LockStatus, MockCap,
+    ProbeOptions, ProbeReport,
 };
 use serde::Serialize;
 
@@ -862,6 +862,7 @@ fn main() {
     let mut hold_ms: u64 = 0;
     let mut verify_lna = false;
     let mut check_only = false;
+    let mut force_release = false;
     let mut setup_target: Option<String> = None;
 
     while let Some(arg) = args.next() {
@@ -872,7 +873,7 @@ fn main() {
         } else if arg == "--verify-lna" {
             verify_lna = true;
         } else if arg == "--force" {
-            // `release` needed it for the Cap CC1101 + NFC once.
+            force_release = true;
         } else if cmd == "setup" && !arg.starts_with('-') && setup_target.is_none() {
             setup_target = Some(arg);
         } else if arg == "--mock" {
@@ -1055,50 +1056,36 @@ fn main() {
             }
         }
         "release" => {
-            let lock = lock_status();
-            let refused = |code: i32, ext_5v_out: Option<bool>, message: String| -> ! {
-                if as_json {
-                    let out = ReleaseJson {
-                        ok: false,
-                        released: false,
-                        ext_5v_out,
-                        lock: lock.clone(),
-                        message,
-                    };
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                } else {
-                    eprintln!("cz-cap: {message}");
+            match cz_cap::release_ext_5v(force_release) {
+                Ok(rep) => {
+                    if as_json {
+                        let out = ReleaseJson {
+                            ok: true,
+                            released: true,
+                            ext_5v_out: rep.ext_5v_out,
+                            lock: rep.lock,
+                            message: rep.message,
+                        };
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else {
+                        println!("Rails : ext_5v={} (released)", opt_label(rep.ext_5v_out));
+                    }
                 }
-                process::exit(code);
-            };
-            // Each read of a rail takes seconds on a blocked bus.
-            if let Err(fault) = check_bus() {
-                refused(1, None, format!("cannot switch ext_5v_out: {fault}"));
-            }
-            let rails = read_rails();
-            if lock.locked {
-                let who = lock.holder.as_deref().unwrap_or("another process");
-                let msg = format!("refused: cz-cap.lock held by {who}");
-                refused(3, rails.ext_5v_out, msg);
-            }
-            if rails.ext_5v_out.is_some() {
-                if let Err(e) = power_off_header() {
-                    let msg = format!("failed to turn off ext_5v_out: {e}");
-                    refused(1, rails.ext_5v_out, msg);
+                Err(err) => {
+                    if as_json {
+                        let out = ReleaseJson {
+                            ok: false,
+                            released: false,
+                            ext_5v_out: err.ext_5v_out,
+                            lock: *err.lock,
+                            message: err.message,
+                        };
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else {
+                        eprintln!("cz-cap: {}", err.message);
+                    }
+                    process::exit(if err.busy { 3 } else { 1 });
                 }
-            }
-            let after = read_rails();
-            if as_json {
-                let out = ReleaseJson {
-                    ok: true,
-                    released: true,
-                    ext_5v_out: after.ext_5v_out,
-                    lock,
-                    message: "ext_5v_out released (0)".into(),
-                };
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                println!("Rails : ext_5v={} (released)", opt_label(after.ext_5v_out));
             }
         }
         "setup" => {
