@@ -17,3 +17,6 @@ cz-cap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 libc = { workspace = true }
+
+[dev-dependencies]
+cz-cap = { workspace = true, features = ["mesh-samples"] }

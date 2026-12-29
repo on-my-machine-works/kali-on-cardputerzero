@@ -1,21 +1,20 @@
-mod proto;
+mod link;
 mod rate;
 
 use std::env;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cz_cap::passive_enabled;
-use proto::{encode_text_to_radio, frame_tcp_packet, MAX_ALERT_BYTES};
+use link::{Link, DEFAULT_HOST};
 use rate::{GateVerdict, PipeState, DEFAULT_MIN_INTERVAL_SECS};
 use serde::Serialize;
 
-const DEFAULT_HOST: &str = "127.0.0.1:4403";
+const MAX_ALERT_BYTES: usize = 180;
 
 fn runtime_dir() -> PathBuf {
     cz_cap::user_runtime_dir()
@@ -93,14 +92,17 @@ fn format_alert_line(line: &str) -> Option<(String, String)> {
             .map(|m| format!("[{src}] {m}"))
             .unwrap_or_else(|| format!("[{src}] {}", line.trim()))
     };
-    if msg.len() > MAX_ALERT_BYTES {
-        let mut end = MAX_ALERT_BYTES;
-        while !msg.is_char_boundary(end) && end > 0 {
-            end -= 1;
-        }
-        msg.truncate(end);
-    }
+    msg.truncate(clip(&msg).len());
     Some((key, msg))
+}
+
+/// As much of an alert as goes out in one packet.
+fn clip(text: &str) -> &str {
+    let mut end = text.len().min(MAX_ALERT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[derive(Serialize)]
@@ -114,31 +116,7 @@ struct PipeReport {
     message: String,
 }
 
-/// Names the daemon, and the host only when it is not this device.
-fn unreachable(host: &str, why: &std::io::Error) -> String {
-    let at = if host == DEFAULT_HOST { ":4403" } else { host };
-    format!("meshtasticd ({at}) unreachable: {why}")
-}
-
-fn send_tcp(host: &str, text: &str, channel: u8, packet_id: u32) -> Result<(), String> {
-    let addr = host
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("no address for {host}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
-        .map_err(|e| unreachable(host, &e))?;
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
-    let pb = encode_text_to_radio(text, channel, packet_id, 3);
-    let framed = frame_tcp_packet(&pb);
-    stream
-        .write_all(&framed)
-        .map_err(|e| unreachable(host, &e))?;
-    let _ = stream.flush();
-    Ok(())
-}
-
-fn deliver(host: &str, text: &str, dry_run: bool, mock: bool) -> Result<&'static str, String> {
+fn deliver(link: &mut Link, text: &str, dry_run: bool, mock: bool) -> Result<&'static str, String> {
     if dry_run {
         return Ok("dry-run");
     }
@@ -146,12 +124,13 @@ fn deliver(host: &str, text: &str, dry_run: bool, mock: bool) -> Result<&'static
         return Ok("mock");
     }
     let id = (now_secs() as u32) ^ (process::id().wrapping_mul(2654435761));
-    send_tcp(host, text, 0, id).map(|()| "tcp")
+    link.send(id, clip(text))
 }
 
 fn process_new_lines(
     input: &Path,
     state: &mut PipeState,
+    link: &mut Link,
     dry_run: bool,
     mock: bool,
 ) -> (u64, u64, String) {
@@ -190,7 +169,7 @@ fn process_new_lines(
         };
         let ts = now_secs();
         match state.check(&key, ts, passive) {
-            GateVerdict::Allow => match deliver(&state.host, &msg, dry_run, mock) {
+            GateVerdict::Allow => match deliver(link, &msg, dry_run, mock) {
                 Ok(tr) => {
                     state.record_sent(&key, &msg, ts);
                     sent += 1;
@@ -270,10 +249,11 @@ fn main() {
         return;
     }
 
+    let mut link = Link::to(&host);
     if let Some(text) = flag_val(&args, "--send") {
         let ts = now_secs();
         let rep = match state.check(&text, ts, state.passive) {
-            GateVerdict::Allow => match deliver(&state.host, &text, dry_run, mock) {
+            GateVerdict::Allow => match deliver(&mut link, &text, dry_run, mock) {
                 Ok(tr) => {
                     state.record_sent(&text, &text, ts);
                     PipeReport {
@@ -327,16 +307,23 @@ fn main() {
 
     if args.iter().any(|a| a == "--daemon") {
         state.save(&state_path);
+        const STEP: Duration = Duration::from_secs(2);
         loop {
-            let (sent, dropped, _) = process_new_lines(&input, &mut state, dry_run, mock);
+            if dry_run || mock {
+                thread::sleep(STEP);
+            } else {
+                link.listen(STEP);
+            }
+            let (sent, dropped, _) =
+                process_new_lines(&input, &mut state, &mut link, dry_run, mock);
             if sent > 0 || dropped > 0 {
                 state.save(&state_path);
             }
-            thread::sleep(Duration::from_secs(2));
         }
     }
 
-    let (sent, dropped, transport) = process_new_lines(&input, &mut state, dry_run, mock);
+    let (sent, dropped, transport) =
+        process_new_lines(&input, &mut state, &mut link, dry_run, mock);
     state.save(&state_path);
     let rep = PipeReport {
         ok: true,
@@ -357,7 +344,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
 
     #[test]
     fn formats_compact_wardrive_alert() {
@@ -368,39 +354,10 @@ mod tests {
     }
 
     #[test]
-    fn delivers_framed_packet_to_local_tcp_listener() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = Vec::new();
-            conn.read_to_end(&mut buf).unwrap();
-            buf
-        });
-        send_tcp(&addr.to_string(), "CZ ALERT", 0, 42).unwrap();
-        let rx = handle.join().unwrap();
-        assert_eq!(&rx[..2], &[0x94, 0xC3]);
-        let plen = ((rx[2] as usize) << 8) | rx[3] as usize;
-        assert_eq!(plen, rx.len() - 4);
-        assert!(rx[4..].windows(8).any(|w| w == b"CZ ALERT"));
-    }
-
-    #[test]
-    fn a_daemon_that_is_down_is_named_and_nothing_else_is_tried() {
-        let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
-        assert_eq!(
-            unreachable(DEFAULT_HOST, &refused),
-            format!("meshtasticd (:4403) unreachable: {refused}")
-        );
-
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = free.local_addr().unwrap().to_string();
-        drop(free);
-        let err = deliver(&host, "CZ ALERT", false, false).unwrap_err();
-        assert_eq!(
-            err,
-            format!("meshtasticd ({host}) unreachable: {refused}"),
-            "one reason only"
-        );
+    fn a_long_alert_is_cut_between_two_characters() {
+        assert_eq!(clip("short"), "short");
+        assert_eq!(clip(&"a".repeat(250)).len(), 180);
+        assert_eq!(clip(&"\u{20ac}".repeat(80)).len(), 180);
+        assert_eq!(clip(&format!("a{}", "\u{20ac}".repeat(80))).len(), 178);
     }
 }
