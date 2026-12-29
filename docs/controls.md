@@ -29,6 +29,19 @@
 
 **Network addresses.** The home screen shows the addresses of each network interface. If they do not all fit, a scrollbar shows next to them. Press `Up` or `Down` to scroll, or use `PgUp`, `PgDn`, `Home`, and `End`.
 
+**Background badges.** When something that uses power works in the background, the home screen shows badges under the temperature:
+
+| Badge | What works |
+| :--- | :--- |
+| `MESH`, `MESH:3` | The Meshtastic service. The number shows how many messages you have not read in [`Mesh`](radio.md#mesh) |
+| `SHARE` | [Hotspot or network sharing](sharing.md) |
+| `NFC` | The [`libnfc` bridge](radio.md#libnfc-tools) |
+| `MON` | A handshake capture from [`Wardrive`](radio.md#wardrive) |
+| `SDR` | A radio server (`rtl_tcp`) on port `1234` |
+| `VNC`, `DESK` | [Remote VNC](security.md#vnc-password), or the [Kali Desktop](desktop.md) without it |
+
+**Screen in live views.** `LCD Timeout` does not turn off the screen while you watch a live view in `LoRa Inspector`, `Sub-GHz Scout`, `Radio SDR`, `NFC`, `Wardrive`, or `Packet Lens`. When you stop the view or leave the app, the full time starts again. To turn off the screen at once, hold `Tab`.
+
 If the panel asks for your login password, press `Enter` to approve or `Esc` to cancel. Tap `Alt` to show or hide the password, or hold it to peek. For remote approval, use [Web KVM over HTTPS](web-kvm.md#https-and-sudo).
 
 ## Built-In Menus, Terminals & App Stores
