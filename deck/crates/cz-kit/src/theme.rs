@@ -7,6 +7,8 @@
 //!
 //! Lookup order: `CZ_THEME` env (tests, screenshots), then czctl's choice.
 
+use std::time::{Duration, Instant};
+
 pub use flipctl_app::theme_choice::ThemeChoice;
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -50,14 +52,35 @@ macro_rules! apply_theme {
     }};
 }
 
-/// Counts the updates that wait. The clock must not stop when the bus is never free.
+pub const MAX_HOLD: Duration = Duration::from_secs(3);
+
+/// Defers status-bar redraws for up to [`MAX_HOLD`] while the shared SPI bus is busy.
 #[derive(Default)]
-pub struct Hold(u8);
+pub struct Hold {
+    deadline: Option<Instant>,
+}
 
 impl Hold {
     pub fn skips(&mut self, busy: bool) -> bool {
-        self.0 = if busy && self.0 < 3 { self.0 + 1 } else { 0 };
-        self.0 > 0
+        self.skips_at(busy, Instant::now())
+    }
+
+    pub fn skips_at(&mut self, busy: bool, now: Instant) -> bool {
+        if !busy {
+            self.deadline = None;
+            return false;
+        }
+        match self.deadline {
+            None => {
+                self.deadline = Some(now + MAX_HOLD);
+                true
+            }
+            Some(until) if now < until => true,
+            Some(_) => {
+                self.deadline = None;
+                false
+            }
+        }
     }
 }
 
@@ -107,11 +130,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_busy_bus_holds_three_updates_and_then_lets_one_through() {
+    fn a_busy_bus_defers_up_to_three_wall_clock_seconds_and_then_lets_one_through() {
+        let t0 = Instant::now();
         let mut hold = Hold::default();
         let busy = [false, true, true, false, true, true, true, true, true, false];
-        let skipped = busy.map(|b| hold.skips(b));
+        let mut idx = 0u64;
+        let skipped = busy.map(|b| {
+            let at = t0 + Duration::from_secs(idx);
+            idx += 1;
+            hold.skips_at(b, at)
+        });
         assert_eq!(skipped, [false, true, true, false, true, true, true, false, true, false]);
+
+        let mut stalled = Hold::default();
+        assert!(stalled.skips_at(true, t0));
+        assert!(stalled.skips_at(true, t0 + Duration::from_millis(2999)));
+        assert!(!stalled.skips_at(true, t0 + Duration::from_secs(3)));
+        assert!(stalled.skips_at(true, t0 + Duration::from_millis(3100)));
+        assert!(!stalled.skips_at(true, t0 + Duration::from_millis(6200)));
     }
 
     #[test]

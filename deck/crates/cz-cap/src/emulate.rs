@@ -20,7 +20,7 @@ const IDLE_WAIT: Duration = Duration::from_millis(25);
 /// 4.4 ms for a page. So nobody hears a number before the reader is quiet for this long.
 const QUIET: Duration = Duration::from_millis(400);
 /// For a phone that never stops to ask whether the card is still there.
-const REPORT_AT_LATEST: Duration = Duration::from_secs(3);
+pub const REPORT_AT_LATEST: Duration = Duration::from_secs(3);
 
 static READER: AtomicBool = AtomicBool::new(false);
 
@@ -601,6 +601,13 @@ impl Card {
                     heard = Instant::now();
                     READER.store(true, Ordering::Relaxed);
                     self.on_event(chip, event);
+                    if self.stats != shown {
+                        let since = *changed.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= REPORT_AT_LATEST {
+                            report(self.stats);
+                            (shown, changed) = (self.stats, None);
+                        }
+                    }
                 }
             }
         }
