@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::io::{
-    monotonic_ns, release_as_input, GpioLine, GpioV2LineEvent, LineMode, Spi, GPIO_EVENT_RISING,
+    monotonic_ns, release_as_input, GpioLine, GpioV2LineEvent, LineMode, Spi, EVENTS_PER_READ,
 };
 use cz_cap::pins::{GPIO_CC1101_GDO0, GPIO_CC1101_RF_SW0, SPI_CAP_PRIMARY};
 use cz_cap::{
@@ -15,6 +15,7 @@ use crate::bands::{
     encode_hex, freq_to_regs, rssi_byte_to_dbm, BandPreset, FifoPacket, FifoPreset, SweepSample,
     CC1101_NREGS, SWEEP_BINS,
 };
+use crate::listen::{self, Air};
 use crate::ook::{OokBurst, OokSegmenter, PulsePair};
 use crate::replay::{check_tx, send_bits, send_frame, OokBits, TxError, TxFifo};
 
@@ -46,16 +47,49 @@ const STATUS_MARCSTATE: u8 = 0x35;
 const STATUS_RXBYTES: u8 = 0x3B;
 const STATUS_TXBYTES: u8 = 0x3A;
 
-/// 2.6 ms together: a mark and the longest data gap of the usual remotes and sensors.
-const RSSI_RETRIES: u32 = 13;
-const RSSI_RETRY_PAUSE: Duration = Duration::from_micros(200);
-
 /// About 0 dBm (datasheet, table 39).
 const PA_MODERATE: u8 = 0x50;
 /// OOK sends a 0 with the first level and a 1 with the second. FSK has only the first one.
 const PA_OOK: [u8; 8] = [0x00, PA_MODERATE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 const PA_FSK: [u8; 8] = [PA_MODERATE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 const PA_SILENT: [u8; 8] = [0u8; 8];
+
+fn read_status(spi: &Spi, addr: u8) -> u8 {
+    let mut b = [0xC0 | addr, 0];
+    let _ = spi.xfer(&mut b);
+    b[1]
+}
+
+struct Gdo0Air<'a> {
+    spi: &'a Spi,
+    line: &'a mut GpioLine,
+}
+
+impl Air for Gdo0Air<'_> {
+    fn now_ns(&self) -> u64 {
+        monotonic_ns()
+    }
+
+    fn pause(&mut self, time: Duration) {
+        thread::sleep(time);
+    }
+
+    fn rssi_dbm(&mut self) -> i16 {
+        rssi_byte_to_dbm(read_status(self.spi, STATUS_RSSI))
+    }
+
+    fn wait_for_edges(&mut self) -> Result<bool, String> {
+        self.line.poll_readable(12).map_err(|e| format!("poll GPIO15 (GDO0): {e}"))
+    }
+
+    fn read_edges(&mut self, out: &mut Vec<GpioV2LineEvent>) -> Result<bool, String> {
+        match self.line.read_events(out) {
+            Ok(n) => Ok(n == EVENTS_PER_READ),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(format!("read GPIO15 (GDO0): {e}")),
+        }
+    }
+}
 
 trait Cc1101TeardownBus {
     fn write_cc_reg(&mut self, addr: u8, val: u8);
@@ -153,9 +187,7 @@ impl Cc1101Radio {
     }
 
     fn read_status(&self, addr: u8) -> u8 {
-        let mut b = [0xC0 | addr, 0];
-        let _ = self.spi.xfer(&mut b);
-        b[1]
+        read_status(&self.spi, addr)
     }
 
     fn write_reg(&self, addr: u8, val: u8) {
@@ -360,27 +392,7 @@ impl Cc1101Radio {
         Ok(())
     }
 
-    fn rssi_dbm(&self) -> i16 {
-        rssi_byte_to_dbm(self.read_status(STATUS_RSSI))
-    }
-
-    /// The RSSI for one chunk of edges. OOK has no carrier in a gap, so in an open burst a
-    /// reading below `hold_dbm` is repeated for the length of a long symbol.
-    fn chunk_rssi_dbm(&self, hold_dbm: Option<i16>) -> i16 {
-        let mut best = self.rssi_dbm();
-        let Some(hold) = hold_dbm else {
-            return best;
-        };
-        for _ in 0..RSSI_RETRIES {
-            if best >= hold {
-                break;
-            }
-            thread::sleep(RSSI_RETRY_PAUSE);
-            best = best.max(self.rssi_dbm());
-        }
-        best
-    }
-
+    /// `seg` and `ev_buf` keep what one call leaves for the next.
     pub fn poll_ook_bursts(
         &mut self,
         band: BandPreset,
@@ -402,67 +414,18 @@ impl Cc1101Radio {
         if self.marcstate() == MARC_IDLE {
             self.strobe(SRX);
         }
-        let has_edges = match self.gdo0.as_ref() {
-            Some(line) => line
-                .poll_readable(12)
-                .map_err(|e| format!("poll GPIO15 (GDO0): {e}"))?,
-            None => return Err("CC1101 GDO0 edge line is not open".into()),
+        let Some(line) = self.gdo0.as_mut() else {
+            return Err("CC1101 GDO0 edge line is not open".into());
         };
-
-        let mut out = Vec::new();
-        if !has_edges {
-            seg.observe_ambient(self.rssi_dbm(), squelch_dbm);
-        } else {
-            for _ in 0..32 {
-                ev_buf.clear();
-                // The edges wait in the kernel, but the carrier that made them may be gone:
-                // every chunk is judged by its own reading.
-                let rssi_dbm = self.chunk_rssi_dbm(seg.hold_dbm());
-                seg.observe_ambient(rssi_dbm, squelch_dbm);
-                let res = match self.gdo0.as_mut() {
-                    Some(line) => line.read_events(ev_buf),
-                    None => break,
-                };
-                match res {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        for ev in ev_buf.iter() {
-                            let rising = ev.id == GPIO_EVENT_RISING;
-                            if let Some(pulses) =
-                                seg.push_edge(rising, ev.timestamp_ns, rssi_dbm, squelch_dbm)
-                            {
-                                let peak = seg.peak_rssi_dbm().max(rssi_dbm);
-                                out.push(OokBurst::from_pulses(
-                                    band,
-                                    band.center_hz(),
-                                    peak,
-                                    pulses,
-                                    utc_hms(),
-                                ));
-                            }
-                        }
-                        if ev_buf.len() < 64 {
-                            break;
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) => {
-                        self.leave_ook_rx();
-                        return Err(format!("read GPIO15 (GDO0): {e}"));
-                    }
-                }
-            }
-        }
-        if let Some(pulses) = seg.flush_idle(monotonic_ns()) {
-            out.push(OokBurst::from_pulses(
-                band,
-                band.center_hz(),
-                seg.peak_rssi_dbm(),
-                pulses,
-                utc_hms(),
-            ));
-        }
-        Ok(out)
+        let mut air = Gdo0Air { spi: &self.spi, line };
+        let bursts = listen::poll(&mut air, seg, ev_buf, squelch_dbm).inspect_err(|_| {
+            self.leave_ook_rx();
+            seg.reset();
+        })?;
+        let burst = |(peak_dbm, pulses)| {
+            OokBurst::from_pulses(band, band.center_hz(), peak_dbm, pulses, utc_hms())
+        };
+        Ok(bursts.into_iter().map(burst).collect())
     }
 
     pub fn poll_fifo_packet(&mut self, band: BandPreset, preset: FifoPreset) -> Option<FifoPacket> {

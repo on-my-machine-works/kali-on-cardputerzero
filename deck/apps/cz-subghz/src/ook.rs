@@ -20,9 +20,10 @@ pub const MIN_CODED_PULSES: usize = 12;
 /// The same for a burst that only has a regular timing.
 pub const MIN_RAW_PULSES: usize = 18;
 /// Slicer chatter is this short: it is the noise that the glitch filter lets through.
-const MIN_TE_US: u32 = 90;
-/// How far a carrier must be above the ambient noise to open a burst.
-pub const NOISE_MARGIN_DB: i16 = 8;
+pub(crate) const MIN_TE_US: u32 = 90;
+/// How far a carrier must be above the ambient noise to open a burst. The best of a row of
+/// readings holds it open, and that is up to 11 dB above the average of noise.
+pub const NOISE_MARGIN_DB: i16 = 14;
 /// An open burst ends when the carrier is this far below the gate that opened it...
 pub const HOLD_HYSTERESIS_DB: i16 = 4;
 /// ...for this long.
