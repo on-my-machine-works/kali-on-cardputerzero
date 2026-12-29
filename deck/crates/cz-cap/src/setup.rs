@@ -248,6 +248,9 @@ pub fn collect_setup_check() -> SetupCheckReport {
 /// Safe under root (`uid 0`), service accounts without `/run/user/<uid>` (`User=meshtasticd`),
 /// and interactive `kali` (`uid 1000`) sessions without creating root-owned files in `/run/user/1000`.
 pub fn lora_power_on() -> Result<LoraPowerReport, String> {
+    if passive_enabled() {
+        return Err("refused: Passive mode is active".into());
+    }
     let lk = lock_status();
     if lk.locked {
         let who = lk.holder.unwrap_or_else(|| lk.path.display().to_string());
@@ -355,6 +358,7 @@ StartLimitIntervalSec=30
 StartLimitBurst=5
 
 [Service]
+ExecCondition=/bin/sh -c '! grep -q \"^PASSIVE_MODE=on\" /etc/default/cz-stealth 2>/dev/null'
 ExecStartPre=+/usr/bin/cz-cap lora-power-on
 ExecStopPost=-+/usr/bin/cz-cap release
 "
@@ -560,8 +564,46 @@ mod tests {
         assert!(yaml.contains("MACAddressSource: wlan0"));
 
         let dropin = cardputerzero_meshtastic_dropin();
+        assert!(dropin.contains("ExecCondition=/bin/sh -c"));
         assert!(dropin.contains("ExecStartPre=+/usr/bin/cz-cap lora-power-on"));
         assert!(dropin.contains("ExecStopPost=-+/usr/bin/cz-cap release"));
+    }
+
+    #[test]
+    fn meshtastic_dropin_condition_and_lora_power_on_refuse_passive() {
+        let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("cz-mesh-dropin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("cz-stealth");
+
+        let dropin = cardputerzero_meshtastic_dropin();
+        let cond = dropin
+            .lines()
+            .find_map(|l| l.strip_prefix("ExecCondition=/bin/sh -c "))
+            .expect("ExecCondition line")
+            .trim_matches('\'')
+            .replace("/etc/default/cz-stealth", &conf.display().to_string());
+
+        for (body, allowed) in [
+            ("STEALTH_MODE=off\nPASSIVE_MODE=off\n", true),
+            ("STEALTH_MODE=on\nPASSIVE_MODE=off\n", true),
+            ("STEALTH_MODE=on\nPASSIVE_MODE=on\n", false),
+        ] {
+            fs::write(&conf, body).unwrap();
+            let ok = Command::new("/bin/sh")
+                .args(["-c", &cond])
+                .status()
+                .unwrap()
+                .success();
+            assert_eq!(ok, allowed, "{body}");
+        }
+
+        std::env::set_var("CZ_STEALTH", "passive");
+        let err = lora_power_on().unwrap_err();
+        std::env::remove_var("CZ_STEALTH");
+        assert!(err.contains("Passive"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

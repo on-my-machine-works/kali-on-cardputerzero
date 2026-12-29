@@ -179,10 +179,11 @@ impl Device {
         // they did not load.
         let no_ping = mode != Mode::Off && !is_guarded;
         sysctl(NO_PING, if no_ping { "1" } else { "0" });
+        let mut mesh_stopped = true;
         if mode == Mode::Passive {
             // The Meshtastic node transmits on its own. Leaving Passive does not start it again.
             // At boot this also cancels a start that still waits.
-            quiet_for(&["systemctl", "stop", MESH_SERVICE], STOP_LIMIT);
+            mesh_stopped = stop_mesh();
             // Its drop-in, 50-cz-passive.conf, keeps it from starting again in Passive.
             quiet_for(&["systemctl", "stop", TIME_SERVICE], STOP_LIMIT);
         }
@@ -190,14 +191,21 @@ impl Device {
         if self.is_real {
             panel::reload();
         }
-        if is_guarded {
-            out::line(match mode {
-                Mode::Off => "Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)",
-                Mode::Stealth => "Mode: STEALTH (inbound Wi-Fi/Ethernet and ping dropped, USB-C usb0 open, random association MAC armed)",
-                Mode::Passive => "Mode: PASSIVE (Stealth, and the apps do not transmit or probe)",
-            });
+        if !is_guarded {
+            if !mesh_stopped {
+                out::error("cz-stealth: meshtasticd.service did not stop");
+            }
+            return Ok(false);
         }
-        Ok(is_guarded)
+        if !mesh_stopped {
+            return Err(std::io::Error::other("meshtasticd.service did not stop"));
+        }
+        out::line(match mode {
+            Mode::Off => "Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)",
+            Mode::Stealth => "Mode: STEALTH (inbound Wi-Fi/Ethernet and ping dropped, USB-C usb0 open, random association MAC armed)",
+            Mode::Passive => "Mode: PASSIVE (Stealth, and the apps do not transmit or probe)",
+        });
+        Ok(true)
     }
 
     fn show(&self, mode: Mode) {
@@ -245,6 +253,16 @@ DHCP Hostname     : suppressed (never broadcasts hostname)"
 
 fn sysctl(key: &str, value: &str) {
     quiet(&["sysctl", "-qw", &format!("{key}={value}")]);
+}
+
+fn stop_mesh() -> bool {
+    let stopped = quiet_for(&["systemctl", "stop", MESH_SERVICE], STOP_LIMIT);
+    let state = programs::output(&["systemctl", "is-active", MESH_SERVICE]);
+    match state.as_deref().map(str::trim) {
+        Some("inactive" | "failed") => true,
+        Some("") => stopped,
+        _ => false,
+    }
 }
 
 fn resume_internet_time() {

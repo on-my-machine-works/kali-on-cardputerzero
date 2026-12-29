@@ -97,6 +97,29 @@ class CzStealthTests(unittest.TestCase):
         self.assertIn(stop, self.run_tool("passive")[1])
         self.assertIn(stop, self.run_tool("apply")[1])
 
+        fake = self.root / "bin/systemctl"
+        # An unloaded unit fails stop (exit 5) while reporting inactive.
+        fake.write_text(
+            FAKE
+            + 'case "$1 $2" in\n'
+            + '  "stop meshtasticd.service") exit 5 ;;\n'
+            + '  "is-active meshtasticd.service") echo inactive; exit 4 ;;\n'
+            + 'esac\n'
+        )
+        self.run_tool("passive")
+
+        fake.write_text(
+            FAKE
+            + 'case "$1 $2" in\n'
+            + '  "is-active meshtasticd.service") echo active; exit 0 ;;\n'
+            + 'esac\n'
+        )
+        done = subprocess.run(
+            [tool("cz-stealth"), "passive"], env=self.env, capture_output=True, text=True, check=False
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("meshtasticd.service did not stop", done.stderr)
+
     def test_only_passive_pauses_internet_time(self):
         stop = "systemctl stop systemd-timesyncd.service"
         start = "systemctl start --no-block systemd-timesyncd.service"
