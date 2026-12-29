@@ -7,7 +7,7 @@ use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
-use cz_kit::screen::{Body, Detail, Screen};
+use cz_kit::screen::{Body, Detail, InspectPopup, Screen};
 
 use crate::decoder::{FrameKind, LoraPacket};
 use crate::sx1262::{
@@ -20,6 +20,8 @@ pub const MAX_FRAMES: usize = 128;
 pub const MAX_SPARK: usize = 48;
 pub const MAX_LOG_LINES: usize = 200;
 const STREAM_ROWS: usize = 3;
+/// The rows of the Advanced view above those of the open packet.
+const TUNING_ROWS: usize = 7;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -182,6 +184,25 @@ pub fn plain_frame_summary(pkt: &LoraPacket) -> String {
     }
 }
 
+fn inspect_frame(p: &LoraPacket) -> InspectPopup {
+    let mut text = format!(
+        "{}\nSignal: {} dBm, SNR {:+.1} dB\nCRC: {}\nRadio: {:.3} MHz, SF{}, {} kHz, sync 0x{:02X}\n",
+        p.decoded.summary,
+        p.rssi_dbm,
+        p.snr_db,
+        if p.crc_ok { "ok" } else { "wrong" },
+        p.freq_mhz,
+        p.sf,
+        p.bw_khz,
+        p.sync_word,
+    );
+    for (key, value) in &p.decoded.fields {
+        text.push_str(&format!("{key}: {value}\n"));
+    }
+    text.push_str(&format!("Payload: {} bytes", p.payload.len()));
+    InspectPopup::text(plain_frame_label(p.decoded.kind), &text).and_bytes(&p.payload, &[])
+}
+
 pub fn signal_word(rssi_dbm: i16) -> &'static str {
     if rssi_dbm >= -75 {
         "Strong"
@@ -193,6 +214,7 @@ pub fn signal_word(rssi_dbm: i16) -> &'static str {
 }
 
 pub struct Model {
+    pub popup: Option<InspectPopup>,
     pub stack: ViewStack<View>,
     pub preset: Preset,
     pub demo: bool,
@@ -230,7 +252,7 @@ impl Model {
         let mut pre_nav = ListNav::detail();
         pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(5);
+        help_nav.set_len(6);
         let mut adv_nav = ListNav::detail();
         adv_nav.set_len(6);
         let root = if preflight.ready {
@@ -239,6 +261,7 @@ impl Model {
             View::Preflight
         };
         Self {
+            popup: None,
             stack: ViewStack::new(root),
             preset: Preset::Meshtastic,
             demo,
@@ -400,12 +423,7 @@ impl Model {
         if self.stack.current() != View::FrameDetail {
             self.inspected = self.frames.get(self.selected_frame).cloned();
         }
-        let extra = self
-            .inspected
-            .as_ref()
-            .map(|p| p.decoded.fields.len() + 2)
-            .unwrap_or(0);
-        self.adv_nav.set_len(7 + extra + self.logs.len().min(6));
+        self.adv_nav.set_len(self.advanced_items().len());
         self.adv_nav.select(0);
         self.stack.push(View::Advanced);
     }
@@ -481,7 +499,21 @@ impl Model {
         }
     }
 
+    fn inspect_advanced(&self) -> Option<InspectPopup> {
+        let items = self.advanced_items();
+        let row = items.get(self.adv_nav.sel).filter(|_| self.adv_nav.sel >= TUNING_ROWS)?;
+        match (&self.inspected, row.key.as_str()) {
+            (Some(p), "Hex" | "ASCII") => {
+                Some(InspectPopup::bytes(format!("Payload ({} bytes)", p.payload.len()), &p.payload))
+            }
+            _ => InspectPopup::row(&self.adv_nav, &items),
+        }
+    }
+
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        if InspectPopup::take_key(&mut self.popup, key) {
+            return Vec::new();
+        }
         if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
@@ -540,7 +572,11 @@ impl Model {
                 _ => Vec::new(),
             },
             View::FrameDetail => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => self.save_capture(),
+                DeckKey::Enter => {
+                    self.popup = self.inspected.as_ref().map(inspect_frame);
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => self.save_capture(),
                 DeckKey::Soft(1) => {
                     if self.inspected.is_some() {
                         self.qr_frame_idx = 0;
@@ -630,6 +666,10 @@ impl Model {
                     vec![Effect::Reconfigure(self.cfg)]
                 }
                 DeckKey::Soft(4) => self.save_capture(),
+                DeckKey::Enter => {
+                    self.popup = self.inspect_advanced();
+                    Vec::new()
+                }
                 k if self.adv_nav.key(k) => Vec::new(),
                 DeckKey::Left => self.adjust_cfg(-1),
                 DeckKey::Right => self.adjust_cfg(1),
@@ -722,6 +762,63 @@ impl Model {
         }
     }
 
+    fn advanced_items(&self) -> Vec<Kv> {
+        let armed = self.tx_armed();
+        let mut items = vec![
+            Kv::new("Freq", format!("{:.3} MHz  < >", self.cfg.freq_mhz)).tone(Tone::Accent),
+            Kv::new("Hopper", format!("{}  < >", self.hop.label())).tone(
+                if self.hop != HopPlan::Off {
+                    Tone::Ok
+                } else {
+                    Tone::Dim
+                },
+            ),
+            Kv::new(
+                "Spread",
+                if self.hop.has_own_sf() {
+                    "SF7-11 (hop plan)".into()
+                } else {
+                    format!("SF{}  < >", self.cfg.sf)
+                },
+            ),
+            Kv::new("BW", format!("{}  < >", self.cfg.bw_label())),
+            Kv::new(
+                "Sync",
+                format!("0x{:02X} ({})  < >", self.cfg.sync_word, self.cfg.sync_label()),
+            ),
+            Kv::new(
+                "Antenna",
+                if armed {
+                    "Confirmed (868/915 MHz)"
+                } else {
+                    "Confirm matched RP-SMA"
+                },
+            )
+            .tone(if armed { Tone::Warn } else { Tone::Dim }),
+            Kv::new(
+                "Passive",
+                if self.passive {
+                    "Active (TX locked)"
+                } else {
+                    "Off"
+                },
+            )
+            .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
+        ];
+        debug_assert_eq!(items.len(), TUNING_ROWS);
+        if let Some(p) = &self.inspected {
+            for (k, v) in &p.decoded.fields {
+                items.push(Kv::new(k.clone(), v.clone()));
+            }
+            items.push(Kv::new("Hex", p.hex_preview()));
+            items.push(Kv::new("ASCII", p.ascii_preview()));
+        }
+        for (i, l) in self.logs.iter().rev().take(6).enumerate() {
+            items.push(Kv::new(format!("Log {i}"), l.clone()).tone(Tone::Dim));
+        }
+        items
+    }
+
     pub fn render(&self) -> Screen {
         let mut chips = Vec::new();
         if self.demo {
@@ -741,7 +838,7 @@ impl Model {
 
         let close = Softkey::close(!self.stack.at_root());
 
-        match self.stack.current() {
+        let screen = match self.stack.current() {
             View::Preflight => {
                 let items = vec![
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
@@ -871,62 +968,7 @@ impl Model {
             }
             View::Advanced => {
                 let armed = self.tx_armed();
-                let mut items = vec![
-                    Kv::new("Freq", format!("{:.3} MHz  < >", self.cfg.freq_mhz))
-                        .tone(Tone::Accent),
-                    Kv::new("Hopper", format!("{}  < >", self.hop.label())).tone(
-                        if self.hop != HopPlan::Off {
-                            Tone::Ok
-                        } else {
-                            Tone::Dim
-                        },
-                    ),
-                    Kv::new(
-                        "Spread",
-                        if self.hop.has_own_sf() {
-                            "SF7-11 (hop plan)".into()
-                        } else {
-                            format!("SF{}  < >", self.cfg.sf)
-                        },
-                    ),
-                    Kv::new("BW", format!("{}  < >", self.cfg.bw_label())),
-                    Kv::new(
-                        "Sync",
-                        format!(
-                            "0x{:02X} ({})  < >",
-                            self.cfg.sync_word,
-                            self.cfg.sync_label()
-                        ),
-                    ),
-                    Kv::new(
-                        "Antenna",
-                        if armed {
-                            "Confirmed (868/915 MHz)"
-                        } else {
-                            "Confirm matched RP-SMA"
-                        },
-                    )
-                    .tone(if armed { Tone::Warn } else { Tone::Dim }),
-                    Kv::new(
-                        "Passive",
-                        if self.passive {
-                            "Active (TX locked)"
-                        } else {
-                            "Off"
-                        },
-                    )
-                    .tone(if self.passive { Tone::Bad } else { Tone::Ok }),
-                ];
-                if let Some(p) = &self.inspected {
-                    for (k, v) in &p.decoded.fields {
-                        items.push(Kv::new(k.clone(), v.clone()));
-                    }
-                    items.push(Kv::new("Hex", fit_px(&p.hex_preview(), 238)));
-                    items.push(Kv::new("ASCII", fit_px(&p.ascii_preview(), 238)));
-                }
-                for (i, l) in self.logs.iter().rev().take(6).enumerate() {
-                    items.push(Kv::new(format!("Log {i}"), fit_px(l, 238)).tone(Tone::Dim));
-                }
+                let items = self.advanced_items();
                 let mut nav = self.adv_nav;
                 nav.set_len(items.len());
                 let arm_sk = if self.passive {
@@ -969,6 +1011,7 @@ impl Model {
                     Kv::new("vs Mesh", "Use Mesh for chat; here for raw RF"),
                     Kv::new("Hardware", "Cap LoRa-1262 (attach 868/915 antenna)"),
                     Kv::new("Keys", "Left/Right changes preset or value"),
+                    Kv::new("Enter", "Shows a packet or a log line in full"),
                     Kv::new("Safety", "TX stays locked until antenna confirmed"),
                 ];
                 Screen {
@@ -988,7 +1031,8 @@ impl Model {
                     ..Default::default()
                 }
             }
-        }
+        };
+        screen.with_popup(&self.popup)
     }
 }
 
@@ -1120,6 +1164,48 @@ mod tests {
                 let px = row_px(&v.spark_left) + row_px(&v.spark_right);
                 assert!(px <= 300, "{px}: {} {}", v.spark_left, v.spark_right);
             }
+        }
+    }
+
+    #[test]
+    fn enter_shows_the_whole_packet_and_the_whole_log_line() {
+        let ready = PreflightCheck::ok(cz_cap::ExpectedHardware::Lora1262);
+        let mut m = Model::new(false, false, ready, None);
+        let mut p = crate::mock_frames(Preset::Meshtastic.config())[0].clone();
+        p.payload = (0..=254).collect();
+        p.decoded.fields = vec![("From".into(), "!a1b2c3d4".into())];
+        m.record_frame(p);
+        m.on_key(DeckKey::Enter);
+        assert_eq!(m.view(), View::FrameDetail);
+        assert!(m.on_key(DeckKey::Enter).is_empty(), "nothing is saved");
+        let popup = m.popup.clone().unwrap();
+        let lines: Vec<_> = popup.lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(lines.contains(&"From: !a1b2c3d4") && lines.contains(&"Payload: 255 bytes"));
+        let hex: Vec<_> = popup.lines.iter().filter(|l| !l.cells.is_empty()).collect();
+        assert_eq!((hex.len(), &hex[31].text[..8]), (32, "0F8: F8 "));
+        assert!(hex[8].text.ends_with("|@ABCDEFG|"));
+
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty(), "the window has the keys");
+        m.on_key(DeckKey::Esc);
+        assert_eq!((m.view(), m.popup.is_none()), (View::FrameDetail, true));
+
+        let error = format!("TX err: {}", "radio does not answer on SPI0 ".repeat(5));
+        m.push_log(error.clone());
+        m.on_key(DeckKey::Soft(3));
+        m.on_key(DeckKey::Enter);
+        assert!(m.popup.is_none(), "a value to change has no more to show");
+        let newest = m.advanced_items().iter().position(|kv| kv.key == "Log 0").unwrap();
+        m.adv_nav.select(newest);
+        m.on_key(DeckKey::Enter);
+        let popup = m.popup.clone().unwrap();
+        let lines: Vec<_> = popup.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!((popup.title.as_str(), lines.join(" ")), ("Log 0", error.trim_end().into()));
+        m.on_key(DeckKey::Enter);
+        for _ in 0..2 {
+            m.on_key(DeckKey::Up);
+            m.on_key(DeckKey::Enter);
+            assert_eq!(m.popup.as_ref().unwrap().title, "Payload (255 bytes)");
+            m.on_key(DeckKey::Enter);
         }
     }
 

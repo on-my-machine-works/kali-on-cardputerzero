@@ -1,4 +1,4 @@
-import { DeckScaffold, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
+import { DeckScaffold, DeckInspect, DeckBody, DeckTheme, DeckGeom, DeckChrome, DeckView, FlipperTheme, PanelFonts, PanelStatus } from "@cz-kit/kit.slint";
 export { FlipperTheme, PanelStatus, DeckChrome, DeckView }
 
 export struct LoraFrameRow {
@@ -168,4 +168,5 @@ export component AppWindow inherits DeckScaffold {
         spark-left: root.spark-left;
         spark-right: root.spark-right;
     }
+    DeckInspect { }
 }
