@@ -17,7 +17,7 @@ NFT = FAKE + """rules=$(cat)
 if [ -e "$REFUSED" ] && printf %s "$rules" | grep -qf "$REFUSED"; then echo "nft: refused" >&2; exit 1; fi
 printf '%s\\n' "$rules" > "$RULES"
 """
-PORTS = '{ "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*" } drop'
+PORTS = '{ "wlan*", "wlx*", "lan*", "eth*", "en*", "ppp*", "wwan*", "usb*" } drop'
 
 
 class CzStealthTests(unittest.TestCase):
@@ -171,7 +171,8 @@ class CzStealthTests(unittest.TestCase):
             with self.subTest(mode):
                 self.assertIn(f"sysctl -qw {ping}0", self.run_tool(mode)[1])
                 lines = [line.strip() for line in (self.root / "rules").read_text().splitlines()]
-                usb = lines.index('iifname "usb*" accept')
+                self.assertNotIn('iifname "usb*" accept', lines)
+                usb = lines.index('iifname "usb0" accept')
                 drops = [lines.index(f"iifname != @shared {proto} type echo-request drop") for proto in ("icmp", "icmpv6")]
                 self.assertLess(usb, min(drops))
                 self.assertLess(max(drops), lines.index("ct state established,related accept"))

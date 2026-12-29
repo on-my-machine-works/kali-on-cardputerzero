@@ -21,7 +21,7 @@ const INPUT: &str = "
     chain input {
         type filter hook input priority filter - 10; policy accept;
         iifname \"lo\" accept
-        iifname \"usb*\" accept
+        iifname \"usb0\" accept
         iifname != @shared icmp type echo-request drop
         iifname != @shared icmpv6 type echo-request drop
         ct state established,related accept
@@ -36,7 +36,7 @@ const IQ_SERVER: &str = "
         ip daddr != 10.55.0.1 tcp dport 1234 socket wildcard { 0, 1 } accept
 ";
 const DROP: &str = "
-        iifname { \"wlan*\", \"wlx*\", \"lan*\", \"eth*\", \"en*\", \"ppp*\", \"wwan*\" } drop
+        iifname { \"wlan*\", \"wlx*\", \"lan*\", \"eth*\", \"en*\", \"ppp*\", \"wwan*\", \"usb*\" } drop
     }
 ";
 
@@ -116,8 +116,10 @@ mod tests {
         }
         let stealth = of(Mode::Stealth, IQ_SERVER);
         let at = |text| stealth.find(text).unwrap();
+        assert!(!stealth.contains("\"usb*\" accept"));
         assert!(at("@shared accept") < at("dport 1234") && at("dport 1234") < at("\"wlan*\""));
-        assert!(at("\"usb*\" accept") < at("icmp type echo-request drop"));
+        assert!(at("\"usb0\" accept") < at("icmp type echo-request drop"));
+        assert!(at("\"usb0\" accept") < at("\"usb*\" } drop"));
         assert!(at("icmpv6 type echo-request drop") < at("ct state established"));
     }
 }
