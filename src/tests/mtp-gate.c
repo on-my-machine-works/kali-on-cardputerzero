@@ -162,6 +162,10 @@ static void transactions(void)
     CHECK(!pthread_mutex_lock(&lock));
     uint32_t p[6], copy[6];
     packet(p, RESPONSE, 0x2008, 0, 0, 0);
+    uint32_t stub[] = {8, RESPONSE | 0x2008 << 16};
+    CHECK(write(in, stub, 8) == 8 && read(in, copy, 8) == 8 && !is_free());
+    answer(RESPONSE, 0x1007, 0, 0, 0);
+    CHECK(!is_free());
     p[2]++;
     CHECK(write(in, p, 12) == 12 && read(in, copy, 12) == 12 && !is_free());
     p[2]--;
@@ -182,6 +186,13 @@ static void transactions(void)
     answer(RESPONSE, 0x2008, 0, 0, 0);
     CHECK(!is_free());
     CHECK(!pthread_mutex_unlock(&lock));
+    request(0x1007, 3, ALL);
+    CHECK(!pthread_mutex_lock(&lock));
+    CHECK(!pthread_mutex_lock(&other));
+    answer(RESPONSE, 0x2008, 0, 0, 0);
+    CHECK(!is_free() && pthread_mutex_trylock(&other) == EBUSY);
+    CHECK(!pthread_mutex_unlock(&lock));
+    CHECK(!pthread_mutex_unlock(&other));
     CHECK(!pthread_mutex_destroy(&other));
     request(0x1007, 3, ALL);
     CHECK(!pthread_mutex_lock(&lock));
@@ -192,6 +203,8 @@ static void transactions(void)
     CHECK(write(fd, p, 12) == 6 && !is_free());
     CHECK(!setrlimit(RLIMIT_FSIZE, &limit));
     close(fd);
+    answer(RESPONSE, 0x2008, 0, 0, 0);
+    CHECK(!is_free());
     CHECK(!pthread_mutex_unlock(&lock));
 }
 
