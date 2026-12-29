@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,23 +15,28 @@ use crate::bands::{
     encode_hex, freq_to_regs, rssi_byte_to_dbm, BandPreset, FifoPacket, FifoPreset, SweepSample,
     CC1101_NREGS, SWEEP_BINS,
 };
-use crate::ook::{OokBurst, OokSegmenter};
+use crate::ook::{OokBurst, OokSegmenter, PulsePair};
+use crate::replay::{check_tx, send_bits, send_frame, OokBits, TxError, TxFifo};
 
 const MARC_IDLE: u8 = 0x01;
 const MARC_RX: u8 = 0x0D;
 const SRES: u8 = 0x30;
-const SCAL: u8 = 0x33;
+pub(crate) const SCAL: u8 = 0x33;
 const SRX: u8 = 0x34;
-const STX: u8 = 0x35;
-const SIDLE: u8 = 0x36;
+pub(crate) const STX: u8 = 0x35;
+pub(crate) const SIDLE: u8 = 0x36;
 const SPWD: u8 = 0x39;
 const SFRX: u8 = 0x3A;
-const SFTX: u8 = 0x3B;
+pub(crate) const SFTX: u8 = 0x3B;
 const SNOP: u8 = 0x3D;
 
 const REG_IOCFG2: u8 = 0x00;
 const REG_IOCFG0: u8 = 0x02;
 const IOCFG_HIZ: u8 = 0x2E;
+pub(crate) const REG_PKTLEN: u8 = 0x06;
+pub(crate) const REG_PKTCTRL0: u8 = 0x08;
+pub(crate) const PKTCTRL0_FIXED: u8 = 0x00;
+pub(crate) const PKTCTRL0_INFINITE: u8 = 0x02;
 const REG_FREQ2: u8 = 0x0D;
 const REG_FIFO: u8 = 0x3F;
 const STATUS_PARTNUM: u8 = 0x30;
@@ -46,7 +52,8 @@ const RSSI_RETRY_PAUSE: Duration = Duration::from_micros(200);
 
 /// About 0 dBm (datasheet, table 39).
 const PA_MODERATE: u8 = 0x50;
-/// FSK has only the first level: FREND0.PA_POWER is 0.
+/// OOK sends a 0 with the first level and a 1 with the second. FSK has only the first one.
+const PA_OOK: [u8; 8] = [0x00, PA_MODERATE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 const PA_FSK: [u8; 8] = [PA_MODERATE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 const PA_SILENT: [u8; 8] = [0u8; 8];
 
@@ -72,6 +79,16 @@ pub fn check_ook_uart_preflight(uart_active: bool) -> Result<(), String> {
         Ok(())
     }
 }
+
+/// What a transmission needs, and what ends it early.
+pub struct TxPermit<'a> {
+    pub interlock: &'a TxInterlock,
+    pub passive: bool,
+    pub stop: &'a AtomicBool,
+}
+
+/// The receiver that comes back after a transmission.
+pub type RxMode = (BandPreset, FifoPreset);
 
 pub struct Cc1101Radio {
     _session: CapSession,
@@ -493,52 +510,119 @@ impl Cc1101Radio {
         })
     }
 
-    pub fn tx_test_ping(
+    /// One diagnostic packet. It is always FSK, also when the receiver is on OOK.
+    pub fn tx_test_ping(&mut self, permit: &TxPermit, rx: RxMode) -> Result<(), TxError> {
+        let (band, preset) = rx;
+        let fsk = if preset.is_ook() { FifoPreset::Gfsk38k4 } else { preset };
+        self.transmit(band.center_hz(), &fsk.registers(band), &PA_FSK, permit, rx, |chip| {
+            send_frame(chip, b"CZ-PING")
+        })
+    }
+
+    pub fn tx_fifo_packet(
         &mut self,
-        band: BandPreset,
-        preset: FifoPreset,
-        interlock: &TxInterlock,
-        passive: bool,
-    ) -> Result<(), String> {
-        interlock
-            .check_tx(band.antenna_label(), passive)
-            .map_err(|e| e.to_string())?;
-        if self.uart_conflict || is_cap_uart_enabled() {
-            return Err("TX blocked: disable 14P Cap UART (GPIO14 RF_SW0 conflict)".into());
-        }
+        pkt: &FifoPacket,
+        permit: &TxPermit,
+        rx: RxMode,
+    ) -> Result<(), TxError> {
+        let regs = pkt.preset.registers(pkt.band);
+        self.transmit(pkt.freq_hz, &regs, &PA_FSK, permit, rx, |chip| {
+            send_frame(chip, &pkt.payload)
+        })
+    }
+
+    /// Returns whether the whole burst was sent, and not only its first part.
+    pub fn tx_ook_burst(
+        &mut self,
+        freq_hz: u32,
+        pulses: &[PulsePair],
+        permit: &TxPermit,
+        rx: RxMode,
+    ) -> Result<bool, TxError> {
+        let bits = OokBits::new(pulses);
+        let regs = FifoPreset::ook_tx_registers(BandPreset::of_freq(freq_hz));
+        self.transmit(freq_hz, &regs, &PA_OOK, permit, rx, |chip| send_bits(chip, &bits.bytes))?;
+        Ok(!bits.cut)
+    }
+
+    /// The way of every transmission: the checks, the registers, `send`, and then the receiver
+    /// again, also after an error.
+    fn transmit(
+        &mut self,
+        freq_hz: u32,
+        regs: &[u8; CC1101_NREGS],
+        pa: &[u8; 8],
+        permit: &TxPermit,
+        rx: RxMode,
+        send: impl FnOnce(&mut TxChip) -> Result<(), TxError>,
+    ) -> Result<(), TxError> {
+        let passive = permit.passive || passive_enabled();
+        let uart_active = self.uart_conflict || is_cap_uart_enabled();
+        check_tx(freq_hz, permit.interlock, passive, uart_active)?;
         self.leave_ook_rx();
-        let tx_preset = if preset.is_ook() {
-            FifoPreset::Gfsk38k4
-        } else {
-            preset
-        };
         self.wait_ready();
         self.idle();
-        let regs = tx_preset.registers(band);
-        self.apply_regs_with_pa(&regs, &PA_FSK);
-        let _ = self.apply_rf_switch(band.center_hz());
-        if self.rf_sw0.is_none() {
-            return Err("TX blocked: GPIO14 RF_SW0 unavailable".into());
-        }
-        self.strobe(SFTX);
-        let payload = b"CZ-PING";
-        let mut frame = Vec::with_capacity(payload.len() + 1);
-        frame.push(payload.len() as u8);
-        frame.extend_from_slice(payload);
-        self.write_burst(REG_FIFO, &frame);
-        self.strobe(SCAL);
-        let _ = self.wait_state(MARC_IDLE, Duration::from_millis(5));
-        self.strobe(STX);
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(120) {
-            if (self.read_status(STATUS_TXBYTES) & 0x7F) == 0 && self.marcstate() == MARC_IDLE {
+        self.apply_regs_with_pa(regs, pa);
+        self.write_reg(REG_IOCFG0, IOCFG_HIZ);
+        self.write_burst(REG_FREQ2, &freq_to_regs(freq_hz));
+        self.apply_rf_switch(freq_hz);
+        let sent = if self.rf_sw0.is_some() {
+            send(&mut TxChip { radio: self, stop: permit.stop })
+        } else {
+            Err(TxError::Blocked("TX blocked: GPIO14 RF_SW0 unavailable".into()))
+        };
+        self.idle();
+        let _ = self.enter_fifo_rx(rx.0, rx.1);
+        sent
+    }
+}
+
+struct TxChip<'a> {
+    radio: &'a Cc1101Radio,
+    stop: &'a AtomicBool,
+}
+
+impl TxFifo for TxChip<'_> {
+    fn write_reg(&mut self, addr: u8, val: u8) {
+        self.radio.write_reg(addr, val);
+    }
+
+    fn strobe(&mut self, cmd: u8) {
+        self.radio.strobe(cmd);
+    }
+
+    fn load(&mut self, data: &[u8]) {
+        self.radio.write_burst(REG_FIFO, data);
+    }
+
+    /// The count changes while the chip sends, and a read in that moment can be wrong. Two equal
+    /// ones are right (errata, SPI read synchronization).
+    fn waiting(&mut self) -> u8 {
+        let mut last = self.radio.read_status(STATUS_TXBYTES);
+        for _ in 0..4 {
+            let now = self.radio.read_status(STATUS_TXBYTES);
+            if now == last {
                 break;
             }
-            thread::sleep(Duration::from_millis(5));
+            last = now;
         }
-        self.idle();
-        self.enter_fifo_rx(band, preset)?;
-        Ok(())
+        last
+    }
+
+    fn is_idle(&mut self) -> bool {
+        (0..2).all(|_| self.radio.marcstate() == MARC_IDLE)
+    }
+
+    fn interrupted(&mut self) -> Option<TxError> {
+        if passive_enabled() {
+            Some(TxError::Passive)
+        } else {
+            self.stop.load(Ordering::Relaxed).then_some(TxError::Stopped)
+        }
+    }
+
+    fn pause(&mut self) {
+        thread::sleep(Duration::from_millis(1));
     }
 }
 

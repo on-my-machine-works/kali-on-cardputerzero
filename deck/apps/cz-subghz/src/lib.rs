@@ -1,6 +1,7 @@
 pub mod bands;
 pub mod cc1101;
 pub mod ook;
+pub mod replay;
 #[cfg(feature = "gui")]
 pub mod state;
 
@@ -19,7 +20,7 @@ use cz_cap::exit_code_for_msg;
 #[cfg(feature = "gui")]
 use cz_cap::{
     atomic_write_private, check_preflight, check_preflight_until, loot, passive_preflight,
-    BusFault, ExpectedHardware, PreflightCheck, TxInterlock, Worker, EXIT_WAIT,
+    BusFault, ExpectedHardware, PreflightCheck, Worker, EXIT_WAIT,
 };
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
@@ -30,8 +31,12 @@ use serde::Serialize;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 pub use bands::{encode_hex, BandPreset, FifoPacket, FifoPreset, SweepSample, SWEEP_BINS};
+#[cfg(feature = "gui")]
+use cc1101::TxPermit;
 use cc1101::{utc_hms, Cc1101Radio};
 pub use ook::{OokBurst, OokEncoding, OokProfile, PulsePair, Rtl433Decode};
+#[cfg(feature = "gui")]
+use replay::{check_tx, TxError};
 #[cfg(feature = "gui")]
 use state::{Effect, Model, View, TITLE};
 
@@ -575,7 +580,9 @@ mod gui {
                     .collect();
                 ui.set_bins(ModelRc::new(VecModel::from(rows)));
             }
-            if !screen.toast.is_empty() && screen.toast != self.shown_toast {
+            // The display shares the bus with the radio, so nothing changes while it sends.
+            let settled = !self.model.transmitting;
+            if settled && !screen.toast.is_empty() && screen.toast != self.shown_toast {
                 self.toast_timer.start(
                     slint::TimerMode::SingleShot,
                     Duration::from_secs(2),
@@ -603,12 +610,68 @@ mod gui {
             self.model.record_ook_burst(burst);
         }
 
+        /// Gives the radio to one transmission. The receiver starts again after it.
+        fn transmit(
+            &mut self,
+            freq_hz: u32,
+            toast: &str,
+            send: impl FnOnce(&mut Cc1101Radio, &TxPermit) -> Result<String, TxError> + Send + 'static,
+        ) {
+            let interlock = self.model.interlock.clone();
+            let passive = cz_kit::system::passive_enabled();
+            self.model.passive = passive;
+            if self.model.demo {
+                self.model.toast = match check_tx(freq_hz, &interlock, passive, false) {
+                    Ok(()) => "Sent (demo)".into(),
+                    Err(e) => e.toast().into(),
+                };
+                return;
+            }
+            let was_run = self.model.running;
+            self.stop_worker();
+            self.toast_timer.stop();
+            self.model.transmitting = true;
+            self.model.toast = toast.into();
+            let no = self.rx_no;
+            WORKER.start(move |stop| {
+                let opened = Cc1101Radio::open();
+                let fault = opened.as_ref().err().and_then(BusFault::of);
+                let sent = opened.map_err(|e| TxError::Radio(e.to_string())).and_then(|mut radio| {
+                    send(&mut radio, &TxPermit { interlock: &interlock, passive, stop })
+                });
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|i| {
+                        if let Some(fault) = fault {
+                            i.model.set_preflight(PreflightCheck::bus_conflict(fault));
+                        }
+                        match sent {
+                            Ok(done) => {
+                                i.model.push_log(done.as_str());
+                                i.model.toast = done;
+                            }
+                            Err(e) => {
+                                i.model.toast = e.toast().into();
+                                i.model.push_log(e.to_string());
+                            }
+                        }
+                        if i.rx_no == no {
+                            i.model.transmitting = false;
+                            if was_run && fault.is_none() {
+                                i.start_worker();
+                            }
+                        }
+                        i.render();
+                    });
+                });
+            });
+        }
         /// Does not wait: the radio is free when the worker has seen its flag.
         fn stop_worker(&mut self) {
             self.rx_no = self.rx_no.wrapping_add(1);
             self.mock_timer.stop();
             WORKER.stop();
             self.model.running = false;
+            self.model.transmitting = false;
         }
 
         fn start_worker(&mut self) {
@@ -768,48 +831,9 @@ mod gui {
                         }
                     }
                     Effect::SendTestPing(band, preset) => {
-                        let mut lock = TxInterlock::new();
-                        if self.model.tx_armed_for_band() {
-                            lock.confirm_antenna(band.antenna_label());
-                        }
-                        if self.model.demo {
-                            self.model.toast = "Demo ping sent".into();
-                            self.model
-                                .push_log(format!("DEMO TX @ {}", band.antenna_label()));
-                        } else {
-                            let passive = cz_kit::system::passive_enabled();
-                            self.model.passive = passive;
-                            let was_run = self.model.running;
-                            self.stop_worker();
-                            let no = self.rx_no;
-                            self.model.toast = "Sending ping..".into();
-                            WORKER.start(move |_| {
-                                let opened = Cc1101Radio::open();
-                                let fault = opened.as_ref().err().and_then(BusFault::of);
-                                let res = opened.map_err(|e| e.to_string()).and_then(|mut r| {
-                                    r.tx_test_ping(band, preset, &lock, passive)
-                                });
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    with(|i| {
-                                        if let Some(fault) = fault {
-                                            i.model
-                                                .set_preflight(PreflightCheck::bus_conflict(fault));
-                                        }
-                                        match res {
-                                            Ok(()) => i.model.toast = "Ping sent".into(),
-                                            Err(e) => {
-                                                i.model.toast = "TX blocked".into();
-                                                i.model.push_log(e);
-                                            }
-                                        }
-                                        if was_run && fault.is_none() && i.rx_no == no {
-                                            i.start_worker();
-                                        }
-                                        i.render();
-                                    });
-                                });
-                            });
-                        }
+                        self.transmit(band.center_hz(), "Sending ping..", move |radio, permit| {
+                            radio.tx_test_ping(permit, (band, preset)).map(|()| "Ping sent".into())
+                        });
                     }
                     Effect::SaveSnapshot => match save_snapshot(&self.model) {
                         Ok((path, dir)) => {

@@ -1,4 +1,4 @@
-use cz_cap::{antenna_path, RfSwitchPath};
+use cz_cap::{antenna_path, RfBand, RfSwitchPath};
 use serde::{Deserialize, Serialize};
 
 pub const SWEEP_BINS: usize = 48;
@@ -66,6 +66,16 @@ impl BandPreset {
             Self::Mhz433 => 433_920_000,
             Self::Mhz868 => 868_350_000,
             Self::Mhz915 => 915_000_000,
+        }
+    }
+
+    /// The band that has the antenna and the filters for `freq_hz`.
+    pub fn of_freq(freq_hz: u32) -> Self {
+        match antenna_path(freq_hz).band {
+            RfBand::Mhz315 => Self::Mhz315,
+            RfBand::Mhz433 => Self::Mhz433,
+            RfBand::Mhz868_915 if freq_hz < 890_000_000 => Self::Mhz868,
+            RfBand::Mhz868_915 => Self::Mhz915,
         }
     }
 
@@ -234,6 +244,21 @@ impl FifoPreset {
         r
     }
 
+    /// ASK/OOK out of the TX FIFO: only the bits, with no preamble, sync word, or CRC. One bit
+    /// is 25.02 us (39.970 kBaud), and a `1` has the second power level.
+    pub fn ook_tx_registers(band: BandPreset) -> [u8; CC1101_NREGS] {
+        let mut r = Self::Gfsk38k4.registers(band);
+        r[0x07] = 0x00; // PKTCTRL1
+        r[0x08] = 0x00; // PKTCTRL0: FIFO mode, no whitening, CRC off
+        r[0x10] = 0x6A; // MDMCFG4: DRATE_E=10
+        r[0x11] = 0x93; // MDMCFG3: DRATE_M=147
+        r[0x12] = 0x30; // MDMCFG2: ASK/OOK, no preamble and no sync word
+        r[0x15] = 0x00; // DEVIATN: unused in ASK/OOK
+        r[0x17] = 0x30; // MCSM1: IDLE after the last bit
+        r[0x22] = 0x11; // FREND0: PATABLE[1] for a 1, PATABLE[0] for a 0
+        r
+    }
+
     pub fn sweep_registers(band: BandPreset) -> [u8; CC1101_NREGS] {
         let mut r = Self::Gfsk38k4.registers(band);
         // Async serial prevents noise from filling the RX FIFO and freezing AGC during sweeps.
@@ -315,7 +340,6 @@ pub fn rssi_byte_to_dbm(raw: u8) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cz_cap::RfBand;
 
     #[test]
     fn freq_regs_match_cc1101_datasheet() {
@@ -323,6 +347,28 @@ mod tests {
         assert_eq!(freq_to_regs(433_920_000), [0x10, 0xB0, 0x71]);
         assert_eq!(freq_to_regs(868_350_000), [0x21, 0x65, 0xE8]);
         assert_eq!(freq_to_regs(915_000_000), [0x23, 0x31, 0x3B]);
+    }
+
+    #[test]
+    fn the_ook_transmitter_has_bits_of_25_us() {
+        let r = FifoPreset::ook_tx_registers(BandPreset::Mhz433);
+        let (m, e) = (u64::from(r[0x11]), u32::from(r[0x10] & 0x0F));
+        // Datasheet, section 12.
+        let baud = ((256 + m) << e) as f64 * CC1101_XTAL_HZ as f64 / f64::from(1 << 28);
+        let drift_us = (1e6 / baud - 25.0) / 25.0 * 100_000.0;
+        assert!(drift_us.abs() < 100.0, "{drift_us} us in 100 ms");
+        assert_eq!((r[0x07], r[0x08], r[0x12], r[0x17], r[0x22]), (0, 0, 0x30, 0x30, 0x11));
+    }
+
+    #[test]
+    fn a_frequency_has_the_band_of_its_antenna() {
+        for band in BandPreset::ALL {
+            assert_eq!(BandPreset::of_freq(band.center_hz()), band);
+            for idx in [0, SWEEP_BINS - 1] {
+                assert_eq!(BandPreset::of_freq(band.bin_freq_hz(idx)), band);
+            }
+        }
+        assert_eq!(BandPreset::of_freq(390_000_000), BandPreset::Mhz433);
     }
 
     #[test]
