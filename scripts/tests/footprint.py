@@ -7,6 +7,10 @@ directories and need no root access.
     CZ_TEST_TUNNEL_FOOTPRINT=1 CZ_TEST_VAULT_FOOTPRINT=1 CZ_TEST_CAMERA_FOOTPRINT=1 CZ_TEST_SYS_FOOTPRINT=1 \
         python3 scripts/tests/footprint.py
 
+To compare HEAD against the latest semantic release tag (or CZ_RELEASE_BASE..CZ_RELEASE_CANDIDATE):
+
+    CZ_TEST_RELEASE_FOOTPRINT=1 python3 scripts/tests/footprint.py
+
 Without the variables, only the fast tests of these checks run. A check that has no build
 or cache to compare prints what is missing, and is skipped.
 
@@ -80,6 +84,9 @@ LIMITS = {
     "camera": {"apparent": 5, "allocated": 5},
     "sys": {"apparent": 0.5, "allocated": 0.5, "image.xz sample": 0.25, "OTA": 0.25},
 }
+RELEASE_CANDIDATE = "HEAD"
+RELEASE_TAG = re.compile(r"^v(?!20\d\d\.)\d+\.\d+\.\d+$")
+RELEASE_METRICS = ("apparent", "allocated", "image.xz sample", "OTA")
 
 
 def output(*args):
@@ -134,7 +141,7 @@ def package_index(feature):
     require(len(seeds) > 100, f"Incomplete minbase in {status}")
     indices = sorted((CACHE / "indices").iterdir(), key=lambda p: (p.suffix == ".gz", p.stat().st_size, p.name))
     sources = [status] + [p for p in indices if p.suffix in (".gz", ".xz")]
-    if feature in ("vault", "sys") and (FIXTURES / "Packages").exists():
+    if feature in ("vault", "sys", "release") and (FIXTURES / "Packages").exists():
         sources.append(FIXTURES / "Packages")
     packages = {}
     for path in sources:
@@ -174,18 +181,9 @@ def closure(seeds, packages, providers, unchanged):
     return seen
 
 
-def incremental_debs(feature, scripts):
-    seeds, packages, providers = package_index(feature)
-    left, right = (seeds | package_seeds(text) for text in scripts)
-    # The contrib-only driver has no entry in the cached main index.
-    unchanged = {"realtek-rtl88xxau-dkms"} & left & right
-    base, candidate = (closure(s, packages, providers, unchanged) for s in (left, right))
-    if feature == "tunnel":
-        require("libnftables1" in base, "Expected libnftables1 in the baseline via dnsmasq-base")
-    added = candidate - base
-    require(added == PACKAGES[feature], f"{feature} added {sorted(added)}, expected {sorted(PACKAGES[feature])}")
+def resolve_debs(feature, packages, names):
     debs = {}
-    for name in sorted(added):
+    for name in sorted(names):
         meta = packages[name]
         require(meta.get("Installed-Size", "").isdigit(), f"Missing Installed-Size for {name}")
         filename = Path(meta["Filename"]).name
@@ -198,6 +196,23 @@ def incremental_debs(feature, scripts):
         require(output("dpkg-deb", "-f", deb, "Architecture") in ("arm64", "all"), f"Wrong architecture in {deb}")
         debs[name] = deb
     return debs
+
+
+def package_delta(feature, scripts):
+    seeds, packages, providers = package_index(feature)
+    left, right = (seeds | package_seeds(text) for text in scripts)
+    # The contrib-only driver has no entry in the cached main index.
+    unchanged = {"realtek-rtl88xxau-dkms"} & left & right
+    base, candidate = (closure(s, packages, providers, unchanged) for s in (left, right))
+    if feature == "tunnel":
+        require("libnftables1" in base, "Expected libnftables1 in the baseline via dnsmasq-base")
+    return packages, base - candidate, candidate - base
+
+
+def incremental_debs(feature, scripts):
+    packages, _, added = package_delta(feature, scripts)
+    require(added == PACKAGES[feature], f"{feature} added {sorted(added)}, expected {sorted(PACKAGES[feature])}")
+    return resolve_debs(feature, packages, added)
 
 
 def unpack_packages(debs, tree):
@@ -261,16 +276,17 @@ def prebuilt(src):
 
 def missing_files(feature, sources, builds):
     """What a fresh clone does not have, and how to get it."""
+    has_ota = feature == "release" or "OTA" in LIMITS[feature]
     missing = [f"the ARM64 build of {src.name}. To make it, run:\n"
                f"      src=$(mktemp -d) && git -C {ROOT} archive {src.name} | tar -x -C \"$src\" &&\n"
                f"      PREBUILT_SHELL_DIR={WORK}/baseline-{src.name}-prebuilt-shell \"$src/scripts/build-cz-shell.sh\""
                for src, build in zip(sources, builds) if not build]
     from_image = [WORK / "rootfs/var/lib/dpkg/status", CACHE / "indices"]
-    if "OTA" in LIMITS[feature]:
+    if has_ota:
         from_image += [CACHE / "apps", CACHE / "camera", CACHE / "desktop-ota"]
         missing += [f"{module}, the powerfail_suo.ko that `sudo ./build.sh` makes from {src.name}"
                     for src in sources if not (module := FIXTURES / f"{src.name}.ko").exists()]
-    if feature == "sys":
+    if feature in ("sys", "release"):
         from_image.append(WORK / "prebuilt-kmod")
     return missing + [f"{path}, from `sudo ./build.sh`" for path in from_image if not path.exists()]
 
@@ -367,7 +383,8 @@ def ota_size(feature, src, binaries, debs, module, abi):
     required = re.search(r"for dpkg_name in (.*?); do", script.read_text(), re.S)
     require(required, f"Cannot determine offline packages for {src.name}")
     names = set(required[1].replace("\\\n", " ").split())
-    require(names & PACKAGES[feature] == set(debs), f"Unexpected {feature} packages in OTA for {src.name}")
+    if feature in PACKAGES:
+        require(names & PACKAGES[feature] == set(debs), f"Unexpected {feature} packages in OTA for {src.name}")
     for name in sorted(names):
         choices = [debs[name]] if name in debs else list((CACHE / "desktop-ota").glob(f"{name}_*.deb"))
         require(len(choices) == 1, f"Expected one cached .deb for {name}")
@@ -430,6 +447,64 @@ def growth(feature, base, candidate):
         grown = {metric: after[metric] - before[metric] for metric in after}
         print(f"{feature} {base}..{candidate}: " + ", ".join(f"{metric} {n:+,}" for metric, n in grown.items()))
         return grown
+
+
+def latest_release_tag(cand_commit):
+    tags = output("git", "-C", ROOT, "tag", "--merged", f"{cand_commit}^", "--sort=-version:refname").splitlines()
+    if tag := next((t for t in tags if RELEASE_TAG.fullmatch(t)), None):
+        return tag
+    skip("release", ["release tags before the candidate. To fetch them, run `git fetch --tags`"])
+
+
+def release_revisions():
+    cand_ref = os.getenv("CZ_RELEASE_CANDIDATE", RELEASE_CANDIDATE)
+    cand_full = output("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{cand_ref}^{{commit}}")
+    base_ref = os.getenv("CZ_RELEASE_BASE") or latest_release_tag(cand_full)
+    base = output("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}")[:7]
+    cand = cand_full[:7]
+    require(base != cand, f"Cannot compare release baseline {base} ({base_ref}) with itself")
+    return base, cand, base_ref, cand_ref
+
+
+def release_growth(base, candidate, base_ref, cand_ref=RELEASE_CANDIDATE):
+    print(f"Comparing release {base_ref}..{cand_ref} ({base}..{candidate})")
+    with tempfile.TemporaryDirectory() as tmp:
+        sources = [snapshot(rev, Path(tmp)) for rev in (base, candidate)]
+        shells = [prebuilt(src) for src in sources]
+        if missing := missing_files("release", sources, shells):
+            skip("release", missing)
+        builds = [(src / "build.sh").read_text() for src in sources]
+        packages, removed, added = package_delta("release", builds)
+        removed_debs = resolve_debs("release", packages, removed)
+        added_debs = resolve_debs("release", packages, added)
+        results = []
+        for src, build, binaries, debs in zip(sources, builds, shells, (removed_debs, added_debs)):
+            abi = json.loads((src / "upstream.lock.json").read_text())["kernel"]["kver"]
+            module = power_module(src, abi)
+            tree = stage(src, build, binaries, debs, module)
+            apparent, allocated = installed_size(tree)
+            sizes = {
+                "apparent": apparent,
+                "allocated": allocated,
+                "image.xz sample": compressed_sample(tree),
+                "OTA": ota_size("release", src, binaries, debs, module, abi),
+            }
+            results.append(sizes)
+        before, after = results
+        grown = {metric: after[metric] - before[metric] for metric in RELEASE_METRICS}
+        print(f"release {base_ref}..{cand_ref} ({base}..{candidate}): "
+              + ", ".join(f"{metric} {n:+,}" for metric, n in grown.items()))
+        for metric in RELEASE_METRICS:
+            delta = grown[metric]
+            print(f"release {metric} delta {delta:+,} bytes ({delta / MIB:+.3f} MiB)")
+        return grown
+
+
+def check_release():
+    if output("git", "-C", ROOT, "rev-parse", "--is-shallow-repository") == "true":
+        skip("release", ["the history of this shallow clone. To get it, run `git fetch --unshallow`"])
+    base, cand, base_ref, cand_ref = release_revisions()
+    return release_growth(base, cand, base_ref, cand_ref)
 
 
 def check_feature(feature):

@@ -23,6 +23,30 @@ class FootprintTests(unittest.TestCase):
                 self.assertEqual(fp.revisions("vault"), [("9c63b86", "1234567")])
                 self.assertEqual(fp.revisions("tunnel"), [("6829c3d", "872e706")])
 
+    def test_release_window_is_independent_of_historical_budgets(self):
+        self.assertEqual(set(fp.REVISIONS), {"tunnel", "vault", "camera", "sys"})
+        self.assertEqual(set(fp.LIMITS), {"tunnel", "vault", "camera", "sys"})
+        tags = "\n".join(["weekly-2026.12.28", "v2026.11.25", "v0.15.0", "v0.14.0", "v0.9.0", "checkpoint/stage2"])
+        answers = {
+            "HEAD^{commit}": "abcdef01234",
+            "--sort=-version:refname": tags,
+            "v0.15.0^{commit}": "15151510000",
+            "v0.13.0^{commit}": "13131310000",
+            "custom^{commit}": "99999990000",
+        }
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(fp, "output", side_effect=lambda *args: answers[args[-1]]):
+            self.assertEqual(fp.release_revisions(), ("1515151", "abcdef0", "v0.15.0", "HEAD"))
+        with patch.dict(os.environ, {"CZ_RELEASE_BASE": "v0.13.0", "CZ_RELEASE_CANDIDATE": "custom"}, clear=True), \
+                patch.object(fp, "output", side_effect=lambda *args: answers[args[-1]]):
+            self.assertEqual(fp.release_revisions(), ("1313131", "9999999", "v0.13.0", "custom"))
+        answers["--sort=-version:refname"] = "weekly-2026.12.28\nv2026.11.25"
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(fp, "output", side_effect=lambda *args: answers[args[-1]]), \
+                contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(unittest.SkipTest):
+            fp.release_revisions()
+        self.assertIn("git fetch --tags", said.getvalue())
+
     def test_every_clone_has_the_pinned_commits(self):
         if fp.output("git", "-C", fp.ROOT, "rev-parse", "--is-shallow-repository") == "true":
             self.skipTest("Shallow clone")
@@ -97,6 +121,12 @@ class FootprintTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(unittest.SkipTest):
                 fp.check_feature("sys")
             self.assertIn("git fetch --unshallow", said.getvalue())
+            answers["--is-shallow-repository"] = "false"
+            with patch.object(fp, "release_revisions", return_value=("106a94d", "2222222", "v0.14.0", "HEAD")), \
+                    contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(unittest.SkipTest):
+                fp.check_release()
+            self.assertIn("baseline-106a94d-prebuilt-shell", said.getvalue())
+            self.assertIn("106a94d.ko", said.getvalue())
 
     @unittest.skipUnless(os.environ.get("CZ_TEST_TUNNEL_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
     def test_tunnel_footprint(self):
@@ -113,6 +143,10 @@ class FootprintTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("CZ_TEST_SYS_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
     def test_sys_footprint(self):
         fp.check_feature("sys")
+
+    @unittest.skipUnless(os.environ.get("CZ_TEST_RELEASE_FOOTPRINT") == "1", "See footprint.py for ARM64 fixtures")
+    def test_release_footprint(self):
+        fp.check_release()
 
     def test_unexpected_transitive_package_fails(self):
         packages = {"libnftables1": {}, "cryptsetup-bin": {"Depends": "libcryptsetup12, extra"},
