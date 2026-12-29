@@ -220,13 +220,20 @@ struct Config {
 
 /// The settings of umtprd with the serial number of the device, and with `~/Public` in the place
 /// of the whole home, which older releases shared.
+///
+/// Without inotify, because umtprd 1.3.10 waits until the computer reads its event about a new
+/// file, and takes no other request until then. Not every computer reads the events.
 fn config(template: &str, serial: &str, is_folder: impl Fn(&str) -> bool) -> Config {
     let public = format!("storage \"{PUBLIC}\" \"Public\" \"rw\"\n");
     let mut has_public = false;
-    let (mut text, mut binds, mut refused) = (String::new(), Vec::new(), Vec::new());
+    let (mut binds, mut refused) = (Vec::new(), Vec::new());
+    let mut text = String::from("no_inotify 0x1\n");
     for line in template.split_inclusive('\n') {
         if is_setting(line, "serial") {
             text += &format!("serial \"{serial}\"\n");
+            continue;
+        }
+        if is_setting(line, "no_inotify") {
             continue;
         }
         if !is_setting(line, "storage") {
@@ -263,7 +270,7 @@ fn config(template: &str, serial: &str, is_folder: impl Fn(&str) -> bool) -> Con
         }
     }
     if !has_public {
-        if !text.is_empty() && !text.ends_with('\n') {
+        if !text.ends_with('\n') {
             text += "\n";
         }
         text += &public;
@@ -377,14 +384,14 @@ mod tests {
 
     #[test]
     fn the_home_is_never_shared() {
-        let template = "  Serial x\nserialx\nstorage\t/home/kali Home rw\n\
+        let template = "  Serial x\nserialx\nNo_Inotify 0x0\nstorage\t/home/kali Home rw\n\
                         STORAGE \"/home/kali/Public/\" \"x\" \"ro\"\nstorage /home/kali/Public\n\
                         storage /home/kali/a\\ b A RO # note\nstorage /mnt/x X rw\n\
                         storage /home/kali/gone G rw\nstorage '/home/kali/a\"b' Q rw";
         let got = config(template, "S1", |path| !path.ends_with("gone"));
         assert_eq!(
             got.text,
-            "serial \"S1\"\nserialx\nstorage \"/home/kali/Public\" \"Public\" \"rw\"\n\
+            "no_inotify 0x1\nserial \"S1\"\nserialx\nstorage \"/home/kali/Public\" \"Public\" \"rw\"\n\
              storage /home/kali/a\\ b A RO # note\nstorage /mnt/x X rw\n\
              storage /home/kali/gone G rw\n"
         );
@@ -400,7 +407,7 @@ mod tests {
         let got = config("usb_vendor_id 1", "S", |_| true);
         assert_eq!(
             got.text,
-            "usb_vendor_id 1\nstorage \"/home/kali/Public\" \"Public\" \"rw\"\n"
+            "no_inotify 0x1\nusb_vendor_id 1\nstorage \"/home/kali/Public\" \"Public\" \"rw\"\n"
         );
         assert_eq!(escaped("a:b\\c'd e"), "a\\:b\\\\c\\'d\\ e");
     }

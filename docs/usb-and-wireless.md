@@ -38,6 +38,8 @@ Rules for disk images:
 
 Unlock the device and run `sudo cz-usb-gadget mtp`. The computer can read, change and delete files in `~/Public` only. Copy in just the files you want to share.
 
+When you change `~/Public` on the device, open the folder again on the computer to see the change.
+
 [Password lock](security.md#lock-the-device) pauses transfers and keeps USB Ethernet up. Unlock to resume. If the computer timed out, reopen the folder. The default **TAB or ENTER** lock leaves sharing active.
 
 If MTP cannot confirm lock protection, sharing stays off. Run `sudo cz-usb-gadget status` to check the USB mode. If needed, use `sudo cz-usb-gadget net` for Ethernet only.

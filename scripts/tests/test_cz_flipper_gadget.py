@@ -310,6 +310,15 @@ class Mtp(Rig):
         self.assertEqual(stores, ['storage "/home/kali/Public" "Public" "rw"', *shares])
         self.assertIn('serial "CZFLIP-', used)
 
+    def test_no_events_also_with_the_settings_of_an_older_release(self):
+        self.unlock()
+        settings = self.config.read_text()
+        for line in ["", "no_inotify 0x0\n"]:
+            self.config.write_text(settings.replace("no_inotify 0x1\n", line))
+            self.run_tool("mtp")
+            used = self.used_config.read_text().splitlines()
+            self.assertEqual([line for line in used if line.startswith("no_inotify")], ["no_inotify 0x1"])
+
     def test_a_share_name_that_systemd_would_split(self):
         self.unlock()
         with self.config.open("a") as template:
@@ -328,7 +337,7 @@ class Mtp(Rig):
         self.assertIn(r"--property=BindReadOnlyPaths=/home/kali/My\ Files:", self.binds())
         for name in ("hi", "link"):
             self.assertNotIn(name, self.binds())
-        self.assertNotIn("hi", self.used_config.read_text())
+        self.assertNotIn("/home/kali/say", self.used_config.read_text())
         self.assertIn("its name has a quote", done.stderr)
 
     def test_refuses_to_share_without_the_gate(self):
