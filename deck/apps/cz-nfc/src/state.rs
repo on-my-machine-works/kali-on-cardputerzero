@@ -20,6 +20,8 @@ pub const APP: &str = "cz-nfc";
 pub const TITLE: &str = "NFC";
 pub const MAX_LOG_LINES: usize = 200;
 
+/// Wide enough for `Page 230`.
+const RAW_KEY_W: u32 = 72;
 const HOME_COLS: &[Col] = &[("Action", 6, 300, false)];
 const SAVED_COLS: &[Col] = &[("Saved Tag", 6, 238, false)];
 
@@ -1315,7 +1317,7 @@ impl Model {
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
-                        Detail::windowed("Advanced Tag Details", &nav, &items).key_w(60),
+                        Detail::windowed("Advanced Tag Details", &nav, &items).key_w(RAW_KEY_W),
                     ),
                     ..Default::default()
                 }
@@ -1388,6 +1390,19 @@ impl Model {
 mod tests {
     use super::*;
     use cz_cap::st25::MfcBlock;
+
+    #[test]
+    fn the_numbers_of_pages_and_blocks_fit_in_raw() {
+        let mut m = Model::new(false, PreflightCheck::default(), None);
+        for mut tag in crate::mock_tags() {
+            tag.signature = Some(vec![0; 32]);
+            m.selected_tag = Some(tag);
+            for kv in m.raw_rows().0 {
+                let px = cz_kit::geometry::row_px(kv.key.as_str());
+                assert!(px + 11 <= RAW_KEY_W, "{} has {px} px", kv.key.as_str());
+            }
+        }
+    }
 
     #[test]
     fn progressive_flow_preflight_demo_summary_and_modal_safe_stack() {
