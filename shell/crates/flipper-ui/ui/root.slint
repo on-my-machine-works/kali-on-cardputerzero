@@ -75,6 +75,7 @@ export component Root inherits Window {
     // can clamp against the geometry rather than a guess.
     out property <length> links_h: idle.links_h;
     in property <[string]> idle_buttons;
+    in property <[string]> idle_badges;
     in property <HdmiInfo> hdmi;
     in property <int> idle_pressed_slot: -1;
 
@@ -311,6 +312,7 @@ export component Root inherits Window {
         link_offset: root.link_offset;
         links_drop: root.hdmi.shown ? FlipperTheme.hdmi_links_drop : 0px;
         links_foot: root.hdmi.shown ? FlipperTheme.hdmi_links_foot : 0px;
+        badges: root.idle_badges;
         buttons: root.idle_buttons;
         pressed_slot: root.idle_pressed_slot;
         classic: root.idle_classic;
@@ -382,6 +384,7 @@ export component Root inherits Window {
 
     if root.screen == Screen.idle && root.hdmi.shown: HdmiPanel {
         info: root.hdmi;
+        strip: root.idle_badges.length > 0;
     }
 
     if root.screen == Screen.detail || root.screen == Screen.manager_info: DetailBody {

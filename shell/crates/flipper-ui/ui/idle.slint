@@ -222,9 +222,12 @@ export component IdleBody inherits Rectangle {
     in property <int> anim_h;
 
     property <length> bar: FlipperTheme.status_bar_h;
-    // What the missing profile row leaves behind: the same 14px the rules are spaced
+    // What runs in the background, in the place of the profile row.
+    in property <[string]> badges;
+    property <bool> has_strip: root.has_profile || root.badges.length > 0;
+    // What the missing row leaves behind: the same 14px the rules are spaced
     // by, so the hostname lands where the profile was.
-    property <length> lift: root.has_profile ? 0px : 14px;
+    property <length> lift: root.has_strip ? 0px : 14px;
     // Room the HDMI companion takes above and below the list.
     in property <length> links_drop: 0px;
     in property <length> links_foot: 0px;
@@ -264,9 +267,37 @@ export component IdleBody inherits Rectangle {
             x: 0; y: root.bar + 34px; width: parent.width; height: 1px;
             background: FlipperTheme.divider;
         }
-        if root.has_profile: Rectangle {
+        if root.has_strip: Rectangle {
             x: 0; y: root.bar + 48px; width: parent.width; height: 1px;
             background: FlipperTheme.divider;
+        }
+        if root.badges.length > 0: Rectangle {
+            x: Math.floor((parent.width - strip.preferred-width) / 1px / 2) * 1px;
+            y: root.bar + 36px;
+            width: strip.preferred-width;
+            height: 11px;
+            background: transparent;
+            strip := HorizontalLayout {
+                spacing: 4px;
+                for name in root.badges: Rectangle {
+                    background: transparent;
+                    // See statusbar.slint: the prototype's textWidth is one less than Slint's.
+                    width: (label.preferred-width - 1px) + 6px;
+                    SelectorFrame {
+                        x: 0; y: 0;
+                        frame_w: parent.width;
+                        frame_h: 11px;
+                        radius: FlipperTheme.small;
+                        shadow: false;
+                        filled: true;
+                    }
+                    label := Text {
+                        x: 3px; y: 0;
+                        text: name;
+                        color: FlipperTheme.black;
+                    }
+                }
+            }
         }
         Rectangle {
             x: 0; y: root.bar + 62px - root.lift; width: parent.width; height: 1px;

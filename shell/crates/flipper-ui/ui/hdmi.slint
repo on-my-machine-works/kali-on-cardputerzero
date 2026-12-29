@@ -44,6 +44,8 @@ component Readout inherits Rectangle {
 
 export component HdmiPanel inherits Rectangle {
     in property <HdmiInfo> info;
+    // The strip of badges is open, so the hostname is lower.
+    in property <bool> strip;
     x: 0; y: 0;
     width: 100%;
     height: 100%;
@@ -51,7 +53,7 @@ export component HdmiPanel inherits Rectangle {
 
     // Covers the hostname and the rule under it.
     Rectangle {
-        x: 0; y: FlipperTheme.status_bar_h + 35px;
+        x: 0; y: FlipperTheme.status_bar_h + (root.strip ? 49px : 35px);
         width: 100%;
         height: FlipperTheme.hdmi_links_drop + 16px;
         background: FlipperTheme.white;
