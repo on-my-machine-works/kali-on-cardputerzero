@@ -1112,10 +1112,10 @@ impl Model {
             },
             View::SetupGuide => {
                 let items = vec![
-                    Kv::new("1. Setup", "[8] runs sudo cz-cap setup meshtastic").tone(Tone::Accent),
-                    Kv::new("2. Config", "Writes SX1262 SPI0 + 0x43 LNA hook"),
-                    Kv::new("3. Safety", "Boot auto-start OFF (protects PA)").tone(Tone::Ok),
-                    Kv::new("4. Region", "Start the service, then [5] in Chat"),
+                    Kv::new("Setup", "[8] runs sudo cz-cap setup meshtastic").tone(Tone::Accent),
+                    Kv::new("Config", "Writes SX1262 SPI0 + 0x43 LNA hook"),
+                    Kv::new("Safety", "Boot auto-start OFF (protects PA)").tone(Tone::Ok),
+                    Kv::new("Region", "Start the service, then [5] in Chat"),
                 ];
                 Screen {
                     title: "Guide".into(),
