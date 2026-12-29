@@ -5,6 +5,7 @@
 //!   never frozen, so it must put a camera or a microphone down by itself. Any other is
 //!   frozen [`DRAIN`] later (or up to [`CAP_DRAIN`] while it holds `cz-cap.lock`).
 //! * `active-PID`, from the app: keep running in the background.
+//! * `awake-PID`, from the app: keep the panel lit while the app is in front.
 //! * `dim-PID`, from the app: dim the panel while the app is in front. The level is
 //!   czctl's to restore, so it comes back however the app ends.
 //! * `keys-PID`, from an app that reads the keypad itself: `Esc` and `Tab` are typed in
@@ -78,6 +79,37 @@ pub fn wants_active(dir: &Path, pid: u32) -> bool {
     note(dir, "active", pid).exists()
 }
 
+pub fn wants_awake(dir: &Path, pid: u32) -> bool {
+    note(dir, "awake", pid).exists()
+}
+
+/// Whether the app in front keeps the panel lit: not while a lock, the switcher or a dialog
+/// covers it.
+pub fn front_awake(covered: bool, front: Option<(&Path, u32)>) -> bool {
+    !covered && front.is_some_and(|(dir, pid)| wants_awake(dir, pid))
+}
+
+/// The notes of one app, removed with it: a killed app leaves its own, and the kernel gives its
+/// pid to another process.
+pub struct Notes {
+    dir: PathBuf,
+    pid: u32,
+}
+
+impl Notes {
+    pub fn of(dir: &Path, pid: u32) -> Self {
+        Self { dir: dir.to_path_buf(), pid }
+    }
+}
+
+impl Drop for Notes {
+    fn drop(&mut self) {
+        for name in ["active", "awake", "behind", "dim", "hidden", "keys"] {
+            let _ = std::fs::remove_file(note(&self.dir, name, self.pid));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +167,27 @@ mod tests {
         assert!(dir.join("behind-7").exists() && dir.join("hidden-7").exists());
         tell_behind(&dir, 7, false, &mut told);
         assert!(!dir.join("behind-7").exists() && dir.join("hidden-7").exists());
+
+        std::fs::write(dir.join("awake-70"), "").unwrap();
+        assert!(wants_awake(&dir, 70) && !wants_awake(&dir, 7));
+        drop(Notes::of(&dir, 7));
+        let left: Vec<_> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["awake-70"], "a gone app leaves nothing, and another keeps its own");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_uncovered_app_in_front_keeps_the_panel_lit() {
+        let dir = std::env::temp_dir().join(format!("cz-app-awake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("awake-7"), "").unwrap();
+        assert!(front_awake(false, Some((&dir, 7))));
+        assert!(!front_awake(true, Some((&dir, 7))), "under a lock, the switcher or a dialog");
+        assert!(!front_awake(false, None), "in the background");
+        assert!(!front_awake(false, Some((&dir, 8))), "another app is in front");
+        std::fs::remove_file(dir.join("awake-7")).unwrap();
+        assert!(!front_awake(false, Some((&dir, 7))), "paused");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

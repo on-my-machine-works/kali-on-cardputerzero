@@ -40,11 +40,20 @@ pub struct Backlight<P: Panel = Lcd> {
     last_activity: Instant,
     /// Kept dark by a sealed lock: nothing lights the panel but the password prompt.
     held_dark: bool,
+    /// The app in front kept the panel lit when [`Backlight::keep_awake`] was last told.
+    kept_awake: bool,
 }
 
 impl<P: Panel> Backlight<P> {
     pub fn new(panel: P, now: Instant) -> Self {
-        Self { panel, asleep: false, was_asleep: false, last_activity: now, held_dark: false }
+        Self {
+            panel,
+            asleep: false,
+            was_asleep: false,
+            last_activity: now,
+            held_dark: false,
+            kept_awake: false,
+        }
     }
 
     /// Keep the panel dark until released, whatever else asks for the light.
@@ -125,9 +134,18 @@ impl<P: Panel> Backlight<P> {
         self.asleep = true;
     }
 
+    /// Note whether the app in front keeps the panel lit. When it stops, the timeout runs from
+    /// then: the last key can be hours ago.
+    pub fn keep_awake(&mut self, on: bool, now: Instant) {
+        if std::mem::replace(&mut self.kept_awake, on) && !on {
+            self.touch(now);
+        }
+    }
+
     /// The idle timeout, in seconds, when it has run out and the panel should go
     /// dark: not on the bench, not while `busy` (an update running, which is the
-    /// only place its progress shows), and never with the timeout set to 0.
+    /// only place its progress shows, or an app in front that keeps the panel lit),
+    /// and never with the timeout set to 0.
     pub fn idle_due(&self, now: Instant, bench: bool, busy: bool) -> Option<u32> {
         if self.asleep || bench || busy {
             return None;
@@ -204,6 +222,25 @@ mod tests {
         assert_eq!(lit(30, t).idle_due(late, true, false), None, "bench");
         assert_eq!(lit(30, t).idle_due(late, false, true), None, "update running");
         assert_eq!(lit(0, t).idle_due(late, false, false), None, "timeout off");
+    }
+
+    #[test]
+    fn a_full_timeout_runs_after_the_app_in_front_stops_keeping_the_panel_lit() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut bl = lit(30, t);
+        let mut due = |awake: bool, s: u64| {
+            bl.keep_awake(awake, at(s));
+            bl.idle_due(at(s), false, awake)
+        };
+        assert_eq!(due(true, 5), None);
+        assert_eq!(due(true, 3600), None);
+        assert_eq!(due(false, 3601), None, "paused, sent back or covered");
+        assert_eq!(due(false, 3630), None);
+        assert_eq!(due(false, 3631), Some(30));
+        assert_eq!(due(true, 3632), None);
+        assert_eq!(due(true, 3633), None);
+        assert_eq!(due(false, 3634), None);
     }
 
     #[test]

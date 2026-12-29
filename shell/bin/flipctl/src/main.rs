@@ -3266,6 +3266,8 @@ struct WlApp {
     vkb_state: cz::vkb::UpstreamVkb,
     /// Whether Back goes to the app, which asks for the background itself.
     takes_back: bool,
+    /// Below `session`: the app is stopped before its notes go.
+    _notes: cz::app_notes::Notes,
 }
 
 #[cfg(all(feature = "device", feature = "slint", feature = "wayland"))]
@@ -3464,6 +3466,7 @@ fn start_hosted(
                 if entry.audio { ", with sound" } else { "" }
             );
             running.push(WlApp {
+                _notes: cz::app_notes::Notes::of(host.display().0, session.pid()),
                 name: app_id.clone(),
                 title: entry.name.clone(),
                 session,
@@ -7657,8 +7660,22 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if update_in_progress && cz.backlight.wake_if_asleep(Instant::now()) {
                     window.request_redraw();
                 }
+                #[cfg(feature = "wayland")]
+                let front_awake = {
+                    let pid = wl_apps
+                        .iter_mut()
+                        .find(|a| wl_front.as_ref() == Some(&a.name))
+                        .and_then(|a| a.session.alive().then(|| a.session.pid()));
+                    cz::app_notes::front_awake(
+                        lock.locked || switcher.is_some() || dialog.is_some(),
+                        host.as_ref().map(|h| h.display().0).zip(pid),
+                    )
+                };
+                #[cfg(not(feature = "wayland"))]
+                let front_awake = false;
+                cz.backlight.keep_awake(front_awake, Instant::now());
                 if let Some(timeout_s) =
-                    cz.backlight.idle_due(Instant::now(), bench, update_in_progress)
+                    cz.backlight.idle_due(Instant::now(), bench, update_in_progress || front_awake)
                 {
                     cz.backlight.sleep();
                     eprintln!("display        LCD idle timeout ({timeout_s}s) -> backlight off");
