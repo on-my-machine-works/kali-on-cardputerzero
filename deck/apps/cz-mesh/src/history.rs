@@ -5,8 +5,8 @@
 //! there is one already, so the app reads all of them and makes them one again.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -175,22 +175,25 @@ impl History {
         self.messages.is_empty() && self.nodes.is_empty()
     }
 
-    fn to_jsonl(&self) -> String {
+    fn to_jsonl(&self) -> (String, bool) {
         let mut nodes = self.nodes.clone();
         nodes.sort_by_key(|n| n.num);
         let chats = self.messages.iter().cloned().map(Record::Chat);
         let mut out = String::new();
+        let mut complete = true;
         for record in chats.chain(nodes.into_iter().map(Record::Node)) {
             let Ok(line) = serde_json::to_string(&record) else {
+                complete = false;
                 continue;
             };
             if out.len() + line.len() + 1 > MAX_FILE {
+                complete = false;
                 break;
             }
             out.push_str(&line);
             out.push('\n');
         }
-        out
+        (out, complete)
     }
 
     /// Takes the lines that are whole and leaves out the others.
@@ -223,19 +226,46 @@ pub fn limit_nodes(nodes: &mut Vec<MeshNode>) {
     }
 }
 
-/// At most `MAX_FILE` bytes of a plain file. A link is not followed.
-fn read_bounded(path: &Path) -> Option<String> {
-    let file = OpenOptions::new()
+enum ReadOutcome {
+    Missing,
+    SkippedNonRegular,
+    Text { content: String, truncated: bool },
+}
+
+fn read_bounded(path: &Path, skip_non_regular: bool) -> io::Result<ReadOutcome> {
+    let file = match OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(ReadOutcome::Missing),
+        Err(e) if skip_non_regular && e.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(ReadOutcome::SkippedNonRegular);
+        }
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    // SAFETY: `geteuid` has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    if !meta.is_file() {
+        if skip_non_regular {
+            return Ok(ReadOutcome::SkippedNonRegular);
+        }
+        return Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE as u64).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > MAX_FILE;
+    if truncated {
+        bytes.truncate(MAX_FILE);
+    }
+    Ok(ReadOutcome::Text {
+        content: String::from_utf8_lossy(&bytes).into_owned(),
+        truncated,
+    })
 }
 
 /// `mesh_history-2.jsonl`, the name that a second file gets in the vault.
@@ -273,31 +303,60 @@ impl Store {
         let mut all = now.clone();
         if mode == StorageMode::TmpfsFallback {
             let path = self.ram.join(FILE);
-            let before = read_bounded(&path).unwrap_or_default();
+            let (before, primary_exists) = match read_bounded(&path, false)? {
+                ReadOutcome::Missing => (String::new(), false),
+                ReadOutcome::SkippedNonRegular => {
+                    return Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"));
+                }
+                ReadOutcome::Text { content, .. } => (content, true),
+            };
             all.merge(History::from_jsonl(&before));
             let open = in_vault.map_or_else(|| all.clone(), |known| all.without(known));
-            write_changed(&self.ram, &before, &open)?;
+            let _ = write_changed(&self.ram, &before, primary_exists, &open)?;
             return Ok(all);
         }
 
-        let mut copies = vec![self.ram.join(FILE)];
-        for entry in fs::read_dir(&self.kept).into_iter().flatten().flatten() {
-            if entry.file_name().to_str().is_some_and(is_adopted_copy) {
-                copies.push(entry.path());
+        let mut candidates = vec![self.ram.join(FILE)];
+        match fs::read_dir(&self.kept) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_name().to_str().is_some_and(is_adopted_copy) {
+                        candidates.push(entry.path());
+                    }
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let primary_path = self.kept.join(FILE);
+        let (before, primary_exists) = match read_bounded(&primary_path, false)? {
+            ReadOutcome::Missing => (String::new(), false),
+            ReadOutcome::SkippedNonRegular => {
+                return Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"));
+            }
+            ReadOutcome::Text { content, .. } => (content, true),
+        };
+        all.merge(History::from_jsonl(&before));
+
+        let mut removable = Vec::new();
+        for path in candidates {
+            if let ReadOutcome::Text { content, truncated } = read_bounded(&path, true)? {
+                let parsed = History::from_jsonl(&content);
+                let had_only_unparseable = !content.trim().is_empty() && parsed.is_empty();
+                all.merge(parsed);
+                if !truncated && !had_only_unparseable {
+                    removable.push(path);
+                }
             }
         }
-        let before = read_bounded(&self.kept.join(FILE)).unwrap_or_default();
-        all.merge(History::from_jsonl(&before));
-        copies.retain(|path| match read_bounded(path) {
-            Some(text) => {
-                all.merge(History::from_jsonl(&text));
-                true
+        let complete = write_changed(&self.kept, &before, primary_exists, &all)?;
+        let compacted_on_disk = !all.is_empty()
+            && fs::symlink_metadata(&primary_path).is_ok_and(|m| m.is_file());
+        if complete && compacted_on_disk {
+            for path in removable {
+                let _ = fs::remove_file(path);
             }
-            None => false,
-        });
-        write_changed(&self.kept, &before, &all)?;
-        for path in copies {
-            let _ = fs::remove_file(path);
         }
         Ok(all)
     }
@@ -309,12 +368,18 @@ impl Default for Store {
     }
 }
 
-fn write_changed(dir: &Path, before: &str, history: &History) -> io::Result<()> {
-    let text = history.to_jsonl();
-    if history.is_empty() || text == before {
-        return Ok(());
+fn write_changed(
+    dir: &Path,
+    before: &str,
+    primary_exists: bool,
+    history: &History,
+) -> io::Result<bool> {
+    let (text, complete) = history.to_jsonl();
+    if history.is_empty() || (primary_exists && text == before) {
+        return Ok(complete);
     }
-    atomic_write_private(dir, FILE, text.as_bytes()).map(|_| ())
+    atomic_write_private(dir, FILE, text.as_bytes())?;
+    Ok(complete)
 }
 
 #[cfg(test)]
@@ -502,6 +567,55 @@ mod tests {
         let text = fs::read_to_string(d.kept(FILE)).unwrap();
         assert!(text.len() <= MAX_FILE && text.ends_with('\n'));
         assert!(!History::from_jsonl(&text).messages.is_empty());
+    }
+
+    #[test]
+    fn compaction_preserves_sources_on_io_errors_and_max_file_truncation() {
+        let d = Dirs::new("safe-compact");
+        fs::create_dir_all(&d.1.kept).unwrap();
+        fs::create_dir_all(&d.1.ram).unwrap();
+
+        let unparsed = d.kept("mesh_history-1.jsonl");
+        fs::write(&unparsed, "corrupt line without valid json\n").unwrap();
+        let all = d.sync(OPEN, &History::default());
+        assert!(all.is_empty());
+        assert!(unparsed.exists(), "unparseable non-empty copy preserved");
+        fs::remove_file(&unparsed).unwrap();
+
+        let mut huge = History::default();
+        huge.merge(History {
+            messages: (0..MAX_MESSAGES as u32)
+                .map(|i| msg(i + 1, u64::from(i + 1), &"\u{1}".repeat(230)))
+                .collect(),
+            nodes: (1..=MAX_NODES as u32).map(|i| node(i, u64::from(i))).collect(),
+        });
+        let (full_text, complete) = huge.to_jsonl();
+        assert!(!complete && full_text.len() <= MAX_FILE);
+        let half_a = history(&huge.messages[..32], &[]);
+        let half_b = history(&huge.messages[32..], &huge.nodes);
+        fs::write(d.kept("mesh_history-2.jsonl"), half_a.to_jsonl().0).unwrap();
+        fs::write(d.ram(), half_b.to_jsonl().0).unwrap();
+
+        let merged = d.sync(OPEN, &History::default());
+        assert_eq!(merged.messages.len(), MAX_MESSAGES);
+        assert!(d.kept(FILE).exists());
+        assert!(
+            d.kept("mesh_history-2.jsonl").exists() && d.ram().exists(),
+            "sources retained when compacted output truncates at MAX_FILE"
+        );
+
+        if unsafe { libc::geteuid() } != 0 {
+            let d2 = Dirs::new("perm-err");
+            d2.sync(OPEN, &history(&[msg(1, 100, "kept")], &[]));
+            d2.sync(LOCKED, &history(&[msg(2, 200, "in-ram")], &[]));
+            fs::set_permissions(d2.kept(FILE), fs::Permissions::from_mode(0o000)).unwrap();
+            let err = d2.1.sync(OPEN, &History::default(), None).unwrap_err();
+            fs::set_permissions(d2.kept(FILE), fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+            assert!(d2.ram().exists(), "ram source preserved on primary read error");
+            let kept_after = fs::read_to_string(d2.kept(FILE)).unwrap();
+            assert!(kept_after.contains("\"kept\""), "{kept_after}");
+        }
     }
 
     #[test]
