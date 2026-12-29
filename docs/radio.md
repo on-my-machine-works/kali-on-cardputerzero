@@ -128,6 +128,14 @@ Press `6` (`Emulate`) on a tag page or in `Saved`, or select `Quick Emulate` on 
 - `Taps` counts how often a reader came. `Served` counts what it read and wrote. The numbers change when the reader is quiet, because the LCD and the NFC chip share one bus, and a reader does not wait for the LCD.
 - ISO 15693 and NFC-B tags are read-only: `Saved` marks them, and `Emulate` is off.
 
+If a reader does not get the whole tag, close `NFC`, and run this command in a terminal. Then hold the reader against the Cap:
+
+```bash
+cz-cap nfc-emulate-trace ~/captures/cz-nfc/tag.nfc --seconds 20
+```
+
+It emulates the tag like the app does. At the end it prints what the reader sent, what the card answered, and how long each answer took. A Flipper Zero waits 4.4 ms for an answer.
+
 `Passive` stops the emulation. For the same Cap in the Unleashed emulator, see [CC1101 + NFC Cap](flipper-zero-unleashed.md#cc1101--nfc-cap-partial).
 
 ### `libnfc` Tools

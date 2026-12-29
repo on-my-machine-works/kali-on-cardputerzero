@@ -147,6 +147,38 @@ fn build_tg_init_args(mode: u8, atqa: [u8; 2], nfcid1t: [u8; 3], sak: u8, tk: &[
 }
 
 #[test]
+fn nfc_emulate_trace_refuses_what_it_cannot_play() {
+    let dir = std::env::temp_dir().join(format!("cz-cap-trace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tag.nfc");
+    let write = |kind: &str, uid: &str| {
+        let text = format!("Filetype: Flipper NFC device\nVersion: 4\nDevice type: {kind}\n");
+        std::fs::write(&file, format!("{text}UID: {uid}\n")).unwrap();
+    };
+    let file = file.to_str().unwrap();
+    let run = |args: &[&str], posture: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cz-cap"))
+            .arg("nfc-emulate-trace")
+            .args(args)
+            .env("CZ_STEALTH", posture)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for args in [&[][..], &["--seconds", "0", file], &[file, "--seconds"], &[file, file]] {
+        assert_eq!(run(args, "off").0, Some(2), "{args:?}");
+    }
+    assert!(run(&["/nonexistent.nfc"], "off").1.contains("/nonexistent.nfc"));
+    write("ISO15693-3", "E0 04 01 02 03 04 05 06");
+    let (code, text) = run(&[file], "off");
+    assert!(code != Some(0) && text.contains("cannot emulate this tag"), "{text}");
+    write("NTAG/Ultralight", "04 01 02 03 04 05 06");
+    let (code, text) = run(&[file, "--seconds=1"], "passive");
+    assert!(code != Some(0) && text.contains("Passive"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn pty_serves_raw_short_frames_raw_parity_error_frames_and_poll_fixes() {
     let _guard = POSTURE_TEST_LOCK.lock().unwrap();
     let dir = temp_test_dir("raw");

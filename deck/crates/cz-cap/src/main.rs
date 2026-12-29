@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -8,6 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cz_cap::emulate::{padded, Card, Mode, Stats};
+use cz_cap::nfc_fmt::{
+    convert_nfc_bytes, parse_tag_bytes, read_bounded_nofollow, write_private_output, NfcFormat,
+};
 use cz_cap::pn532::{
     default_pty_path, BridgeEvent, BridgeTelemetry, MockNfcBackend, MockTargetChannel, Pn532Engine,
     Pn532Pty, SignalPipe, DEFAULT_PTY_PATH,
@@ -70,6 +75,7 @@ fn usage() {
   cz-cap reset-lcd     [--json]
   cz-cap nfc-bridge    [--idle-timeout N] [--pty PATH] [--mock]
   cz-cap nfc-exec      [--pty PATH] [--mock] [--] <cmd> [args...]
+  cz-cap nfc-emulate-trace <file.nfc> [--seconds N]
   cz-cap nfc-convert   <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef]
   cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
@@ -398,6 +404,90 @@ fn run_nfc_bridge(raw_args: &[String]) -> i32 {
     0
 }
 
+const TRACE_USAGE: &str = "Usage: cz-cap nfc-emulate-trace <file.nfc> [--seconds N]";
+
+/// Plays a saved tag like the NFC app does, and then prints what the reader asked and how fast
+/// each answer was.
+fn run_nfc_emulate_trace(args: &[String]) -> i32 {
+    let mut seconds = 20;
+    let mut file = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let value = match arg.strip_prefix("--seconds=") {
+            Some(value) => value,
+            None if arg == "--seconds" => it.next().map_or("", String::as_str),
+            None if arg == "-h" || arg == "--help" => {
+                eprintln!("{TRACE_USAGE}");
+                return 0;
+            }
+            None if file.is_none() && !arg.starts_with('-') => {
+                file = Some(PathBuf::from(arg));
+                continue;
+            }
+            None => {
+                eprintln!("cz-cap nfc-emulate-trace: unknown argument '{arg}'");
+                return 2;
+            }
+        };
+        match value.parse::<u64>() {
+            Ok(n) if (1..=600).contains(&n) => seconds = n,
+            _ => {
+                eprintln!("cz-cap nfc-emulate-trace: --seconds needs a number from 1 to 600");
+                return 2;
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("{TRACE_USAGE}");
+        return 2;
+    };
+    match emulate_trace(&file, Duration::from_secs(seconds)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("cz-cap nfc-emulate-trace: {e}");
+            exit_code_for_msg(&e)
+        }
+    }
+}
+
+fn emulate_trace(file: &Path, time: Duration) -> Result<(), String> {
+    let name = file.display();
+    let raw = read_bounded_nofollow(file).map_err(|e| format!("{name}: {e}"))?;
+    let (tag, _) = parse_tag_bytes(&raw, NfcFormat::from_path(file))
+        .map_err(|e| format!("{name}: {e}"))?;
+    let card = Card::new(&tag).ok_or_else(|| format!("{name}: the chip cannot emulate this tag"))?;
+    if passive_enabled() {
+        return Err("TX blocked: Passive is on".into());
+    }
+    let signals = SignalPipe::install().map_err(|e| format!("signal setup failed: {e}"))?;
+    let (mut session, mut st25) = open_st25_session("cz-cap")?;
+    println!("{} {}: {}", tag.card_type, tag.uid_hex(), Mode::text(&tag));
+    if let Some(pages) = padded(&tag) {
+        println!("Data: {pages}");
+    }
+    println!("Hold the reader against the Cap. Ends after {} s, or with Ctrl+C.", time.as_secs());
+    st25.start_trace();
+    let end = Instant::now() + time;
+    let stats = Cell::new(Stats::default());
+    let started = card.run(
+        &mut st25,
+        || signals.caught().is_none() && Instant::now() < end,
+        |s| stats.set(s),
+    );
+    let trace = st25.take_trace();
+    drop(st25);
+    session.restore();
+    if !started {
+        return Err("the chip did not start".into());
+    }
+    if let Some(trace) = trace {
+        println!("{trace}");
+    }
+    let Stats { taps, reads, writes, .. } = stats.get();
+    println!("{taps} taps, {reads} reads, {writes} writes.");
+    Ok(())
+}
+
 fn run_exec_with_backend<B: NfcBackend>(
     pty: &mut Pn532Pty,
     engine: &mut Pn532Engine<B>,
@@ -617,10 +707,6 @@ fn run_nfc_exec(raw_args: &[String]) -> i32 {
 }
 
 fn run_nfc_convert(raw_args: &[String]) -> i32 {
-    use cz_cap::nfc_fmt::{
-        convert_nfc_bytes, read_bounded_nofollow, write_private_output, NfcFormat,
-    };
-
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut in_fmt: Option<NfcFormat> = None;
@@ -755,6 +841,9 @@ fn main() {
     }
     if cmd == "nfc-bridge" {
         process::exit(run_nfc_bridge(&args.collect::<Vec<_>>()));
+    }
+    if cmd == "nfc-emulate-trace" {
+        process::exit(run_nfc_emulate_trace(&args.collect::<Vec<_>>()));
     }
     if cmd == "nfc-convert" {
         process::exit(run_nfc_convert(&args.collect::<Vec<_>>()));
