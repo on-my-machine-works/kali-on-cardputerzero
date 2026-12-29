@@ -132,7 +132,7 @@ The status bar shows the time in the center. When the icons need that space, the
 - **`Time Zone`**: `UTC` until you change it. Select a region, then a city. In the list of cities, Left and Right go to the previous or next letter, and `Esc` goes back to the regions.
 - **`Time Format`**: `24h` or `12h`, for all clocks.
 - **`Automatic Time`**: sets the clock from the internet (NTP). It is on by default. In [`Passive`](security.md#what-passive-locks), it shows `Paused (Passive)`, and the hardware clock keeps the time.
-- **`Set Date & Time`**: sets the clock by hand. If `Automatic Time` is on, the device asks you to turn it off first.
+- **`Set Date & Time`**: sets the clock by hand. Each number has its own field, and the day of the week follows the date. Type the numbers one after the other, or select a field with `Left` and `Right` and change it with `Up` and `Down`. With `12h`, press `A` or `P` in the last field. When you change only the date, the time goes on without a break. When you change the hour or the minute, the seconds stop at `00`, and you can set them too. The clock starts from the time on the screen at the moment you press `Enter`. If `Automatic Time` is on, the device asks you to turn it off first.
 
 Without internet, you can also [set the clock from GPS](radio.md#gnss--time).
 

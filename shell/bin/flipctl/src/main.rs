@@ -4799,7 +4799,9 @@ fn png(
         use cz::prompt::{Kind, Reveal};
         let (kind, title, value) = match name {
             "kvm-pin-edit" => (Kind::Pin, cz::kvm_pin::TITLE, "004219".to_string()),
-            "time-edit" => (Kind::DateTime, cz::datetime::TITLE, "2026-12-26 13:37".to_string()),
+            "time-edit" => {
+                (Kind::DateTime(cz::datetime::Edit::demo()), cz::datetime::TITLE, String::new())
+            }
             "passphrase-new" => (
                 Kind::Password { hidden: false, retry: None },
                 "Password for Studio",
@@ -5824,7 +5826,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         KvmPin,
         /// `Engagement Session -> Name`: a name of your own.
         SessionName,
-        DateTime,
+        DateTime(cz::datetime::Edit),
     }
     impl KbFor {
         fn kind(&self) -> cz::prompt::Kind {
@@ -5837,9 +5839,17 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
                 Self::KvmPin => Kind::Pin,
                 Self::SessionName => Kind::SessionName,
-                Self::DateTime => Kind::DateTime,
+                Self::DateTime(edit) => Kind::DateTime(*edit),
                 #[cfg(feature = "wayland")]
                 Self::App { .. } => Kind::Text,
+            }
+        }
+
+        /// The second that the clock form shows.
+        fn second(&self) -> Option<u32> {
+            match self {
+                Self::DateTime(edit) => Some(edit.second()),
+                _ => None,
             }
         }
     }
@@ -5851,6 +5861,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut kb_for = KbFor::Passphrase { ssid: String::new(), hidden: false, retry: None };
     let mut kb_dirty = false;
     let mut kb_cursor_shown = false;
+    let mut kb_second_shown = None;
     macro_rules! ask_hidden_name {
         ($draft:expr, $retry:expr) => {{
             kb = Some(flipper_ui::keyboard::TextInput::draft("Hidden network", $draft));
@@ -6222,11 +6233,8 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
 
     macro_rules! edit_time {
         () => {{
-            kb = Some(flipper_ui::keyboard::TextInput::draft(
-                cz::datetime::TITLE,
-                &cz::datetime::now(),
-            ));
-            kb_for = KbFor::DateTime;
+            kb = Some(flipper_ui::keyboard::TextInput::draft(cz::datetime::TITLE, ""));
+            kb_for = KbFor::DateTime(cz::datetime::Edit::new(flipper_ui::clock::twelve_hour()));
             kb_dirty = true;
             screen.set_screen(Screen::TextInput);
             press.cancel();
@@ -9482,7 +9490,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 let Some(input) = kb.as_mut() else { break };
                 let valid = kb_for.kind().warning(&input.text).is_empty();
                 kb_dirty = true;
-                if let Some(exit) = cz::direct_kbd::apply_typed_to_text_input(input, tev, valid) {
+                let exit = match &mut kb_for {
+                    KbFor::DateTime(edit) => edit.typed(tev),
+                    _ => cz::direct_kbd::apply_typed_to_text_input(input, tev, valid),
+                };
+                if let Some(exit) = exit {
                     finish_input(&mut press, exit);
                     break;
                 }
@@ -10868,7 +10880,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             if screen.get_screen() == Screen::TextInput {
                 if let Some(input) = kb.as_mut() {
                     let valid = kb_for.kind().warning(&input.text).is_empty();
-                    if let Some(exit) = input.key(event.key, valid) {
+                    let exit = match &mut kb_for {
+                        KbFor::DateTime(edit) => edit.key(event.key),
+                        _ => input.key(event.key, valid),
+                    };
+                    if let Some(exit) = exit {
                         finish_input(&mut press, exit);
                     }
                     kb_dirty = true;
@@ -11725,9 +11741,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             }
                             menu_again!();
                         }
-                        KbFor::DateTime => {
+                        KbFor::DateTime(edit) => {
                             menu_again!();
-                            if let Some(job) = value.and_then(|text| cz::datetime::set(&text)) {
+                            if let Some(job) = value.and_then(|_| edit.set()) {
                                 run_job!(job);
                             }
                         }
@@ -13895,9 +13911,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if typing {
             if let Some(input) = kb.as_mut() {
                 let cursor_on = input.cursor_visible();
-                if kb_dirty || cursor_on != kb_cursor_shown {
+                let second = kb_for.second();
+                if kb_dirty || cursor_on != kb_cursor_shown || second != kb_second_shown {
                     kb_dirty = false;
                     kb_cursor_shown = cursor_on;
+                    kb_second_shown = second;
                     kb_for.kind().apply(&screen, input, reveal, cursor_on);
                 }
             }
@@ -14100,6 +14118,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             || live.is_some()
             || notice.is_some()
             || lock.awake_until.is_some()
+            || (screen.get_screen() == Screen::TextInput && kb_for.second().is_some())
         {
             Duration::from_millis(50)
         } else {

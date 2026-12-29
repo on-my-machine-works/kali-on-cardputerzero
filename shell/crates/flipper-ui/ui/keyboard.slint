@@ -49,6 +49,107 @@ component KeyHint inherits Rectangle {
     }
 }
 
+// Year, month, day, weekday, hour, minute, second, and AM or PM in a row. The arrows mark
+// the one that Up and Down change. Each digit has a cell, so a narrow 1 moves nothing.
+component TimeFields inherits Rectangle {
+    in property <[[string]]> values;
+    in property <int> at;
+    in property <string> weekday;
+
+    property <length> box_h: 17px;
+    property <length> box_y: 10px;
+    property <length> text_y: root.box_y + 3px;
+    property <length> cell: 6px;
+    property <length> number_w: 23px;
+    property <length> sign_w: 9px;
+    property <length> date_w: root.box_w(0) + 2 * (root.sign_w + root.number_w);
+    property <length> time_x: root.date_w + 43px;
+    pure function box_w(i: int) -> length {
+        i == 0 ? root.number_w + 2 * root.cell : i == 6 ? root.number_w + 2px : root.number_w
+    }
+    pure function box_x(i: int) -> length {
+        i == 0 ? 0px
+            : i < 3 ? root.box_w(0) + i * root.sign_w + (i - 1) * root.number_w
+            : root.time_x + (i - 3) * (root.sign_w + root.number_w) - (i == 6 ? 3px : 0px)
+    }
+    width: root.box_x(root.values.length - 1) + root.box_w(root.values.length - 1);
+    height: root.box_h + 2 * root.box_y;
+    background: transparent;
+
+    for value[i] in root.values: Rectangle {
+        property <bool> on: i == root.at;
+        x: root.box_x(i);
+        y: 0;
+        width: root.box_w(i);
+        height: 100%;
+        background: transparent;
+        SelectorFrame {
+            x: 0;
+            y: root.box_y;
+            frame_w: parent.width;
+            frame_h: root.box_h;
+            shadow: false;
+            filled: true;
+            fill_color: FlipperTheme.disabled_bg;
+            stroke_color: parent.on ? FlipperTheme.accent : FlipperTheme.keycap_dim;
+        }
+        // The second line of the border goes inside, so nothing moves.
+        if i == root.at: SelectorFrame {
+            x: 1px;
+            y: root.box_y + 1px;
+            frame_w: parent.width - 2px;
+            frame_h: root.box_h - 2px;
+            radius: FlipperTheme.menu - 1px;
+            shadow: false;
+            stroke_color: FlipperTheme.accent;
+        }
+        for text[j] in value: Text {
+            x: Math.ceil((parent.width - (value.length - 1) * root.cell - (self.width - 1px)) / 2 / 1px) * 1px
+                + j * root.cell;
+            y: root.text_y;
+            text: text;
+            font-size: 16px;
+            font-family: "HaxrCorp 4090";
+            color: FlipperTheme.black;
+        }
+        if i == root.at: Rectangle {
+            x: (parent.width - 7px) / 2;
+            width: 7px;
+            background: transparent;
+            for row in [0, 1, 2, 3]: Rectangle {
+                x: 3px - row * 1px;
+                width: 1px + 2 * row * 1px;
+                y: root.box_y - 6px + row * 1px;
+                height: 1px;
+                background: FlipperTheme.accent;
+            }
+            for row in [0, 1, 2, 3]: Rectangle {
+                x: 3px - row * 1px;
+                width: 1px + 2 * row * 1px;
+                y: root.box_y + root.box_h + 5px - row * 1px;
+                height: 1px;
+                background: FlipperTheme.accent;
+            }
+        }
+        if i > 0 && i != 3 && i != 6: Text {
+            x: -root.sign_w + Math.floor((root.sign_w - (self.width - 1px)) / 2 / 1px) * 1px;
+            y: root.text_y;
+            text: i > 3 ? ":" : "-";
+            font-size: 16px;
+            font-family: "HaxrCorp 4090";
+            color: FlipperTheme.keycap_dim;
+        }
+    }
+    Text {
+        x: root.date_w + Math.floor((root.time_x - root.date_w - (self.width - 1px)) / 2 / 1px) * 1px;
+        y: root.text_y;
+        text: root.weekday;
+        font-size: 16px;
+        font-family: "HaxrCorp 4090";
+        color: FlipperTheme.status_dim;
+    }
+}
+
 // A field inside a form. Keep example text separate from the typed buffer
 // and reserve one line for guidance or validation so the frame stays put.
 export component FieldPrompt inherits Rectangle {
@@ -62,6 +163,10 @@ export component FieldPrompt inherits Rectangle {
     in property <string> hint;
     in property <string> example;
     in property <string> value;
+    // Shown in place of `value`.
+    in property <[[string]]> fields;
+    in property <int> field;
+    in property <string> weekday;
     in property <string> warning;
     // Nothing wrong with the text, but Enter has to wait: an answer is being
     // checked, or tries are paused. The hint says which, in its usual tone.
@@ -77,8 +182,10 @@ export component FieldPrompt inherits Rectangle {
     property <length> body_w: root.input_w + 2 * root.pad;
     property <length> body_h: root.keys_y + FlipperTheme.kb_keycap_h + root.pad + 1px;
     property <length> left: root.pad - 1px;
+    property <bool> has_fields: root.fields.length > 0;
     property <length> text_y: root.left + Math.floor((FlipperTheme.kb_input_h - FlipperTheme.kb_text_ink_h) / 2 / 1px) * 1px;
-    property <length> hint_y: root.left + FlipperTheme.kb_input_h + FlipperTheme.wifi_tab_pad;
+    property <length> hint_y: root.left + (root.has_fields ? 37px : FlipperTheme.kb_input_h)
+        + FlipperTheme.wifi_tab_pad;
     property <length> rule_y: root.hint_y + FlipperTheme.kb_text_ink_h + FlipperTheme.wifi_tab_pad;
     property <length> keys_y: root.rule_y + 1px + root.pad;
     property <bool> invalid: root.warning != "" && root.value != "";
@@ -89,7 +196,14 @@ export component FieldPrompt inherits Rectangle {
         frame_y: Math.floor((root.height - root.body_h + FlipperTheme.wifi_tab_h) / 2 / 1px) * 1px;
         frame_w: root.body_w;
         frame_h: root.body_h;
-        SelectorFrame {
+        if root.has_fields: TimeFields {
+            x: Math.floor((root.body_w - self.width) / 2 / 1px) * 1px - 1px;
+            y: root.left;
+            values: root.fields;
+            at: root.field;
+            weekday: root.weekday;
+        }
+        if !root.has_fields: SelectorFrame {
             x: root.left;
             y: root.left;
             frame_w: root.input_w;
@@ -99,14 +213,14 @@ export component FieldPrompt inherits Rectangle {
             stroke_color: FlipperTheme.accent;
             shadow: false;
         }
-        Text {
+        if !root.has_fields: Text {
             x: root.left + root.pad + (root.value == "" ? 2px : 0px);
             y: root.text_y;
             text: root.value == "" ? root.example : root.value;
             font-size: 16px;
             color: root.value == "" ? FlipperTheme.disabled_fg : FlipperTheme.black;
         }
-        if root.cursor_on: Rectangle {
+        if root.cursor_on && !root.has_fields: Rectangle {
             x: root.left + root.pad + root.cursor_dx;
             y: root.text_y;
             width: 1px;

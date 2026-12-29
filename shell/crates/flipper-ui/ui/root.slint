@@ -240,6 +240,10 @@ export component Root inherits Window {
         && root.kb_over == Screen.ethernet;
     in property <string> kb_title;
     in property <string> kb_text;
+    // One number each, in place of the text.
+    in property <[[string]]> kb_fields;
+    in property <int> kb_field;
+    in property <string> kb_weekday;
     in property <length> kb_cursor_dx;
     in property <bool> kb_cursor_on;
     in property <string> kb_hint;
@@ -604,6 +608,9 @@ export component Root inherits Window {
         example: root.kb_example;
         pressed_slot: root.kb_pressed_slot;
         value: root.kb_text;
+        fields: root.kb_fields;
+        field: root.kb_field;
+        weekday: root.kb_weekday;
         warning: root.kb_warning;
         busy: root.kb_busy;
         cursor_dx: root.kb_cursor_dx;

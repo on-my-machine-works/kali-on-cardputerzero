@@ -74,7 +74,7 @@ pub enum Kind {
     },
     Pin,
     SessionName,
-    DateTime,
+    DateTime(super::datetime::Edit),
     Text,
 }
 
@@ -130,7 +130,6 @@ impl Kind {
             Self::Setting(input, _) => input.warning(text),
             Self::Pin => super::kvm_pin::warning(text),
             Self::SessionName => super::session::session_name_warning(text),
-            Self::DateTime => super::datetime::warning(text),
             Self::Password { hidden: true, .. } if text.is_empty() => "",
             Self::Password { .. } => wifi::passphrase_warning(text),
             Self::NetworkName { .. } => wifi::ssid_warning(text),
@@ -166,7 +165,11 @@ impl Kind {
             Self::NewPassword { .. } if text.len() > flipper_ui::admin::MAX_PASSWORD => {
                 "Password too long."
             }
-            Self::Admin { .. } | Self::Unlock { .. } | Self::NewPassword { .. } | Self::Text => "",
+            Self::Admin { .. }
+            | Self::Unlock { .. }
+            | Self::NewPassword { .. }
+            | Self::DateTime(_)
+            | Self::Text => "",
         }
     }
 
@@ -293,9 +296,7 @@ impl Kind {
                 };
                 (Screen::Detail, "Start", "ops-YYYYMMDD-HHMM", hint)
             }
-            Self::DateTime => {
-                (Screen::Menu, "Set", "YYYY-MM-DD HH:MM", "Local time, from 00:00 to 23:59.".into())
-            }
+            Self::DateTime(edit) => (Screen::Menu, "Set", "", edit.hint().into()),
             Self::Text => {
                 (Screen::Idle, "Done", "Type here", "Use Left and Right to move the cursor.".into())
             }
@@ -311,6 +312,10 @@ impl Kind {
             &input.text
         };
         let fitted = keyboard::fit_input(value, input.cursor, KB_INPUT_MAX_W - 2 * KB_INPUT_PAD);
+        match self {
+            Self::DateTime(edit) => edit.apply(screen),
+            _ => screen.set_kb_fields(slint::ModelRc::default()),
+        }
         screen.set_kb_over(over);
         screen.set_kb_title(font::fit(&input.title, KB_INPUT_MAX_W).into());
         screen.set_kb_text(fitted.visible.into());
@@ -354,7 +359,7 @@ mod tests {
     #[test]
     fn field_changes_reset_the_chrome_and_never_send_masked_text_to_slint() {
         use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
-        use slint::ComponentHandle;
+        use slint::{ComponentHandle, Model};
         let window = FlipperSlintPlatform::install();
         let screen = crate::menus::build();
         screen.show().unwrap();
@@ -400,6 +405,13 @@ mod tests {
         assert_eq!(screen.get_kb_text(), input.text.as_str());
         assert!(!screen.get_kb_secret());
         assert_eq!(screen.get_kb_verb(), "Done");
+        let time = super::super::datetime::Edit::demo();
+        Kind::DateTime(time).apply(&screen, &input, Reveal::Masked, true);
+        assert_eq!(screen.get_kb_fields().row_count(), 6);
+        assert_eq!(screen.get_kb_fields().row_data(0).unwrap().row_count(), 4);
+        assert_eq!(screen.get_kb_weekday(), "TUE");
+        Kind::Text.apply(&screen, &input, Reveal::Masked, true);
+        assert_eq!(screen.get_kb_fields().row_count(), 0);
         // Compare the same invalid state with and without its message. This
         // catches warning ink that vanishes into a light theme's background.
         let short = TextInput::draft("Set PIN", "0042");

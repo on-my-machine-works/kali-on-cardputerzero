@@ -61,7 +61,7 @@ ALLOWED = [
     "cz-timesync --apply-utc 1797848100",
     "timedatectl set-ntp true", "timedatectl set-ntp false", "timedatectl set-timezone Etc/UTC",
     "timedatectl set-timezone America/Argentina/Buenos_Aires", "timedatectl set-timezone America/Port-au-Prince",
-    "timedatectl set-time 2026-12-26 17:05:00",
+    "timedatectl set-time 2026-12-26 17:05:41",
     *(f"czctl release-hardware {r}" for r in ("mt7921", "wifi-monitor", "udc", "uac2", "hid", "bt-hid", "bt-le")),
     *(f"cz-hdmi-hotplug {m}" for m in ("auto", "always", "off", "sync")),
     *(f"systemctl {m} cz-desktop-vnc.service" for m in ("start", "stop", "restart")),
