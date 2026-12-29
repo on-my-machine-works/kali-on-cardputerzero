@@ -11,7 +11,7 @@ use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
-use cz_kit::screen::{Body, Col, Detail, Screen, Table};
+use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 
 use crate::an10833::{format_hex_spaced, NfcProtocol, NfcTag};
 use crate::emulate::{as_type4, Mode, Stats};
@@ -133,7 +133,29 @@ pub fn plain_card_title(tag: &NfcTag) -> String {
     }
 }
 
+/// What the inspect window shows for a row of the raw view that does not have it all.
+enum Whole<'a> {
+    /// Bytes, with a bit for each one that is known.
+    Block(&'a [u8; 16], u16),
+    Bytes(&'a [u8]),
+    /// The memory from this page.
+    Memory(usize),
+    /// The message, after the text of this record.
+    Ndef,
+}
+
+fn tag_security(tag: &NfcTag) -> String {
+    tag.security.clone().unwrap_or_else(|| {
+        if tag.pages.is_empty() {
+            "UID / Header".into()
+        } else {
+            format!("{}/{} pages", tag.pages_read(), tag.pages_total)
+        }
+    })
+}
+
 pub struct Model {
+    pub popup: Option<InspectPopup>,
     pub stack: ViewStack<View>,
     pub demo: bool,
     pub passive: bool,
@@ -175,7 +197,7 @@ impl Model {
         let mut pre_nav = ListNav::detail();
         pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(5);
+        help_nav.set_len(6);
         let mut emul_nav = ListNav::detail();
         emul_nav.set_len(6);
         let mut bridge_nav = ListNav::detail();
@@ -186,6 +208,7 @@ impl Model {
             View::Preflight
         };
         Self {
+            popup: None,
             stack: ViewStack::new(root),
             demo,
             passive: false,
@@ -348,8 +371,10 @@ impl Model {
         self.stack.toggle(View::Help);
     }
 
-    fn raw_items(&self) -> Vec<Kv> {
+    /// The rows, and the numbers of those that stand for more than their text.
+    fn raw_rows(&self) -> (Vec<Kv>, Vec<(usize, Whole<'_>)>) {
         let mut items = Vec::new();
+        let mut whole = Vec::new();
         if let Some(t) = &self.selected_tag {
             items.push(Kv::new("Protocol", t.protocol.label()));
             items.push(Kv::new(
@@ -386,29 +411,31 @@ impl Model {
                 items.push(Kv::new("Counter", cnt.to_string()));
             }
             if let Some(sig) = &t.signature {
+                whole.push((items.len(), Whole::Bytes(sig)));
                 items.push(Kv::new("Sig 0..15", format_hex_spaced(&sig[..sig.len().min(16)])));
                 if sig.len() > 16 {
+                    whole.push((items.len(), Whole::Bytes(sig)));
                     items.push(Kv::new("Sig 16..31", format_hex_spaced(&sig[16..])));
                 }
             }
             for (ridx, rec) in t.ndef.iter().enumerate() {
+                whole.push((items.len(), Whole::Ndef));
                 items.push(
                     Kv::new(format!("NDEF {ridx:02}"), format!("{}: {}", rec.kind, rec.summary))
                         .tone(Tone::Ok),
                 );
             }
             for (idx, page) in t.pages.iter().enumerate() {
+                whole.push((items.len(), Whole::Memory(idx)));
                 items.push(Kv::new(format!("Page {idx:03}"), format_hex_spaced(page)));
             }
             for (idx, blk) in t.mfc_blocks.iter().enumerate() {
-                let hex = blk.format_hex();
-                items.push(Kv::new(
-                    format!("Blk {idx:03}"),
-                    fit_px(&hex, 246),
-                ));
+                whole.push((items.len(), Whole::Block(&blk.data, blk.known_mask)));
+                items.push(Kv::new(format!("Blk {idx:03}"), blk.format_hex()));
             }
             if t.pages.is_empty() && t.mfc_blocks.is_empty() && !t.ndef_raw.is_empty() {
                 for (ci, chunk) in t.ndef_raw.chunks(8).enumerate() {
+                    whole.push((items.len(), Whole::Bytes(&t.ndef_raw)));
                     items.push(Kv::new(
                         format!("NDEF+{:03X}", ci * 8),
                         format_hex_spaced(chunk),
@@ -419,12 +446,60 @@ impl Model {
         for (i, line) in self.logs.iter().rev().take(6).enumerate() {
             items.push(Kv::new(format!("Log {i}"), line.clone()).tone(Tone::Dim));
         }
-        items
+        (items, whole)
+    }
+
+    fn inspect_raw(&self) -> Option<InspectPopup> {
+        let (items, whole) = self.raw_rows();
+        let at = self.raw_nav.sel;
+        let (Some((_, whole)), Some(tag)) =
+            (whole.into_iter().find(|(i, _)| *i == at), &self.selected_tag)
+        else {
+            return InspectPopup::row(&self.raw_nav, &items);
+        };
+        let kv = &items[at];
+        Some(match whole {
+            Whole::Block(data, mask) => {
+                let known: [bool; 16] = std::array::from_fn(|i| mask >> i & 1 == 1);
+                InspectPopup::bytes_masked(kv.key.as_str(), data, &known)
+            }
+            Whole::Bytes(all) => {
+                let name = if kv.key.starts_with("Sig") { "Signature" } else { "NDEF Message" };
+                InspectPopup::bytes(format!("{name} ({} bytes)", all.len()), all)
+            }
+            Whole::Memory(page) => {
+                let known: Vec<bool> = (0..tag.pages.len() * 4)
+                    .map(|i| !tag.pages_missing.contains(&(i / 4)))
+                    .collect();
+                let title = format!("Page {page:03} at {:03X}", page * 4);
+                let mut popup = InspectPopup::bytes_masked(title, tag.pages.as_flattened(), &known);
+                popup.scroll_to(page / 2);
+                popup
+            }
+            Whole::Ndef => InspectPopup::text(kv.key.as_str(), &format!("{}\n\n", kv.value))
+                .and_bytes(&tag.ndef_raw, &[]),
+        })
+    }
+
+    /// Only the two rows that can be longer than the panel. Enter shows the QR code on the others.
+    fn inspect_summary(&self) -> Option<InspectPopup> {
+        let tag = self.selected_tag.as_ref()?;
+        match self.summary_nav.sel {
+            2 => {
+                let text = match tag.ndef.get(self.record_idx % tag.ndef.len().max(1)) {
+                    Some(rec) => format!("{}: {}\n\n", rec.kind, rec.summary),
+                    None => plain_content_summary(tag),
+                };
+                Some(InspectPopup::text("Content", &text).and_bytes(&tag.ndef_raw, &[]))
+            }
+            3 => Some(InspectPopup::text("Security", &tag_security(tag))),
+            _ => None,
+        }
     }
 
     fn open_raw(&mut self, tag: NfcTag) {
         self.selected_tag = Some(tag);
-        let len = self.raw_items().len();
+        let len = self.raw_rows().0.len();
         self.raw_nav.set_len(len);
         self.raw_nav.select(0);
         self.stack.push(View::Raw);
@@ -515,7 +590,7 @@ impl Model {
             format!("{} | Client: {cli}", rf.label())
         };
         let (target_text, target_tone) = match st.active_target {
-            Some(t) => (fit_px(&t.summary(), 244), Tone::Ok),
+            Some(t) => (t.summary(), Tone::Ok),
             None => ("None".into(), Tone::Dim),
         };
         let atqa_sak = st
@@ -555,7 +630,7 @@ impl Model {
             Kv::new("Target", target_text).tone(target_tone),
             Kv::new("ATQA/SAK", atqa_sak),
             Kv::new("Traffic", traffic),
-            Kv::new("Last Cmd", fit_px(&last_cmd, 244)).tone(last_tone),
+            Kv::new("Last Cmd", last_cmd).tone(last_tone),
         ];
         if let Some(notice) = st.unsupported_notice {
             let (line1, line2) = notice.ui_lines();
@@ -649,6 +724,9 @@ impl Model {
     }
 
     pub fn on_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        if InspectPopup::take_key(&mut self.popup, key) {
+            return Vec::new();
+        }
         if key == DeckKey::Help {
             self.toggle_help();
             return Vec::new();
@@ -696,7 +774,8 @@ impl Model {
             View::TagSummary => match key {
                 DeckKey::Soft(1) => self.start_read(),
                 DeckKey::Enter => {
-                    if self.selected_tag.is_some() {
+                    self.popup = self.inspect_summary();
+                    if self.popup.is_none() && self.selected_tag.is_some() {
                         self.qr_frame_idx = 0;
                         self.stack.push(View::Qr);
                     }
@@ -809,7 +888,11 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Bridge => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => {
+                DeckKey::Enter => {
+                    self.popup = InspectPopup::row(&self.bridge_nav, &self.bridge_items());
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
                     if self.bridging {
                         self.bridging = false;
                         self.bridge_state.rf_state = BridgeRfState::Stopped;
@@ -824,7 +907,11 @@ impl Model {
                 _ => Vec::new(),
             },
             View::Raw => match key {
-                DeckKey::Enter | DeckKey::Soft(4) => {
+                DeckKey::Enter => {
+                    self.popup = self.inspect_raw();
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
                     } else {
@@ -908,7 +995,7 @@ impl Model {
         chips.push(self.storage_chip());
         let close = Softkey::close(!self.stack.at_root());
 
-        match self.stack.current() {
+        let screen = match self.stack.current() {
             View::Preflight => {
                 let items = vec![
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
@@ -1037,16 +1124,7 @@ impl Model {
                         } else {
                             "Content".into()
                         };
-                        let security = t
-                            .security
-                            .clone()
-                            .unwrap_or_else(|| {
-                                if !t.pages.is_empty() {
-                                    format!("{}/{} pages", t.pages_read(), t.pages_total)
-                                } else {
-                                    "UID / Header".into()
-                                }
-                            });
+                        let security = tag_security(t);
                         vec![
                             Kv::new("Card", plain_card_title(t)).tone(Tone::Accent),
                             Kv::new("UID", plain_uid(t)),
@@ -1222,7 +1300,7 @@ impl Model {
                 }
             }
             View::Raw => {
-                let items = self.raw_items();
+                let (items, _) = self.raw_rows();
                 let mut nav = self.raw_nav;
                 nav.set_len(items.len());
                 Screen {
@@ -1282,6 +1360,7 @@ impl Model {
                     Kv::new("Hardware", "Cap CC1101 + NFC (built-in antenna)"),
                     Kv::new("Passive", "Locks reading and emulation"),
                     Kv::new("Storage", "Session or captures, RAM if vault locked"),
+                    Kv::new("Enter", "Shows the whole of a row that is cut"),
                     Kv::new("Tip", "Keep the tag flat for one second"),
                 ];
                 Screen {
@@ -1300,13 +1379,15 @@ impl Model {
                     ..Default::default()
                 }
             }
-        }
+        };
+        screen.with_popup(&self.popup)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cz_cap::st25::MfcBlock;
 
     #[test]
     fn progressive_flow_preflight_demo_summary_and_modal_safe_stack() {
@@ -1593,6 +1674,100 @@ mod tests {
         assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StartEmulate(linked)]);
         m.set_passive(true);
         assert!(m.on_key(DeckKey::Soft(2)).is_empty() && !m.emul_type4);
+    }
+
+    fn inspect_row(m: &mut Model, key: &str) -> (String, Vec<String>) {
+        let at = m.raw_rows().0.iter().position(|kv| kv.key == key).unwrap();
+        m.raw_nav.select(at);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        let popup = m.popup.clone().unwrap();
+        assert!(m.render().text().contains(&format!("[{}", popup.title)));
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty() && m.popup.is_some());
+        assert!(m.on_key(DeckKey::Enter).is_empty() && m.popup.is_none());
+        assert_eq!((m.view(), m.raw_nav.sel), (View::Raw, at));
+        (popup.title.clone(), popup.visible().iter().map(|l| l.text.clone()).collect())
+    }
+
+    #[test]
+    fn enter_on_a_raw_row_shows_all_of_it() {
+        let mut m = ready_model();
+        let mut tag = crate::mock_tags()[0].clone();
+        tag.signature = Some((0x40..0x60).collect());
+        tag.pages_missing = vec![5];
+        tag.pages[4] = *b"kali";
+        let url = format!("https://example.org/{}", "x".repeat(120));
+        tag.ndef[0].summary.clone_from(&url);
+        m.push_log("a line of the log that is longer than the panel, with the whole reason in it");
+        m.open_raw(tag);
+
+        let (title, lines) = inspect_row(&mut m, "Page 004");
+        assert_eq!(title, "Page 004 at 010");
+        assert_eq!(lines[0], "010: 6B 61 6C 69 ?? ?? ?? ??  |kali????|");
+        assert_eq!(inspect_row(&mut m, "Page 134").1.len(), 8, "the end of the memory");
+        for key in ["Sig 0..15", "Sig 16..31"] {
+            let (title, lines) = inspect_row(&mut m, key);
+            assert_eq!((title.as_str(), lines.len()), ("Signature (32 bytes)", 4));
+            assert_eq!(lines[3], "018: 58 59 5A 5B 5C 5D 5E 5F  |XYZ[\\]^_|");
+        }
+        let (_, lines) = inspect_row(&mut m, "NDEF 00");
+        assert!(lines.concat().contains(&url), "{lines:?}");
+        let (title, lines) = inspect_row(&mut m, "Log 0");
+        assert_eq!(title, "Log 0");
+        assert!(lines.join(" ").ends_with("with the whole reason in it"));
+
+        let mut badge = crate::mock_tags()[1].clone();
+        badge.mfc_blocks = vec![MfcBlock::known(*b"0123456789ABCDEF")];
+        badge.mfc_blocks[0].known_mask = 0xFBFF;
+        m.open_raw(badge);
+        let (title, lines) = inspect_row(&mut m, "Blk 000");
+        assert_eq!(title, "Blk 000");
+        assert_eq!(
+            lines,
+            [
+                "000: 30 31 32 33 34 35 36 37  |01234567|",
+                "008: 38 39 ?? 42 43 44 45 46  |89?BCDEF|",
+            ]
+        );
+    }
+
+    #[test]
+    fn enter_shows_long_content_and_the_bridge_goes_on() {
+        let mut m = ready_model();
+        let mut tag = crate::mock_tags()[0].clone();
+        let url = format!("https://example.org/{}", "x".repeat(120));
+        tag.ndef[0].summary.clone_from(&url);
+        m.start_read();
+        m.record_tag(tag);
+        for (row, title) in [(2, "Content"), (3, "Security")] {
+            m.summary_nav.select(row);
+            assert!(m.on_key(DeckKey::Enter).is_empty());
+            let popup = m.popup.clone().unwrap();
+            assert_eq!((popup.title.as_str(), m.view()), (title, View::TagSummary));
+            let whole: String = popup.lines.iter().map(|l| l.text.as_str()).collect();
+            assert_eq!(whole.contains(&url), row == 2, "{whole}");
+            m.on_key(DeckKey::Esc);
+        }
+        m.summary_nav.select(0);
+        m.on_key(DeckKey::Enter);
+        assert_eq!((m.view(), m.popup.is_none()), (View::Qr, true));
+
+        let mut m = ready_model();
+        m.on_key(DeckKey::Soft(1));
+        m.set_bridge_state(BridgeState {
+            unsupported_notice: Some(cz_cap::pn532::BridgeNotice::MfocPrngUnsupported),
+            ..BridgeState::default()
+        });
+        m.on_key(DeckKey::End);
+        assert!(m.on_key(DeckKey::Enter).is_empty() && m.bridging);
+        let popup = m.popup.clone().unwrap();
+        assert_eq!(popup.title, "Notice");
+        let whole: Vec<_> = popup.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            whole.join(" "),
+            "Auth failed; mfoc/mfcuk PRNG timing unsupported on ST25R3916"
+        );
+        m.on_key(DeckKey::Back);
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StopBridge]);
     }
 
     #[test]
