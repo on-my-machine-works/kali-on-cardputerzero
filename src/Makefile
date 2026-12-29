@@ -46,7 +46,7 @@ check: apps shim
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
-	$(CC) $(CFLAGS) tests/mtp-gate.c -o "$$tmp/mtp-gate" -pthread; \
+	$(CC) $(CFLAGS) tests/mtp-gate.c -rdynamic -o "$$tmp/mtp-gate" -pthread; \
 	(cd "$$tmp" && ./mtp-gate "$(CURDIR)/libcz_mtp_gate.so")
 	@set -e; \
 	tmp=$$(mktemp); \

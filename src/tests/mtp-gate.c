@@ -12,6 +12,19 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+
+
+static int disk_error;
+int fstatat(int fd, const char *name, struct stat *st, int flags)
+{
+    if (disk_error) {
+        errno = EIO;
+        return -1;
+    }
+    return syscall(SYS_newfstatat, fd, name, st, flags);
+}
 
 #define CHECK(ok) do { if (!(ok)) { \
     fprintf(stderr, "[FAIL] mtp-gate.c:%d: %s\n", __LINE__, #ok); exit(1); } } while (0)
@@ -59,6 +72,7 @@ static int is_free(void)
 
 static void test_a_refusal_gives_the_lock_back(void)
 {
+    request(0x1007, 3, ALL);
     CHECK(!pthread_mutex_lock(&lock));
     answer(DATA, 0x1007, 1, 0, 0);
     CHECK(!is_free());
@@ -71,6 +85,7 @@ static void test_a_refusal_gives_the_lock_back(void)
 static void test_all_storages_are_the_only_one(void)
 {
     CHECK(request(0x1007, 3, ALL) == ALL);
+    request(0x1004, 0, 0);
     answer(DATA, 0x1004, 2, 1, PUBLIC);
     CHECK(request(0x1007, 3, ALL) == PUBLIC);
     CHECK(request(0x1007, 3, 5) == 5);
@@ -81,6 +96,7 @@ static void test_all_storages_are_the_only_one(void)
     CHECK(request(0x1007, 3, ALL) == ALL);
     pthread_mutex_unlock(&lock);
 
+    request(0x1004, 0, 0);
     answer(DATA, 0x1004, 3, 2, PUBLIC);
     CHECK(request(0x1007, 3, ALL) == ALL);
 }
@@ -118,6 +134,12 @@ static void test_a_dangling_link_does_not_hide_the_rest(void)
     CHECK(!symlink("a", "share/l") && !symlink("d", "share/m"));
     CHECK(!strcmp(list("share"), "adlmz"));
 
+    DIR *d = opendir("share");
+    CHECK(d);
+    disk_error = 1;
+    CHECK(!readdir64(d) && errno == EIO);
+    disk_error = 0;
+    closedir(d);
     request(0x100b, 2, 9);
     CHECK(!strcmp(list("share"), "abcdlmz"));
     request(0x1007, 3, PUBLIC);
@@ -130,6 +152,47 @@ static int endpoint(const char *path)
     int fd = open(path, O_RDWR);
     CHECK(fd >= 0);
     return fd;
+}
+
+static void transactions(void)
+{
+    pthread_mutex_t other;
+    CHECK(!pthread_mutex_init(&other, NULL));
+    request(0x1007, 3, ALL);
+    CHECK(!pthread_mutex_lock(&lock));
+    uint32_t p[6], copy[6];
+    packet(p, RESPONSE, 0x2008, 0, 0, 0);
+    p[2]++;
+    CHECK(write(in, p, 12) == 12 && read(in, copy, 12) == 12 && !is_free());
+    p[2]--;
+    uint32_t header[] = {24, DATA | 0x1007 << 16, 7};
+    CHECK(write(in, header, 12) == 12 && read(in, copy, 12) == 12);
+    answer(RESPONSE, 0x2008, 0, 0, 0);
+    CHECK(!is_free());
+    int bad = open("ffs-mtp/ep1", O_RDONLY | O_NONBLOCK);
+    CHECK(bad >= 0 && write(bad, p, 12) == -1 && !is_free());
+    close(bad);
+    answer(RESPONSE, 0x2008, 0, 0, 0);
+    CHECK(is_free());
+    CHECK(!pthread_mutex_destroy(&lock));
+    CHECK(!pthread_mutex_init(&lock, NULL));
+    request(0x1007, 3, ALL);
+    request(0x1004, 0, 0);
+    CHECK(!pthread_mutex_lock(&lock));
+    answer(RESPONSE, 0x2008, 0, 0, 0);
+    CHECK(!is_free());
+    CHECK(!pthread_mutex_unlock(&lock));
+    CHECK(!pthread_mutex_destroy(&other));
+    request(0x1007, 3, ALL);
+    CHECK(!pthread_mutex_lock(&lock));
+    struct rlimit limit;
+    CHECK(!getrlimit(RLIMIT_FSIZE, &limit));
+    int fd = creat("ffs-mtp/ep3", 0600);
+    CHECK(fd >= 0 && !setrlimit(RLIMIT_FSIZE, &(struct rlimit){6, limit.rlim_max}));
+    CHECK(write(fd, p, 12) == 6 && !is_free());
+    CHECK(!setrlimit(RLIMIT_FSIZE, &limit));
+    close(fd);
+    CHECK(!pthread_mutex_unlock(&lock));
 }
 
 int main(int argc, char **argv)
@@ -149,6 +212,7 @@ int main(int argc, char **argv)
     in = endpoint("ffs-mtp/ep1");
     out = endpoint("ffs-mtp/ep2");
     CHECK(!pthread_mutex_init(&lock, NULL));
+    transactions();
     test_a_refusal_gives_the_lock_back();
     test_all_storages_are_the_only_one();
     test_a_dangling_link_does_not_hide_the_rest();
