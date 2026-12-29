@@ -12,7 +12,7 @@ use cz_os::signals;
 use super::cli::{self, Command, Import, Show};
 use super::device::{Device, PROGRAM};
 use super::error::{failed, refused, told, Error, Result, CANCELLED, NOT_INSTALLED, REFUSED};
-use super::files::{is_program, read_file, read_input};
+use super::files::{is_program, read_input, read_profile};
 use super::json::{map, pretty, Map, Value};
 use super::nft::Rules;
 use super::process::Program;
@@ -251,7 +251,7 @@ impl Device {
                 let (text, stem) = if path == "-" {
                     (stdin()?, "imported".into())
                 } else {
-                    let Some(text) = read_file(Path::new(path))? else {
+                    let Some(text) = read_profile(Path::new(path), &self.run_dir)? else {
                         return refused(format!("File not found: {path}"));
                     };
                     let stem = Path::new(path).file_stem().unwrap_or_default();

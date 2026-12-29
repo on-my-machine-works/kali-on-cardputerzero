@@ -100,6 +100,31 @@ pub fn read_checked(path: &Path, owner: Owner) -> Result<Option<String>> {
     read_plain(path, libc::O_NOFOLLOW, owner)
 }
 
+pub fn read_profile(path: &Path, run: &Path) -> Result<Option<String>> {
+    let profiles = run.join("profiles");
+    if !path.starts_with(&profiles) {
+        return read_file(path);
+    }
+    if path.parent() != Some(&profiles) {
+        return refused("Expected a runtime profile name");
+    }
+    let mut dir = run.to_owned();
+    let mut held = Vec::new();
+    for next in ["profiles", path.file_name().and_then(OsStr::to_str).unwrap_or_default()] {
+        let fd = OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&dir).map_err(on(path))?;
+        let meta = fd.metadata().map_err(on(path))?;
+        if meta.uid() != users::euid() || meta.mode() & 0o022 != 0 {
+            return refused("Unsafe runtime profile directory");
+        }
+        dir = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd())).join(next);
+        held.push(fd);
+    }
+    let uid = users::user("kali").map_or(users::euid(), |u| u.uid);
+    read_checked(&dir, Owner::RootOr(uid))
+}
+
 fn read_plain(path: &Path, flags: i32, owner: Owner) -> Result<Option<String>> {
     let mut open = OpenOptions::new();
     // A FIFO must not block here.
@@ -386,5 +411,26 @@ mod tests {
         );
         assert!(!run.join("nftables.conf").exists());
         assert_eq!(fs::read(run.join("profiles/a.json")).unwrap(), b"2");
+    }
+}
+
+#[cfg(test)]
+mod promotion {
+    use super::*;
+    #[test]
+    fn rejects_replaced_profiles() {
+        let dir = std::env::temp_dir().join(format!("promotion-{}",std::process::id()));
+        let folder = dir.join("profiles");
+        fs::create_dir_all(&folder).unwrap();
+        for d in [&dir, &folder] { fs::set_permissions(d,Permissions::from_mode(0o700)).unwrap(); }
+        let path = folder.join("example.json");
+        fs::write(&path,"ok").unwrap();
+        assert_eq!(read_profile(&path,&dir).unwrap().unwrap(),"ok");
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd",&path).unwrap();
+        assert!(read_profile(&path,&dir).unwrap().is_none());
+        fs::set_permissions(&folder,Permissions::from_mode(0o777)).unwrap();
+        assert!(read_profile(&path,&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
