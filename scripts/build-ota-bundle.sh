@@ -259,7 +259,7 @@ done
     install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PAYLOAD/usr/share/doc/cz-unleashed/README.md"
 ln -sfn czctl "$PAYLOAD/usr/bin/flipctl"
 ln -sfn cz-term "$PAYLOAD/usr/bin/cz-flipper-term"
-ln -sfn ../../bin/cz-flipper-term "$PAYLOAD/usr/local/bin/cz-flipper-term"
+ln -sfn ../../bin/cz-flipper-term "$PAYLOAD/usr/local/bin/"
 for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
     ln -sfn cz-deck "$PAYLOAD/usr/bin/$deck_app"
     ln -sfn "../../bin/$deck_app" "$PAYLOAD/usr/local/bin/$deck_app"
