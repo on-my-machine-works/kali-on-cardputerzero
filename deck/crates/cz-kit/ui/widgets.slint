@@ -308,6 +308,106 @@ export component DeckDetail inherits Rectangle {
     }
 }
 
+// One line of a DeckPopup. A hex row has `cells`: the offset, eight bytes, eight characters.
+export struct DeckPopupLine {
+    text: string,
+    cells: [string],
+}
+
+// A window over the body with the whole of a text that a row cuts, eight lines at a time.
+export component DeckPopup inherits Rectangle {
+    in property <string> heading;
+    in property <string> place;
+    in property <[DeckPopupLine]> lines;
+    in property <int> total;
+    in property <int> top;
+
+    width: DeckGeom.width;
+    height: DeckGeom.body-h;
+    background: FlipperTheme.overlay.with-alpha(FlipperTheme.overlay_alpha);
+
+    SelectorFrame {
+        x: 8px;
+        y: 3px;
+        frame_w: 304px;
+        frame_h: 122px;
+        filled: true;
+        shadow: false;
+        radius: FlipperTheme.box;
+        fill_color: DeckTheme.bg;
+        stroke_color: DeckTheme.fg;
+    }
+    Text {
+        x: 16px;
+        y: 3px;
+        width: place-text.x - self.x - 6px;
+        height: 16px;
+        text: root.heading;
+        font-family: PanelFonts.title;
+        color: DeckTheme.accent;
+        overflow: elide;
+    }
+    place-text := Text {
+        x: 306px - self.preferred-width;
+        y: 3px;
+        height: 16px;
+        text: root.place;
+        font-family: PanelFonts.title;
+        color: DeckTheme.dim;
+    }
+    Rectangle {
+        x: 9px;
+        y: 18px;
+        width: 302px;
+        height: 1px;
+        background: DeckTheme.rule;
+    }
+
+    for line[i] in root.lines: Rectangle {
+        x: 16px;
+        y: 21px + i * DeckGeom.line-h;
+        width: 282px;
+        height: DeckGeom.line-h;
+        property <bool> hex: line.cells.length > 0;
+        if !self.hex: Text {
+            y: -1px;
+            width: 282px;
+            height: 16px;
+            text: line.text;
+            font-family: PanelFonts.row;
+            color: DeckTheme.fg;
+        }
+        // The row font has no fixed width, so each part has its own column.
+        for cell[j] in line.cells: Text {
+            x: j == 0 ? 0px : j <= 8 ? 32px + (j - 1) * 19px : 191px + (j - 9) * 11px;
+            y: -1px;
+            width: j == 0 ? 30px : j <= 8 ? 17px : 11px;
+            height: 16px;
+            text: cell;
+            font-family: PanelFonts.row;
+            horizontal-alignment: j <= 8 ? left : center;
+            color: j == 0 ? DeckTheme.dim : j <= 8 ? DeckTheme.fg : DeckTheme.accent;
+        }
+        for edge in [188px, 280px]: Rectangle {
+            visible: parent.hex;
+            x: edge;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: DeckTheme.rule;
+        }
+    }
+
+    if root.total > root.lines.length: Scrollbar {
+        x: 303px;
+        y: 21px;
+        height: 8 * DeckGeom.line-h;
+        total: root.total;
+        visible_extent: root.lines.length;
+        offset: root.top;
+    }
+}
+
 // A 1px-column sparkline (values 0..1), e.g. RX/TX rate history. Up to w/1px
 // samples; newest on the right.
 export component DeckSpark inherits Rectangle {

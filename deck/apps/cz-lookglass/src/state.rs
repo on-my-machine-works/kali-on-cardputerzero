@@ -906,6 +906,7 @@ impl Model {
             progress,
             toast: self.toast.clone(),
             body,
+            popup: None,
         }
     }
 

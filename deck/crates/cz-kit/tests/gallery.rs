@@ -139,6 +139,38 @@ fn chrome_geometry_and_keys() {
         f.save_png(shot::shot_dir().join(format!("cz-kit_table_{}.png", t.slug())));
     }
 
+    // ---- the inspect window over a view, in every theme ----
+    use cz_kit::screen::InspectPopup;
+    let data: Vec<u8> = (0..=255u8).collect();
+    let mut known = [true; 32];
+    known[17..23].fill(false);
+    let text = "Alert path: /run/user/1000/cz-wardrive-alerts.jsonl, and a long line that wraps";
+    let popup = InspectPopup::text("Raw bytes", text).and_bytes(&data, &known);
+    // The spinner turns with the time.
+    let screen = Screen { busy: false, ..screen };
+    cz_kit::apply_screen!(ui, &screen);
+    cz_kit::apply_theme!(ui, FlipperTheme, cz_kit::ThemeChoice::KaliDark);
+    ui.set_page(3);
+    let below = shot::capture();
+    for t in cz_kit::ThemeChoice::ALL {
+        cz_kit::apply_theme!(ui, FlipperTheme, t);
+        cz_kit::apply_screen!(ui, &screen.clone().with_popup(&Some(popup.clone())));
+        let f = shot::capture();
+        f.assert_chrome();
+        f.save_png(shot::shot_dir().join(format!("cz-kit_popup_{}.png", t.slug())));
+        // The frame is a pixel away from the edges of the body, and its text stays inside.
+        let ink = f.at(160, 31);
+        assert_eq!((f.at(8, 90), f.at(311, 90), f.at(160, 152)), (ink, ink, ink), "{}", t.slug());
+        assert_ne!(f.at(8, 31), ink, "the corner is cut");
+        let ground = f.at(12, 140);
+        assert!(!f.any_not(ground, 10, 16, 50, 146), "text left of its column");
+        assert!(!f.any_not(ground, 298, 302, 50, 146), "text under the scrollbar");
+        assert!(f.any_not(ground, 303, 306, 50, 146), "scrollbar missing");
+    }
+    cz_kit::apply_theme!(ui, FlipperTheme, cz_kit::ThemeChoice::KaliDark);
+    cz_kit::apply_screen!(ui, &screen);
+    assert!(shot::capture().pixels == below.pixels, "the view is back as it was");
+
     // ---- keyboard contract through the real FocusScope ----
     let got: Rc<RefCell<Vec<DeckKey>>> = Rc::default();
     let weak = ui.as_weak();

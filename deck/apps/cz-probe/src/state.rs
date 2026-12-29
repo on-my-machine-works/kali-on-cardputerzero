@@ -1303,6 +1303,7 @@ impl Model {
             toast: self.toast.clone(),
             search_view: false,
             body,
+            popup: None,
         }
     }
 }

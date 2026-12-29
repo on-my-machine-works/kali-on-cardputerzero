@@ -6,10 +6,15 @@
 //! then pushes it to the window with [`apply_screen!`](crate::apply_screen),
 //! which fills `DeckChrome` and the `DeckView` global behind `DeckBody`.
 
+use crate::geometry::wrap_px;
+use crate::keys::DeckKey;
 use crate::model::{Chip, Kv, Row, Softkey, Tone};
 use crate::nav::ListNav;
 
 pub const TOAST_PX: u32 = 148;
+/// The lines of an [`InspectPopup`] that the panel shows, and their width.
+pub const POPUP_LINES: usize = 8;
+pub const POPUP_PX: u32 = 282;
 
 /// `(title, x, w, right_aligned)`, pixels.
 pub type Col = (&'static str, u32, u32, bool);
@@ -151,6 +156,124 @@ impl Default for Body {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopupLine {
+    pub text: String,
+    /// The parts of a hex row, for a column each: the offset, eight bytes, eight characters.
+    pub cells: Vec<String>,
+}
+
+impl PopupLine {
+    fn hex(offset: usize, bytes: &[Option<u8>]) -> Self {
+        let mut cells = vec![format!("{offset:03X}:")];
+        cells.extend((0..8).map(|i| match bytes.get(i) {
+            Some(Some(b)) => format!("{b:02X}"),
+            Some(None) => "??".into(),
+            None => String::new(),
+        }));
+        cells.extend(bytes.iter().map(|b| match b {
+            Some(b @ 0x20..=0x7E) => char::from(*b).to_string(),
+            Some(_) => ".".into(),
+            None => "?".into(),
+        }));
+        let hex: Vec<_> = cells[1..9].iter().map(|c| format!("{c:2}")).collect();
+        let text = format!("{} {}  |{}|", cells[0], hex.join(" "), cells[9..].concat());
+        Self { text, cells }
+    }
+}
+
+/// A window over the body with the whole of a text or of bytes that a row has to cut. While it
+/// is open it takes every key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InspectPopup {
+    pub title: String,
+    pub lines: Vec<PopupLine>,
+    pub top: usize,
+}
+
+impl InspectPopup {
+    pub fn text(title: impl Into<String>, s: &str) -> Self {
+        Self { title: title.into(), ..Self::default() }.and_text(s)
+    }
+
+    pub fn bytes(title: impl Into<String>, bytes: &[u8]) -> Self {
+        Self::bytes_masked(title, bytes, &[])
+    }
+
+    /// `known_mask` is false for a byte that was not read. Past its end all bytes are known.
+    pub fn bytes_masked(title: impl Into<String>, bytes: &[u8], known_mask: &[bool]) -> Self {
+        Self { title: title.into(), ..Self::default() }.and_bytes(bytes, known_mask)
+    }
+
+    /// The whole of the selected row. Rows without a key go on with the row above them.
+    pub fn row(nav: &ListNav, items: &[Kv]) -> Option<Self> {
+        let first = items.get(..=nav.sel)?.iter().rposition(|kv| !kv.key.is_empty())?;
+        let more = items[first + 1..].iter().take_while(|kv| kv.key.is_empty());
+        let mut value = items[first].value.clone();
+        for kv in more {
+            value.push(' ');
+            value.push_str(&kv.value);
+        }
+        Some(Self::text(items[first].key.as_str(), &value))
+    }
+
+    pub fn and_text(mut self, s: &str) -> Self {
+        self.lines.extend(
+            wrap_px(s, POPUP_PX).into_iter().map(|text| PopupLine { text, cells: Vec::new() }),
+        );
+        self
+    }
+
+    pub fn and_bytes(mut self, bytes: &[u8], known_mask: &[bool]) -> Self {
+        let seen: Vec<Option<u8>> = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| known_mask.get(i).is_none_or(|known| *known).then_some(*b))
+            .collect();
+        self.lines
+            .extend(seen.chunks(8).enumerate().map(|(row, part)| PopupLine::hex(row * 8, part)));
+        self
+    }
+
+    /// Puts `line` at the top, as far as the end allows it.
+    pub fn scroll_to(&mut self, line: usize) {
+        self.top = line.min(self.lines.len().saturating_sub(POPUP_LINES));
+    }
+
+    pub fn visible(&self) -> &[PopupLine] {
+        &self.lines[self.top..(self.top + POPUP_LINES).min(self.lines.len())]
+    }
+
+    /// Which lines are on the panel, as in `9-16/40`.
+    pub fn place(&self) -> String {
+        let shown = self.visible().len();
+        format!("{}-{}/{}", self.top + shown.min(1), self.top + shown, self.lines.len())
+    }
+
+    /// Gives `key` to the window in `open`. False when there is none, so that the view gets it.
+    pub fn take_key(open: &mut Option<Self>, key: DeckKey) -> bool {
+        const PAGE: usize = POPUP_LINES - 1;
+        let Some(popup) = open else {
+            return false;
+        };
+        let to = match key {
+            DeckKey::Up => popup.top.saturating_sub(1),
+            DeckKey::Down => popup.top + 1,
+            DeckKey::Left | DeckKey::PageUp => popup.top.saturating_sub(PAGE),
+            DeckKey::Right | DeckKey::PageDown => popup.top + PAGE,
+            DeckKey::Home => 0,
+            DeckKey::End => popup.lines.len(),
+            DeckKey::Esc | DeckKey::Back | DeckKey::Enter | DeckKey::Soft(0) => {
+                *open = None;
+                return true;
+            }
+            _ => popup.top,
+        };
+        popup.scroll_to(to);
+        true
+    }
+}
+
 /// Everything the window shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Screen {
@@ -165,9 +288,22 @@ pub struct Screen {
     /// Transient strip notice ("" = none).
     pub toast: String,
     pub body: Body,
+    pub popup: Option<InspectPopup>,
 }
 
 impl Screen {
+    /// Puts an open window over the view. Only `Back` does something then, so the other soft
+    /// keys go, and letters move in the text also where they start a search.
+    pub fn with_popup(mut self, popup: &Option<InspectPopup>) -> Self {
+        if popup.is_some() {
+            self.softkeys = vec![Softkey::close(true)];
+            self.softkeys.resize_with(5, Softkey::none);
+            self.search_view = false;
+            self.popup.clone_from(popup);
+        }
+        self
+    }
+
     pub fn table(&self) -> Option<&Table> {
         match &self.body {
             Body::Table(t) => Some(t),
@@ -189,7 +325,8 @@ impl Screen {
         }
     }
 
-    /// Every piece of text on the body, for tests (`screen.text().contains(..)`).
+    /// Every piece of text on the body and in the window over it, for tests
+    /// (`screen.text().contains(..)`).
     pub fn text(&self) -> String {
         let mut s = String::new();
         match &self.body {
@@ -235,6 +372,13 @@ impl Screen {
                 }
             }
         }
+        if let Some(p) = &self.popup {
+            s.push_str(&format!("\n[{} {}]", p.title, p.place()));
+            for line in p.visible() {
+                s.push('\n');
+                s.push_str(&line.text);
+            }
+        }
         s
     }
 }
@@ -242,8 +386,8 @@ impl Screen {
 /// Push a [`Screen`] to an app window. The app's `.slint` must import and
 /// re-export `DeckChrome` and `DeckView` (and use `DeckBody`), and the Rust
 /// module must have the generated `DeckChrome`, `DeckView`, `DeckRow`,
-/// `DeckKv`, `DeckCol`, `DeckSoftkey`, `DeckChip` types in scope
-/// (`slint::include_modules!()` does that).
+/// `DeckKv`, `DeckCol`, `DeckSoftkey`, `DeckChip`, `DeckPopupLine` types in
+/// scope (`slint::include_modules!()` does that).
 #[macro_export]
 macro_rules! apply_screen {
     ($ui:expr, $screen:expr) => {{
@@ -259,6 +403,14 @@ macro_rules! apply_screen {
         chrome.set_letters_are_text($crate::keys::letters_are_text());
         chrome.set_progress(s.progress.as_str().into());
         chrome.set_toast($crate::geometry::fit_title_px(&s.toast, $crate::screen::TOAST_PX).as_str().into());
+        chrome.set_popup_open(s.popup.is_some());
+        if let Some(p) = &s.popup {
+            chrome.set_popup_title(p.title.as_str().into());
+            chrome.set_popup_place(p.place().as_str().into());
+            chrome.set_popup_lines($crate::slint_popup_lines!(DeckPopupLine, p.visible()));
+            chrome.set_popup_total(p.lines.len() as i32);
+            chrome.set_popup_top(p.top as i32);
+        }
         let v = $ui.global::<DeckView>();
         match &s.body {
             $crate::screen::Body::Table(t) => {
@@ -337,5 +489,117 @@ mod tests {
         let s = Screen { body: Body::Detail(d), ..Default::default() };
         assert!(s.text().contains("k14: v14"));
         assert!(s.detail().is_some() && s.table().is_none());
+    }
+
+    #[test]
+    fn a_popup_shows_the_whole_text_and_scrolls() {
+        let long = "-----BEGIN KEY----- ".repeat(40);
+        let popup = InspectPopup::text("Key", &format!("first\n\n{long}"));
+        assert_eq!((popup.lines[0].text.as_str(), popup.lines[1].text.as_str()), ("first", ""));
+        for line in &popup.lines {
+            assert!(crate::geometry::row_px(&line.text) <= POPUP_PX, "{}", line.text);
+        }
+        let words: Vec<_> = popup.lines.iter().flat_map(|l| l.text.split_whitespace()).collect();
+        assert_eq!(words[1..].join(" "), long.trim_end());
+
+        let mut open = Some(popup);
+        let n = open.as_ref().unwrap().lines.len();
+        assert!(n > 2 * POPUP_LINES, "{n}");
+        let top = |open: &Option<InspectPopup>| open.as_ref().unwrap().top;
+        for (key, want) in [
+            (DeckKey::Up, 0),
+            (DeckKey::Down, 1),
+            (DeckKey::Right, 8),
+            (DeckKey::Left, 1),
+            (DeckKey::PageDown, 8),
+            (DeckKey::PageUp, 1),
+            (DeckKey::End, n - POPUP_LINES),
+            (DeckKey::Down, n - POPUP_LINES),
+            (DeckKey::Home, 0),
+        ] {
+            assert!(InspectPopup::take_key(&mut open, key));
+            assert_eq!(top(&open), want, "{key:?}");
+        }
+        assert_eq!(open.as_ref().unwrap().place(), format!("1-8/{n}"));
+
+        // No other key gets through, and each way out closes only the window.
+        for key in [DeckKey::Soft(1), DeckKey::Soft(4), DeckKey::Help, DeckKey::TypeChar('q')] {
+            assert!(InspectPopup::take_key(&mut open, key) && open.is_some(), "{key:?}");
+        }
+        for key in [DeckKey::Esc, DeckKey::Back, DeckKey::Enter, DeckKey::Soft(0)] {
+            let mut open = open.clone();
+            assert!(InspectPopup::take_key(&mut open, key) && open.is_none(), "{key:?}");
+            assert!(!InspectPopup::take_key(&mut open, key), "the view gets the next one");
+        }
+    }
+
+    #[test]
+    fn a_popup_takes_a_row_with_all_its_lines() {
+        let items = [Kv::new("A", "1"), Kv::new("Notice", "not"), Kv::new("", "supported")];
+        let mut nav = ListNav::detail();
+        nav.set_len(items.len());
+        let shown = |nav: &ListNav| {
+            let p = InspectPopup::row(nav, &items).unwrap();
+            (p.title, p.lines[0].text.clone())
+        };
+        assert_eq!(shown(&nav), ("A".into(), "1".into()));
+        for sel in [1, 2] {
+            nav.select(sel);
+            assert_eq!(shown(&nav), ("Notice".into(), "not supported".into()));
+        }
+        assert!(InspectPopup::row(&nav, &[]).is_none());
+    }
+
+    #[test]
+    fn a_popup_shows_bytes_with_their_characters() {
+        let data: Vec<u8> = (0..20).map(|i| if i < 11 { b'A' + i } else { 0xE5 + i }).collect();
+        let mut known = vec![true; 16];
+        known[1] = false;
+        let popup = InspectPopup::bytes_masked("Blk 000", &data, &known);
+        let text: Vec<_> = popup.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            text,
+            [
+                "000: 41 ?? 43 44 45 46 47 48  |A?CDEFGH|",
+                "008: 49 4A 4B F0 F1 F2 F3 F4  |IJK.....|",
+                "010: F5 F6 F7 F8              |....|",
+            ]
+        );
+        assert_eq!(popup.lines[2].cells.len(), 13);
+
+        // The columns that `DeckPopup` puts the parts in.
+        use crate::geometry::row_px;
+        for b in 0..=255u8 {
+            let cells = PopupLine::hex(0xDD8, &[Some(b); 8]).cells;
+            assert!(row_px(&cells[0]) <= 30 && row_px(&cells[1]) <= 17, "{b:02X}");
+            assert!(row_px(&cells[9]) <= 11, "{b:02X}");
+        }
+        let empty = InspectPopup::text("None", "");
+        assert_eq!((empty.place().as_str(), empty.visible().len()), ("0-0/0", 0));
+    }
+
+    #[test]
+    fn each_app_that_opens_a_popup_also_draws_it() {
+        let apps = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps");
+        for app in std::fs::read_dir(apps).unwrap().map(|e| e.unwrap().path()) {
+            let read = |f| std::fs::read_to_string(app.join(f)).unwrap_or_default();
+            let opens = read("src/state.rs").contains("InspectPopup");
+            assert_eq!(opens, read("ui/app.slint").contains("DeckInspect { }"), "{app:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_popup_leaves_only_the_way_back() {
+        let view = Screen {
+            softkeys: vec![Softkey::close(true), Softkey::new("QR"), Softkey::new("Save")],
+            search_view: true,
+            ..Default::default()
+        };
+        assert_eq!(view.clone().with_popup(&None), view);
+        let s = view.with_popup(&Some(InspectPopup::bytes("Hex", b"kali")));
+        let labels: Vec<_> = s.softkeys.iter().map(|k| k.label.as_str()).collect();
+        assert_eq!(labels, ["Back", "", "", "", ""]);
+        assert!(!s.search_view);
+        assert!(s.text().ends_with("[Hex 1-1/1]\n000: 6B 61 6C 69              |kali|"));
     }
 }

@@ -231,6 +231,19 @@ macro_rules! slint_chips {
     }};
 }
 
+/// Build a `ModelRc<$DeckPopupLine>` from `&[cz_kit::screen::PopupLine]`.
+#[macro_export]
+macro_rules! slint_popup_lines {
+    ($Line:ident, $lines:expr) => {{
+        let lines: &[$crate::screen::PopupLine] = $lines;
+        let v: ::std::vec::Vec<$Line> = lines
+            .iter()
+            .map(|l| $Line { text: l.text.as_str().into(), cells: $crate::model::strings(&l.cells) })
+            .collect();
+        $crate::slint::ModelRc::new($crate::slint::VecModel::from(v))
+    }};
+}
+
 /// Build a `ModelRc<$DeckCol>` from `&[(title, x_px, w_px, right)]`.
 #[macro_export]
 macro_rules! slint_cols {

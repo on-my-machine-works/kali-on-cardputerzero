@@ -860,6 +860,7 @@ impl Model {
             },
             toast: self.toast.clone(),
             body,
+            popup: None,
         }
     }
 

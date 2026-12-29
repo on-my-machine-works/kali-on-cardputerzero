@@ -14,6 +14,7 @@
 import { DeckTheme, DeckGeom, FlipperTheme, PanelFonts } from "theme.slint";
 import { StatusBar, PanelStatus } from "@flipctl/statusbar.slint";
 import { SoftButton } from "@flipctl/frame.slint";
+import { DeckPopup, DeckPopupLine } from "widgets.slint";
 
 export { PanelStatus }
 
@@ -57,6 +58,14 @@ export global DeckChrome {
     // cleared by the scaffold after the panel's press flash.
     in-out property <int> pressed-slot: -1;
 
+    // A window over the body, above all that the app draws there.
+    in-out property <bool> popup-open;
+    in-out property <string> popup-title;
+    in-out property <string> popup-place;
+    in-out property <[DeckPopupLine]> popup-lines;
+    in-out property <int> popup-total;
+    in-out property <int> popup-top;
+
     // Compact input bar (Ctrl+K or / on search views). Setting input-active
     // moves keyboard focus into the bar; clearing it moves focus back.
     in-out property <bool> input-active;
@@ -72,6 +81,20 @@ export global DeckChrome {
     in-out property <string> recent-filter;
     in-out property <[string]> recent-rows;
     in-out property <int> recent-index;
+}
+
+// The window of an open InspectPopup, as the last child of the scaffold. Each app has its own copy
+// of the compiled code, so only the apps that open one have it.
+export component DeckInspect inherits Rectangle {
+    width: DeckGeom.width;
+    height: DeckGeom.body-h;
+    if DeckChrome.popup-open: DeckPopup {
+        heading: DeckChrome.popup-title;
+        place: DeckChrome.popup-place;
+        lines: DeckChrome.popup-lines;
+        total: DeckChrome.popup-total;
+        top: DeckChrome.popup-top;
+    }
 }
 
 export component DeckScaffold inherits Window {

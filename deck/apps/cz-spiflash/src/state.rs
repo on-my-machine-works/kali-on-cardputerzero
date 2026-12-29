@@ -1082,6 +1082,7 @@ impl State {
             toast: self.toast.clone(),
             search_view: false,
             body,
+            popup: None,
         }
     }
 

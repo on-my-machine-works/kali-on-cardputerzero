@@ -1565,6 +1565,7 @@ impl Model {
                     toast: self.toast.clone(),
                     search_view: false,
                     body: Body::Qr(qv),
+                    popup: None,
                 };
             }
         }
@@ -1789,6 +1790,7 @@ impl Model {
             toast: self.toast.clone(),
             search_view: self.search_view(),
             body,
+            popup: None,
         }
     }
 }
