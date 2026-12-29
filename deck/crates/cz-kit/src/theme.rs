@@ -50,13 +50,30 @@ macro_rules! apply_theme {
     }};
 }
 
+/// Counts the updates that wait. The clock must not stop when the bus is never free.
+#[derive(Default)]
+pub struct Hold(u8);
+
+impl Hold {
+    pub fn skips(&mut self, busy: bool) -> bool {
+        self.0 = if busy && self.0 < 3 { self.0 + 1 } else { 0 };
+        self.0 > 0
+    }
+}
+
 /// Keep the shell's status bar and palette live in an app window: the bar's
 /// reading (battery, Wi-Fi, Ethernet, modem) as czctl's own bar shows it, and
 /// the palette the user picks in czctl's settings, both checked every second.
 /// Keep the returned timer for as long as the window lives.
+///
+/// With `wait: busy`, the bar stays as it is while `busy()` says that something on the SPI bus of
+/// the LCD has no time for a redraw. See [`Hold`].
 #[macro_export]
 macro_rules! attach_panel {
-    ($ui:expr, $Status:ident, $Theme:ident) => {{
+    ($ui:expr, $Status:ident, $Theme:ident) => {
+        $crate::attach_panel!($ui, $Status, $Theme, wait: || false)
+    };
+    ($ui:expr, $Status:ident, $Theme:ident, wait: $busy:expr) => {{
         use $crate::slint::ComponentHandle as _;
         let ui = $ui;
         let mut source = $crate::flipctl_app::StatusSource::new(::std::time::Duration::from_secs(2));
@@ -64,10 +81,14 @@ macro_rules! attach_panel {
         let initial = source.poll().unwrap_or_else(|| source.current());
         $crate::flipctl_app::apply_status!(ui, $Status, $crate::theme::normalize_status(initial));
         $crate::apply_theme!(ui, $Theme, theme);
+        let mut hold = $crate::theme::Hold::default();
         let weak = ui.as_weak();
         let timer = $crate::slint::Timer::default();
         timer.start($crate::slint::TimerMode::Repeated, ::std::time::Duration::from_secs(1), move || {
             let Some(ui) = weak.upgrade() else { return };
+            if hold.skips($busy()) {
+                return;
+            }
             if let Some(now) = source.poll() {
                 $crate::flipctl_app::apply_status!(&ui, $Status, $crate::theme::normalize_status(now));
             }
@@ -84,6 +105,14 @@ macro_rules! attach_panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_bus_holds_three_updates_and_then_lets_one_through() {
+        let mut hold = Hold::default();
+        let busy = [false, true, true, false, true, true, true, true, true, false];
+        let skipped = busy.map(|b| hold.skips(b));
+        assert_eq!(skipped, [false, true, true, false, true, true, true, false, true, false]);
+    }
 
     #[test]
     fn env_override_wins() {

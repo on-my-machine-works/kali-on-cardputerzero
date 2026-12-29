@@ -5,6 +5,7 @@
 //! here, out of a copy in RAM: a reader that writes changes no saved file.
 
 use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,13 @@ const IDLE_WAIT: Duration = Duration::from_millis(25);
 const QUIET: Duration = Duration::from_millis(400);
 /// For a phone that never stops to ask whether the card is still there.
 const REPORT_AT_LATEST: Duration = Duration::from_secs(3);
+
+static READER: AtomicBool = AtomicBool::new(false);
+
+/// Whether a reader talks to a card of this program. The LCD must not change then.
+pub fn reader_is_here() -> bool {
+    READER.load(Ordering::Relaxed)
+}
 
 const ACK: u8 = 0x0A;
 const NACK: u8 = 0x00;
@@ -568,9 +576,13 @@ impl Card {
         while go() && chip.target_listening() {
             match chip.target_poll() {
                 TargetEvent::Idle => {
+                    let quiet = heard.elapsed() >= QUIET;
+                    if quiet {
+                        READER.store(false, Ordering::Relaxed);
+                    }
                     if self.stats != shown {
                         let since = *changed.get_or_insert_with(Instant::now);
-                        if heard.elapsed() >= QUIET || since.elapsed() >= REPORT_AT_LATEST {
+                        if quiet || since.elapsed() >= REPORT_AT_LATEST {
                             report(self.stats);
                             (shown, changed) = (self.stats, None);
                         }
@@ -579,10 +591,12 @@ impl Card {
                 }
                 event => {
                     heard = Instant::now();
+                    READER.store(true, Ordering::Relaxed);
                     self.on_event(chip, event);
                 }
             }
         }
+        READER.store(false, Ordering::Relaxed);
         report(self.stats);
         chip.target_stop();
         true
@@ -1166,7 +1180,9 @@ mod tests {
         };
         let start = Instant::now();
         let reads = Cell::new(0);
+        let was_here = Cell::new(false);
         let go = || {
+            was_here.set(was_here.get() || reader_is_here());
             // A command every 5 ms, and then none.
             let at = start.elapsed();
             if at < Duration::from_millis(200) && at.as_millis() / 5 >= u128::from(reads.get()) {
@@ -1177,7 +1193,10 @@ mod tests {
             at < Duration::from_millis(700)
         };
         let told = RefCell::new(Vec::new());
-        let report = |s: Stats| told.borrow_mut().push((start.elapsed(), s.reads));
+        let report = |s: Stats| {
+            assert!(was_here.get() && !reader_is_here());
+            told.borrow_mut().push((start.elapsed(), s.reads));
+        };
         assert!(Card::new(&ntag215()).unwrap().run(&mut chip, go, report));
         let told = told.into_inner();
         assert_eq!(told.len(), 2, "one time for the numbers, and at the end: {told:?}");

@@ -660,7 +660,9 @@ mod gui {
     impl App {
         pub fn new() -> Result<Self, slint::PlatformError> {
             let ui = AppWindow::new()?;
-            let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme);
+            let panel = cz_kit::attach_panel!(&ui, PanelStatus, FlipperTheme, wait: || {
+                emulate::reader_is_here()
+            });
             let chrome = ui.global::<DeckChrome>();
             chrome.set_app_title(TITLE.into());
 
