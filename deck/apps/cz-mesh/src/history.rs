@@ -269,6 +269,7 @@ impl Store {
         now: &History,
         in_vault: Option<&History>,
     ) -> io::Result<History> {
+        let mode = if loot::is_vault_locked() { StorageMode::TmpfsFallback } else { mode };
         let mut all = now.clone();
         if mode == StorageMode::TmpfsFallback {
             let path = self.ram.join(FILE);
