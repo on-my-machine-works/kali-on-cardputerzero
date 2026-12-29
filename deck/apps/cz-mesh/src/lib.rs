@@ -249,10 +249,16 @@ fn close_gps() {
 
 #[derive(Deserialize)]
 struct PipeStateFile {
-    #[serde(default)]
-    sent_count: u64,
-    #[serde(default)]
-    dropped_count: u64,
+    #[serde(default, alias = "sent_count")]
+    forwarded: u64,
+    #[serde(default, alias = "dropped_count")]
+    dropped: u64,
+}
+
+fn read_pipe_counters(path: &std::path::Path) -> Option<(u64, u64)> {
+    let raw = link::read_owned_nofollow(path, 64 * 1024).ok()?;
+    let st: PipeStateFile = serde_json::from_slice(&raw).ok()?;
+    Some((st.forwarded, st.dropped))
 }
 
 /// Gives up the claim on the connection, for `cz-mesh-pipe`.
@@ -623,11 +629,9 @@ impl Inner {
             }
         }
         let path = cz_cap::user_runtime_dir().join("cz-mesh-pipe.state.json");
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(st) = serde_json::from_str::<PipeStateFile>(&raw) {
-                self.model.pipe.forwarded = st.sent_count;
-                self.model.pipe.rate_limited = st.dropped_count;
-            }
+        if let Some((forwarded, dropped)) = read_pipe_counters(&path) {
+            self.model.pipe.forwarded = forwarded;
+            self.model.pipe.rate_limited = dropped;
         }
     }
 
@@ -1122,4 +1126,36 @@ pub fn run() -> Result<(), slint::PlatformError> {
     app.ui.run()?;
     cz_kit::shutdown::cleanup();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn reads_forwarded_and_dropped_pipe_counters_and_refuses_symlinks() {
+        let dir = std::env::temp_dir().join(format!("cz-mesh-pipe-counters-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let state_path = dir.join("cz-mesh-pipe.state.json");
+        fs::write(
+            &state_path,
+            r#"{"enabled":true,"forwarded":9,"dropped":4,"last_message_digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"#,
+        )
+        .unwrap();
+        assert_eq!(read_pipe_counters(&state_path), Some((9, 4)));
+
+        let legacy_path = dir.join("legacy.json");
+        fs::write(&legacy_path, r#"{"sent_count":5,"dropped_count":2}"#).unwrap();
+        assert_eq!(read_pipe_counters(&legacy_path), Some((5, 2)));
+
+        let link_path = dir.join("link.json");
+        symlink(&state_path, &link_path).unwrap();
+        assert_eq!(read_pipe_counters(&link_path), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
