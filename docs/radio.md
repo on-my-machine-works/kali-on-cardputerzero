@@ -95,7 +95,7 @@ The server listens on one address only. It has no password, so anyone who can re
 
 - **USB address**: the app starts with the USB-C address (`10.55.0.1`). A dongle in the USB-A port cannot use it. The USB-C network needs the `SLAVE` position of the switch, and that position turns the USB-A port off.
 - **Slow Wi-Fi**: the default 2.048 MS/s needs about 4 MB/s, which can be more than Wi-Fi carries. If the sound has gaps, select 1.024 MS/s in the SDR program, or use Ethernet.
-- **`Passive`** locks the LAN address and stops a running stream.
+- **`Stealth` and `Passive`**: `Stealth` lets clients connect to TCP port `1234` while the `IQ Server` listens on a LAN address. `Passive` locks the LAN address, closes port `1234`, and stops a running stream.
 
 ## NFC
 
@@ -167,7 +167,9 @@ To run more than one command, keep the bridge open, and start the tools without 
 | Find and inspect | NFC-A, NFC-B, and NFC-F (FeliCa) with `nfc-scan-device`, `nfc-list`, `nfc-poll`, and `nfc-anticol` |
 | Read and write | NFC Forum Type 2 (`nfc-mfultralight`, `mifare-ultralight-*`), Type 3 (`nfc-read-forum-tag3`), Type 4 over ISO-DEP (`mifare-desfire-*`), MIFARE Classic with known keys (`nfc-mfclassic`, `mifare-classic-*`), and Gen1a magic UID cards (`nfc-mfsetuid`, `nfc-mfultralight`) |
 | Emulate | NFC Forum Type 4 over ISO-DEP (`nfc-emulate-forum-tag4`) |
-| Hardware limits | `mfoc` and `mfcuk` (need sub-10 microsecond PRNG timing), `nfc-anticol -t` (needs a PN532 cycle counter), non-ISO-DEP card emulation such as `nfc-emulate-forum-tag2`, and ISO 15693 (NFC-V) |
+| Hardware limits | `mfoc` and `mfcuk` (the onboard I2C-to-PTY bridge cannot supply microsecond hardware Crypto1 PRNG timing), `nfc-anticol -t` (needs a PN532 cycle counter), non-ISO-DEP card emulation such as `nfc-emulate-forum-tag2`, and ISO 15693 (NFC-V) |
+
+For `mfoc` or `mfcuk`, connect an external USB `PN532` reader in USB `HOST` mode and run `libnfc` directly against it (without `cz-nfc-cli`). A USB `Proxmark3` uses its own `pm3` client rather than `libnfc`.
 
 To emulate a saved NTAG or Ultralight tag or a card UID, use [`Emulate`](#emulate-a-tag) in `NFC`. To read an ISO 15693 tag, use `Read Tag` in `NFC`. Unsupported `libnfc` target modes return an I/O error right away and do not hang. Only one program can use the Cap at a time. If `Passive` is on, the bridge does not start, and a running bridge stops its radio field and card emulation at once.
 
@@ -244,7 +246,7 @@ For a region that is not in the list, use a Meshtastic client, as in the [Meshta
 - `8` (`Msg`) sends a message that you type, a check-in, or your GPS position.
 - `5` (`Save`) in `Nodes` (or `6` `Save` on a node page, `7` `Save` on `Adv`) writes the active region, heard nodes, and recent chat messages to a `.jsonl` file in `~/captures/cz-mesh` (or `/run/user/1000/cz-loot/cz-mesh` while the vault is locked). On a node page, `5` (`QR`) shows a summary QR code.
 - `6` (`Stop Svc`) in `Adv` stops the Meshtastic service, so that another app can use the radio. This also works in `Passive`. The app then shows the `Setup` page, where `8` (`Start`) starts the service again.
-- The app keeps the last 64 messages and 128 nodes in `mesh_history.jsonl`, and shows them again when you open it. While the vault is locked, this file is only in RAM. When you unlock the vault, the app adds it to the history in `~/captures/cz-mesh`. An engagement session does not change this place.
+- The app keeps up to the last 64 messages and 128 nodes in `mesh_history.jsonl` (within a 64 KiB file cap), and shows them again when you open it. While the vault is locked, this file is only in RAM. When you unlock the vault, the app adds it to the history in `~/captures/cz-mesh`. An engagement session does not change this place.
 - Messages continue to arrive when you open another app or quit `Mesh`, as long as the Meshtastic service runs. This includes direct messages. The [badge](controls.md#physical-keymap--gestures) on the home screen shows how many you have not read. Open `Chat` to read them. To save battery, use `Stop Svc` when you do not need it.
 - `Alert Pipe` sends a mesh message when `Wardrive` finds a device from your [watchlist](#wardrive). It sends at most one message each minute, and it does not repeat the same alert for five minutes.
 

@@ -36,9 +36,9 @@ Rules for disk images:
 
 ### Share Files over MTP
 
-Unlock the device and run `sudo cz-usb-gadget mtp`. The computer can read, change and delete files in `~/Public` only. Copy in just the files you want to share.
+Unlock the device and run `sudo cz-usb-gadget mtp`. The MTP responder (`umtprd`) runs with `ProtectHome=tmpfs` and bind-mounts only `~/Public` (`norbind`), so the rest of `/home/kali` is hidden from the service and the computer can read, change, and delete files in `~/Public` only. Copy in just the files you want to share.
 
-When you change `~/Public` on the device, open the folder again on the computer to see the change. A link to a file elsewhere in your home folder does not show, so copy the file itself.
+When you change `~/Public` on the device, open the folder again on the computer to see the change. Because `/home` outside `~/Public` is an isolated `tmpfs` in the MTP service, a symlink to a file elsewhere in your home folder cannot resolve; copy the file itself into `~/Public`.
 
 [Password lock](security.md#lock-the-device) pauses transfers and keeps USB Ethernet up. Unlock to resume. If the computer timed out, reopen the folder. The default **TAB or ENTER** lock leaves sharing active.
 

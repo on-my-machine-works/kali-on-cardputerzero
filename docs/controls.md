@@ -16,7 +16,7 @@
 | `Fn + G` (`Ctrl + Shift + G` on an external keyboard) | N/A | Open the [session picker](terminal.md#sessions) in `cz-term` |
 | `Fn + V` (`Ctrl + Shift + V` on an external keyboard) | Open the recent values in `Looking Glass` and `Net Map` | Open the recent values in `cz-term`. `Enter` pastes the selected value |
 | `Alt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
-| `Ctrl+K` (or Flipper on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` ends it, and the app stays open). Flipper text prompts accept typing without it | N/A |
+| `Ctrl+K` (or an app's on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` ends it, and the app stays open). Deck text prompts accept typing without it | N/A |
 | `Alt` (left Alt on an external keyboard) | Wi-Fi password and Web KVM PIN prompts | Tap to show or hide. Hold to peek. Web KVM viewers can see what you reveal. |
 | Hold `Tab` (`1.2s`) | Lock the keypad and turn off the LCD (see [Lock the Device](security.md#lock-the-device)) | N/A |
 | Hold `Esc` (`1.6s`, or [your choice](#hold-esc-to-quit)) | Force-close a hung `/dev/fb_lcd` app (`M5 Launcher`, `M5 Store`, `Camera`) and reclaim the LCD | Exit `cz-term`, also from `ov`. `Ctrl/Alt+F10` closes `ov` first |
@@ -61,7 +61,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **[`VNC Password`](security.md#vnc-password)** lets you show, change, or generate the password for VNC viewers, and require encryption.
   - Other rows show the desktop info, launch apps, and change the workspace, layout, resolution, and **`Audio Output`** (speaker or HDMI).
 - **Apps (`Menu -> Apps`)**:
-  - Shows Kali, M5, and Flipper apps together in category folders. To add or remove apps, use [`App Manager`](#how-to-use-app-manager--the-two-app-stores).
+  - Shows Kali, M5, and Deck catalog apps together in category folders. To add or remove apps, use [`App Manager`](#how-to-use-app-manager--the-two-app-stores).
 - **Network (`Menu -> Network`)**:
   - **`Wi-Fi`**: scan networks, join with a QR code, or edit profile addresses. For a network that does not show its name, use `Connect to Hidden Network`.
   - **`Links & Radios`**: `Airplane mode`, `Ethernet / OTG` (`lan0`, USB adapters, and the USB-C `usb0` link; open a port to change its [addresses](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets)), `Bluetooth`, `5G Modem` (when attached), `USB OTG Gadget`, and `Routing info` (live links, tunnel state, and ARP neighbors).
@@ -83,7 +83,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
 - **Engagement Session (`Menu -> Engagement Session`)**:
   - Keeps the commands and files of one job in one folder, with a report (see [Engagement Sessions](field-tools.md#engagement-sessions)). It is also in `Kali Arsenal -> CLI Toolsets`.
 - **Settings (`Menu -> Settings`)**:
-  - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, [`Speaker`](#speaker), `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` Flipper apps).
+  - **`Display & Sound`**: `LCD Backlight`, `LCD Timeout`, `Audio Volume`, [`Speaker`](#speaker), `UI Theme` (`Kali Dark`, `OG Flipper`, `Flipper Mono`, `Catppuccin Mocha`), and `App Scaling` (`Reflow`, `Fit`, `Center` for `256x144` catalog apps).
   - **`Input & Editor`**: `Ext. Kbd Layout` (the layout of a USB keyboard), [`Hold Esc to Quit`](#hold-esc-to-quit), and [`Text Editor`](#text-editor-and-extra-packages).
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
   - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
@@ -180,7 +180,7 @@ Each row shows `Installed` or the estimated disk space required. Select a row to
 
 ## How to Use `App Manager` & the Two App Stores
 
-All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `SDR`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `fap` (Flipper), `m5` (M5), or `py` and `sh` (scripts).
+All installed apps appear in **`Menu -> Apps`**, in category folders (`Media`, `Network`, `SDR`, `System`, `Tools`, `USB`, `Wireless`, `Games`). A badge shows the type of the app: `fap` (Deck / catalog bundle), `m5` (M5), or `py` and `sh` (scripts).
 
 To install new apps or remove ones you no longer want, open **`Menu -> Settings -> Apps & Updates -> App Manager`**:
 
@@ -188,9 +188,9 @@ To install new apps or remove ones you no longer want, open **`Menu -> Settings 
   1. Press physical key **`6`** (**`M5 Store`**) to open the CardputerZero AppStore right on the screen.
   2. Browse or search, install any M5 app, and exit back to `App Manager` (`Esc` from the store's main screen, or [hold `Esc`](#hold-esc-to-quit)).
   3. Newly installed M5 apps show up right away in `App Manager` and inside **`Menu -> Apps`** under their matching category folder.
-- **Install Flipper apps (`[7] Catalog`)**:
+- **Install Deck catalog apps (`[7] Catalog`)**:
   1. Press physical key **`7`** (**`Catalog`**) to switch to the [`flipperdevices/flipctl-apps`](https://github.com/flipperdevices/flipctl-apps) catalogue (press **`7`** / **`Installed`** anytime to switch back).
-  2. Highlight an app and press **`Enter`** (or **`8`** / **`Install`**) to download it into `~/Apps`. Some apps need Flipper One hardware, and they tell you before they start.
+  2. Highlight an app and press **`Enter`** (or **`8`** / **`Install`**) to download it into `~/Apps`. Some upstream catalog apps need dedicated hardware not present on CardputerZero, and they tell you before they start.
 - **Check size, run, or uninstall an app (`[8] View` or `Enter`)**:
   1. On the **`Installed`** list in `App Manager`, highlight an app and press **`Enter`** (or **`8`** / **`View`**) to see its type, location, and disk space used.
   2. Press **`7`** (**`Run`**) to launch it, or **`8`** (**`Uninstall`**) to remove it. Preinstalled system apps do not show `Uninstall`.
