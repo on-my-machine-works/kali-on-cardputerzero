@@ -51,8 +51,8 @@ impl Dirs<'_> {
         if self.unit_runs("meshtasticd") {
             found.push(match self.unread_texts(uid) {
                 0 => "MESH".into(),
-                n @ 1..=99 => format!("MESH:{n}"),
-                _ => "MESH:99+".into(),
+                n @ 1..=99 => format!("MESH: {n}"),
+                _ => "MESH: 99+".into(),
             });
         }
         let mut add = |on: bool, name: &str| {
@@ -192,12 +192,12 @@ mod tests {
         r.put(&status, r#"{"unread":3,"last_id":9,"holder_pid":0,"updated_s":1}"#);
         assert_eq!(r.find(), "", "a stopped service has no badge, whatever the file says");
         r.unit("meshtasticd");
-        assert_eq!(r.find(), "MESH:3");
+        assert_eq!(r.find(), "MESH: 3");
         for (text, badge) in [
             (r#"{"unread":0}"#, "MESH"),
-            (r#"{"unread":99}"#, "MESH:99"),
-            (r#"{"unread":100}"#, "MESH:99+"),
-            (r#"{"unread":4294967295}"#, "MESH:99+"),
+            (r#"{"unread":99}"#, "MESH: 99"),
+            (r#"{"unread":100}"#, "MESH: 99+"),
+            (r#"{"unread":4294967295}"#, "MESH: 99+"),
             (r#"{"unread":-1}"#, "MESH"),
             ("[]", "MESH"),
             ("{", "MESH"),
@@ -308,7 +308,7 @@ mod tests {
                 .collect();
             (screen.get_links_h(), ink.first().copied(), ink.last().copied())
         };
-        let all = ["MESH:99+", "SHARE", "NFC", "MON", "SDR", "DESK"];
+        let all = ["MESH: 99+", "SHARE", "NFC", "MON", "SDR", "DESK"];
         let (one, left, right) = inked(&all[..1]);
         assert_eq!(room - one, 14.0);
         let (left, right) = (left.unwrap(), right.unwrap());

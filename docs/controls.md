@@ -33,7 +33,7 @@
 
 | Badge | What works |
 | :--- | :--- |
-| `MESH`, `MESH:3` | The Meshtastic service. The number shows how many messages you have not read in [`Mesh`](radio.md#mesh) |
+| `MESH`, `MESH: 3` | The Meshtastic service. The number shows how many messages you have not read in [`Mesh`](radio.md#mesh) |
 | `SHARE` | [Hotspot or network sharing](sharing.md) |
 | `NFC` | The [`libnfc` bridge](radio.md#libnfc-tools) |
 | `MON` | A handshake capture from [`Wardrive`](radio.md#wardrive) |
