@@ -1064,7 +1064,7 @@ impl Model {
                 }
             }
         };
-        screen.with_popup(&self.popup)
+        screen.with_popup(&self.popup).keep_awake(self.running)
     }
 }
 
@@ -1207,6 +1207,20 @@ mod tests {
         }
         m.on_key(DeckKey::Soft(1));
         assert!(m.tx_armed());
+    }
+
+    #[test]
+    fn listening_keeps_the_panel_lit_and_a_pause_does_not() {
+        let ready = PreflightCheck {
+            ready: true,
+            ..Default::default()
+        };
+        let mut m = Model::new(false, false, ready, None);
+        assert!(!m.render().keep_awake);
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartRx]);
+        assert!(m.render().keep_awake);
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StopRx]);
+        assert!(!m.render().keep_awake);
     }
 
     #[test]

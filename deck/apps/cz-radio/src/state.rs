@@ -1537,6 +1537,10 @@ impl Model {
         ]
     }
 
+    pub fn render(&self) -> Screen {
+        self.render_view().keep_awake(self.running.is_some())
+    }
+
     fn render_help(&self) -> Screen {
         let items = [
             Kv::new("What", "Receive with an RTL-SDR dongle"),
@@ -1556,7 +1560,7 @@ impl Model {
         }
     }
 
-    pub fn render(&self) -> Screen {
+    fn render_view(&self) -> Screen {
         if self.help {
             return self.render_help();
         }
@@ -2140,6 +2144,21 @@ mod tests {
         m.sweep
             .feed_line("2026-12-22, 10:20:00, 433000000, 435000000, 500000, 100, -82, -34, -80, -81");
         m
+    }
+
+    #[test]
+    fn a_running_receiver_keeps_the_panel_lit_in_every_view() {
+        let mut m = ready_model();
+        assert!(!m.render().keep_awake);
+        for preset in [Preset::Ism, Preset::Tcp] {
+            m.running = Some(preset);
+            assert!(m.render().keep_awake);
+            m.help = true;
+            assert!(m.render().keep_awake);
+            m.help = false;
+        }
+        m.running = None;
+        assert!(!m.render().keep_awake);
     }
 
     #[test]

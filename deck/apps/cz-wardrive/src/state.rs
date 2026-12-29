@@ -894,7 +894,7 @@ impl Model {
         let chips = self.chips();
         let close = Softkey::close(!self.stack.at_root());
         let save = Softkey::new("Save").enabled(!self.entries.is_empty());
-        match self.stack.current() {
+        let screen = match self.stack.current() {
             View::Preflight => {
                 let items = vec![
                     Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
@@ -1255,7 +1255,8 @@ impl Model {
                     ..Default::default()
                 }
             }
-        }
+        };
+        screen.keep_awake(self.running)
     }
 }
 
@@ -1337,6 +1338,18 @@ mod tests {
             cz_cap::gpsd::parse_gpsd_line(line, &mut fix);
         }
         fix
+    }
+
+    #[test]
+    fn a_running_survey_keeps_the_panel_lit() {
+        let mut m = passive_model();
+        assert!(!m.render().keep_awake);
+        m.running = true;
+        assert!(m.render().keep_awake);
+        m.on_key(DeckKey::Soft(1));
+        assert!(m.render().keep_awake, "in every view");
+        m.running = false;
+        assert!(!m.render().keep_awake);
     }
 
     #[test]

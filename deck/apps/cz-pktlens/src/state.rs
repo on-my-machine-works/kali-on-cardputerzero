@@ -858,7 +858,7 @@ impl Model {
             search_view: false,
             body,
             popup: None,
-            keep_awake: false,
+            keep_awake: self.running || self.recording,
         }
     }
 
@@ -905,6 +905,25 @@ mod tests {
         let mut out = Vec::new();
         m.key(k, &mut out);
         out
+    }
+
+    #[test]
+    fn a_capture_keeps_the_panel_lit_until_it_ends() {
+        let mut m = idle();
+        assert!(!m.render().keep_awake);
+        let mut out = Vec::new();
+        m.start(&mut out);
+        assert!(m.render().keep_awake);
+        press(&mut m, DeckKey::Soft(4));
+        assert!(!m.running && !m.render().keep_awake, "paused");
+        m.apply(Msg::Recording(Ok("/tmp/raw.pcap".into())));
+        assert!(m.render().keep_awake, "a recording goes on in a pause");
+        m.apply(Msg::Recorded { said: "Saved".into(), ok: true });
+        assert!(!m.render().keep_awake);
+
+        m.start(&mut out);
+        m.apply(Msg::Exited { gen: m.gen, error: Some("tshark: permission denied".into()) });
+        assert!(!m.render().keep_awake, "a capture that failed");
     }
 
     #[test]

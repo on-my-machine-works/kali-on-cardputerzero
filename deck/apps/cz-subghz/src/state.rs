@@ -1439,7 +1439,8 @@ impl Model {
                 }
             }
         };
-        screen.with_popup(&self.popup)
+        let listens = self.running && matches!(self.view(), View::BandActivity | View::Packets);
+        screen.with_popup(&self.popup).keep_awake(listens)
     }
 }
 
@@ -1611,6 +1612,19 @@ mod tests {
         let popup = m.popup.as_ref().unwrap();
         assert!(m.render().text().contains(&format!("[{} 1-", popup.title)));
         popup.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn only_a_live_view_keeps_the_panel_lit() {
+        let mut m = listening();
+        assert!(m.view() == View::Packets && m.render().keep_awake);
+        m.on_key(DeckKey::Enter);
+        assert!(!m.render().keep_awake, "{:?} stands still", m.view());
+        m.on_key(DeckKey::Back);
+        m.on_key(DeckKey::Back);
+        assert!(m.view() == View::BandActivity && !m.render().keep_awake, "a paused sweep");
+        m.on_key(DeckKey::Soft(4));
+        assert!(m.running && m.render().keep_awake);
     }
 
     #[test]

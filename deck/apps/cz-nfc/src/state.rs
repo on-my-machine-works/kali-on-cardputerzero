@@ -1382,7 +1382,13 @@ impl Model {
                 }
             }
         };
-        screen.with_popup(&self.popup)
+        let waits = match self.view() {
+            View::ReadWait => self.polling,
+            View::Emulate => self.emulating,
+            View::Bridge => self.bridging,
+            _ => false,
+        };
+        screen.with_popup(&self.popup).keep_awake(waits)
     }
 }
 
@@ -1470,6 +1476,28 @@ mod tests {
         );
         m.set_vault_tags(crate::mock_tags());
         m
+    }
+
+    #[test]
+    fn waiting_for_a_card_or_a_reader_keeps_the_panel_lit() {
+        let mut m = ready_model();
+        assert!(!m.render().keep_awake);
+        for view in [View::ReadWait, View::Emulate, View::Bridge] {
+            m.stack.push(view);
+            (m.polling, m.emulating, m.bridging) = (false, false, false);
+            assert!(!m.render().keep_awake, "{view:?} is stopped");
+            let on = match view {
+                View::ReadWait => &mut m.polling,
+                View::Emulate => &mut m.emulating,
+                _ => &mut m.bridging,
+            };
+            *on = true;
+            assert!(m.render().keep_awake, "{view:?} works");
+            m.stack.push(View::Help);
+            assert!(!m.render().keep_awake, "{view:?} is under another page");
+            m.stack.pop();
+            m.stack.pop();
+        }
     }
 
     #[test]
