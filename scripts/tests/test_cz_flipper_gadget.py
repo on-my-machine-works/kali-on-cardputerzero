@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -255,6 +256,30 @@ class Mtp(Rig):
         self.assertEqual(self.used_config.stat().st_mode & 0o777, 0o644)
         self.assertEqual(self.functions(), ["acm.gs0", "ffs.mtp", "ncm.usb0"])
         self.assertIn("systemctl start serial-getty@ttyGS0.service", self.calls)
+
+    def test_the_computer_loses_the_device_before_the_programs_behind_it_end(self):
+        # Like the kernel: the serial login ends only when the port is read, or gone.
+        (self.root / "bin/systemctl").write_text("""#!/bin/sh
+        plugged() { [ -n "$(cat "$GADGET/UDC" 2>/dev/null)" ]; }
+        case "$*" in "stop serial-getty@ttyGS0.service")
+            echo asked >> "$ROOT/calls"
+            for _ in $(seq 100); do plugged || break; sleep 0.1; done ;;
+        esac
+        plugged && state=plugged || state=gone
+        echo "$* $state" >> "$ROOT/calls"
+        """)
+        self.unlock()
+        for _ in range(3):
+            self.run_tool("mtp")
+            start = time.monotonic()
+            self.run_tool("off")
+            self.assertLess(time.monotonic() - start, 8)
+            calls = [call for call in self.calls.splitlines() if call.startswith(("asked", "stop"))]
+            self.assertEqual(calls[-2:], ["stop serial-getty@ttyGS0.service gone", "stop cz-mtp.service gone"])
+            # A busy computer can start it too late.
+            if calls[0] == "asked":
+                return
+        self.fail("the login did not get its stop before the detach, so it would start again")
 
     def test_preserves_user_defined_non_default_storage_shares(self):
         self.unlock()

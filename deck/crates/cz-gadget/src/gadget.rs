@@ -3,9 +3,10 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use cz_os::files::{self, names_in};
-use cz_os::run::{checked, output, quiet};
+use cz_os::run::{checked, output, quiet, quiet_for};
 use cz_os::sha256::sha256;
 
 use super::drive::Drive;
@@ -79,8 +80,6 @@ impl Device {
     /// Takes the gadget apart, in the order that the kernel wants. What is not there is fine.
     pub fn stop(&self) {
         self.stop_net();
-        quiet(&["systemctl", "stop", "serial-getty@ttyGS0.service"]);
-        self.stop_responder();
         let gadget = self.gadget();
         let lun = gadget.join("functions/mass_storage.0/lun.0");
         let eject = lun.join("forced_eject");
@@ -89,9 +88,21 @@ impl Device {
         } else if lun.join("file").exists() {
             let _ = self.write(&lun.join("file"), "");
         }
-        self.unmount_functionfs();
+        // The kernel, and systemd with it, waits 15 s for a computer that does not read the serial
+        // port, or until the port is gone. A login that the detach ends would start again, so
+        // systemd gets its stop first. The job goes on without this systemctl.
+        let login = ["systemctl", "stop", "serial-getty@ttyGS0.service"];
+        let has_ended = quiet_for(&login, Duration::from_millis(100));
         if gadget.is_dir() {
             let _ = self.write(&gadget.join("UDC"), "");
+        }
+        if !has_ended {
+            quiet(&login);
+        }
+        // On a link that is up, the controller times out on each endpoint that umtprd leaves.
+        self.stop_responder();
+        self.unmount_functionfs();
+        if gadget.is_dir() {
             let config = gadget.join("configs/c.1");
             for link in names_in(&config) {
                 if link.is_symlink() {
