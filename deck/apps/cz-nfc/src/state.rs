@@ -1057,18 +1057,18 @@ impl Model {
                 };
                 let rows = [
                     (
-                        "1. Read Tag",
+                        "Read Tag",
                         "Hold a card or tag on top of the Cap",
                         if self.polling { "[ON]" } else { "" },
                     ),
-                    ("2. Saved Tags", saved_sub.as_str(), ""),
+                    ("Saved Tags", saved_sub.as_str(), ""),
                     (
-                        "3. Quick Emulate",
+                        "Quick Emulate",
                         quick_sub.as_str(),
                         if self.emulating { "[ON]" } else { "" },
                     ),
                     (
-                        "4. libnfc Bridge",
+                        "libnfc Bridge",
                         "Run nfc-list / libfreefare in terminal",
                         if self.bridging { "[ON]" } else { "" },
                     ),
