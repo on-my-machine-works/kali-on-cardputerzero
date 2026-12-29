@@ -163,6 +163,7 @@ const GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN: u64 = 1 << 9;
 const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
 
 pub const GPIO_EVENT_RISING: u32 = 1;
+pub const EVENTS_PER_READ: usize = 64;
 pub const GPIO_EVENT_FALLING: u32 = 2;
 
 pub struct GpioLine {
@@ -211,6 +212,7 @@ impl GpioLine {
                 req.config.flags = GPIO_V2_LINE_FLAG_INPUT
                     | GPIO_V2_LINE_FLAG_EDGE_RISING
                     | GPIO_V2_LINE_FLAG_EDGE_FALLING;
+                // The most that the kernel gives. It cuts a larger number down to this.
                 req.event_buffer_size = 1024;
             }
             LineMode::Output(v) => {
@@ -322,8 +324,9 @@ impl GpioLine {
         }
     }
 
+    /// Adds up to `EVENTS_PER_READ` edges to `out`.
     pub fn read_events(&mut self, out: &mut Vec<GpioV2LineEvent>) -> io::Result<usize> {
-        let mut raw = [GpioV2LineEvent::default(); 64];
+        let mut raw = [GpioV2LineEvent::default(); EVENTS_PER_READ];
         // SAFETY: `GpioV2LineEvent` is `#[repr(C)]` plain integers with no padding invariants.
         let bytes = unsafe {
             std::slice::from_raw_parts_mut(raw.as_mut_ptr() as *mut u8, std::mem::size_of_val(&raw))
