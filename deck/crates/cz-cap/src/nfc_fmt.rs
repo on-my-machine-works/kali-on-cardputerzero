@@ -1,7 +1,7 @@
 //! Tag files: Flipper NFC (`.nfc`), binary dumps (`.mfd`), and NDEF messages (`.ndef`).
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -857,26 +857,7 @@ pub fn convert_nfc_bytes(
 }
 
 pub fn read_bounded_nofollow(path: &Path) -> io::Result<Vec<u8>> {
-    let mut f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    let meta = f.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
-    }
-    if meta.len() > MAX_NFC_FILE_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds {MAX_NFC_FILE_BYTES} B limit"),
-        ));
-    }
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    (&mut f).take(MAX_NFC_FILE_BYTES + 1).read_to_end(&mut buf)?;
-    if buf.len() as u64 > MAX_NFC_FILE_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
-    }
-    Ok(buf)
+    crate::loot::read_bounded_nofollow(path, MAX_NFC_FILE_BYTES)
 }
 
 pub fn write_private_output(path: &Path, bytes: &[u8]) -> io::Result<()> {

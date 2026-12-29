@@ -1,4 +1,28 @@
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
 pub use cz_hub::loot::*;
+
+/// Reads a file that can come from elsewhere: no link, no pipe, and at most `max` bytes.
+pub fn read_bounded_nofollow(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let mut buf = Vec::with_capacity(meta.len().min(max) as usize);
+    (&mut f).take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        let why = format!("file exceeds {max} B limit");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    }
+    Ok(buf)
+}
 
 #[cfg(test)]
 mod tests {
