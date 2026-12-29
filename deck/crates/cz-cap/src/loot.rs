@@ -77,7 +77,12 @@ mod tests {
         assert_eq!(outside_session("cz-wardrive", &vault), None);
 
         std::env::set_var("CZ_MOCK_VAULT", "locked");
+        let forbidden = base.join("persistent");
+        std::env::set_var("CZ_CAPTURES_DIR", &forbidden);
         let fb = resolve("cz-wardrive").unwrap();
+        atomic_write_private(&fb.path, "private.json", b"{}").unwrap();
+        assert!(!forbidden.exists());
+        assert_eq!(fs::read(tmpfs.join("cz-wardrive/private.json")).unwrap(), b"{}");
         assert_eq!(fb.mode, StorageMode::TmpfsFallback);
         assert_eq!(fb.banner(), Some(VAULT_LOCKED_BANNER));
         assert_eq!(fb.path, tmpfs.join("cz-wardrive"));
