@@ -10,7 +10,8 @@ fn assert_native_softkeys(app: &cz_loramon::App) {
     assert_eq!(sk.len(), 5);
     assert!(matches!(sk[0].label.as_str(), "Close" | "Back"));
     let primary = match app.inspect(|m| m.view()).unwrap() {
-        View::Preflight | View::Stream => "Pause",
+        View::Preflight => "Takeover",
+        View::Stream => "Pause",
         View::FrameDetail | View::Qr | View::Advanced => "Save",
         View::Help => "",
     };
@@ -45,13 +46,8 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     app.ui.show().unwrap();
     let w = app.ui.window();
 
-    // Preflight with meshtasticd conflict -> [Pause] softkey
+    // The service has the radio: take it over, or stop the service for good.
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Preflight);
-    assert_eq!(
-        app.inspect(|m| m.render().softkeys[4].label.clone())
-            .unwrap(),
-        "Pause"
-    );
     save(&app, "0_preflight");
 
     // live stream via [6] Demo Mode
@@ -123,6 +119,22 @@ fn loramon_progressive_screens_and_locked_tmpfs() {
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save(&app, "4_help");
+
+    // The demo stops no service, but it shows what the take-over looks like.
+    drop(app);
+    std::env::set_var("CZ_MOCK_HW", "1");
+    let app = cz_loramon::App::new().unwrap();
+    app.ui.show().unwrap();
+    let w = app.ui.window();
+    assert!(app.inspect(|m| m.demo).unwrap());
+    shot::press(w, DeckKey::Soft(4));
+    assert_eq!(app.inspect(|m| (m.view(), m.mesh_paused)).unwrap(), (View::Stream, true));
+    let quiet = || app.inspect(|m| m.toast.is_empty()).unwrap();
+    assert!(shot::pump_until(quiet, std::time::Duration::from_secs(5)));
+    save(&app, "5_mesh_paused");
+    shot::press(w, DeckKey::Soft(3));
+    save(&app, "5b_mesh_paused_adv");
+    std::env::remove_var("CZ_MOCK_HW");
 
     for k in [
         "CZ_HUB_PATH",

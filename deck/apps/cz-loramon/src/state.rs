@@ -126,7 +126,10 @@ impl Preset {
 pub enum Effect {
     Quit,
     RetryPreflight,
-    PauseMesh,
+    /// Stops `meshtasticd` and starts it again when the app ends.
+    Takeover,
+    /// Stops `meshtasticd` and leaves it stopped.
+    StopMesh,
     EnterDemo,
     StartRx,
     StopRx,
@@ -215,6 +218,8 @@ pub fn signal_word(rssi_dbm: i16) -> &'static str {
 
 pub struct Model {
     pub popup: Option<InspectPopup>,
+    /// `meshtasticd` is stopped only for as long as this app runs.
+    pub mesh_paused: bool,
     pub stack: ViewStack<View>,
     pub preset: Preset,
     pub demo: bool,
@@ -249,8 +254,6 @@ impl Model {
         preflight: PreflightCheck,
         loot: Option<LootDir>,
     ) -> Self {
-        let mut pre_nav = ListNav::detail();
-        pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
         help_nav.set_len(6);
         let mut adv_nav = ListNav::detail();
@@ -260,8 +263,9 @@ impl Model {
         } else {
             View::Preflight
         };
-        Self {
+        let mut model = Self {
             popup: None,
+            mesh_paused: false,
             stack: ViewStack::new(root),
             preset: Preset::Meshtastic,
             demo,
@@ -282,11 +286,38 @@ impl Model {
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
-            pre_nav,
+            pre_nav: ListNav::detail(),
             detail_nav: ListNav::detail(),
             adv_nav,
             help_nav,
+        };
+        model.pre_nav.set_len(model.preflight_items().len());
+        model
+    }
+
+    fn preflight_items(&self) -> Vec<Kv> {
+        let check = &self.preflight;
+        let mut items = vec![
+            Kv::new("Required", check.expected.clone()).tone(Tone::Accent),
+            Kv::new("Detected", check.detected.clone()).tone(Tone::Warn),
+        ];
+        if check.can_pause_mesh {
+            // Passive does not let the service start again.
+            let end = if self.passive { "Passive ends" } else { "you leave" };
+            items.push(Kv::new("Takeover", format!("Mesh is off until {end}")).tone(Tone::Ok));
+            items.push(Kv::new("StopMesh", "Mesh stays off after you leave"));
+        } else {
+            items.push(Kv::new("Next Step", check.fix_hint.clone()));
         }
+        items
+    }
+
+    /// `takeover` is false for a stop that lasts.
+    pub fn mesh_stopped(&mut self, takeover: bool) {
+        self.mesh_paused = takeover;
+        let state = if takeover { "paused" } else { "stopped" };
+        self.toast = format!("meshtasticd {state}");
+        self.push_log(format!("{state} meshtasticd.service"));
     }
 
     pub fn view(&self) -> View {
@@ -352,6 +383,7 @@ impl Model {
 
     pub fn set_preflight(&mut self, check: PreflightCheck) {
         self.preflight = check;
+        self.pre_nav.set_len(self.preflight_items().len());
         if self.preflight.ready && self.stack.root() == View::Preflight {
             self.stack.replace_in_place(View::Preflight, View::Stream);
         } else if !self.preflight.ready && !self.demo && self.stack.current() != View::Help {
@@ -527,11 +559,12 @@ impl Model {
             View::Preflight => match key {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.preflight.can_pause_mesh {
-                        vec![Effect::PauseMesh]
+                        vec![Effect::Takeover]
                     } else {
                         vec![Effect::RetryPreflight]
                     }
                 }
+                DeckKey::Soft(1) if self.preflight.can_pause_mesh => vec![Effect::StopMesh],
                 DeckKey::Soft(2) => {
                     self.demo = true;
                     self.preflight.ready = true;
@@ -821,6 +854,9 @@ impl Model {
 
     pub fn render(&self) -> Screen {
         let mut chips = Vec::new();
+        if self.mesh_paused {
+            chips.push(Chip::new("[MESH PAUSED]", Tone::Warn));
+        }
         if self.demo {
             chips.push(Chip::new("DEMO", Tone::Warn));
         }
@@ -840,22 +876,18 @@ impl Model {
 
         let screen = match self.stack.current() {
             View::Preflight => {
-                let items = vec![
-                    Kv::new("Required", self.preflight.expected.clone()).tone(Tone::Accent),
-                    Kv::new("Detected", self.preflight.detected.clone()).tone(Tone::Warn),
-                    Kv::new("Next Step", self.preflight.fix_hint.clone()),
-                ];
-                let action = if self.preflight.can_pause_mesh {
-                    "Pause"
+                let items = self.preflight_items();
+                let (stop, action) = if self.preflight.can_pause_mesh {
+                    (Softkey::new("StopMesh"), "Takeover")
                 } else {
-                    "Retry"
+                    (Softkey::none(), "Retry")
                 };
                 Screen {
                     title: "Setup".into(),
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        stop,
                         Softkey::new("Demo"),
                         Softkey::none(),
                         Softkey::new(action),
@@ -1056,7 +1088,13 @@ mod tests {
             None,
         );
         assert_eq!(m.view(), View::Preflight);
-        assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::PauseMesh]);
+        for (key, effect) in [
+            (DeckKey::Enter, Effect::Takeover),
+            (DeckKey::Soft(4), Effect::Takeover),
+            (DeckKey::Soft(1), Effect::StopMesh),
+        ] {
+            assert_eq!(m.on_key(key), vec![effect]);
+        }
 
         m.on_key(DeckKey::Soft(2));
         assert_eq!(m.view(), View::Stream);
@@ -1091,6 +1129,56 @@ mod tests {
         sm.on_key(DeckKey::Soft(1));
         assert!(!sm.tx_armed());
         assert!(sm.render().softkeys[1].locked);
+    }
+
+    #[test]
+    fn every_view_says_that_mesh_is_only_paused() {
+        let busy = PreflightCheck {
+            can_pause_mesh: true,
+            detected: "Radio held by meshtasticd".into(),
+            ..Default::default()
+        };
+        let ready = || PreflightCheck::ok(cz_cap::ExpectedHardware::Lora1262);
+        let mut m = Model::new(false, false, busy.clone(), None);
+        let paused = |m: &Model| m.render().chips.iter().any(|c| c.text == "[MESH PAUSED]");
+
+        let setup = m.render();
+        let labels: Vec<_> = setup.softkeys.iter().map(|k| k.label.as_str()).collect();
+        assert_eq!(labels, ["Close", "StopMesh", "Demo", "", "Takeover"]);
+        assert!(setup.text().contains("Takeover: Mesh is off until you leave"));
+        assert!(setup.text().contains("StopMesh: Mesh stays off after you leave"));
+        assert!(!paused(&m));
+
+        m.mesh_stopped(true);
+        m.set_preflight(ready());
+        for p in crate::mock_frames(m.cfg) {
+            m.record_frame(p);
+        }
+        let views = [
+            (DeckKey::Enter, View::FrameDetail),
+            (DeckKey::Soft(1), View::Qr),
+            (DeckKey::Back, View::FrameDetail),
+            (DeckKey::Soft(3), View::Advanced),
+            (DeckKey::Help, View::Help),
+        ];
+        assert!(m.view() == View::Stream && paused(&m));
+        for (key, view) in views {
+            m.on_key(key);
+            assert!(m.view() == view && paused(&m), "{view:?}");
+        }
+
+        // The service came back on its own, and this time it has to stay off.
+        m.on_key(DeckKey::Help);
+        m.set_preflight(busy);
+        assert_eq!((m.view(), m.pre_nav.len), (View::Preflight, 4));
+        m.mesh_stopped(false);
+        m.set_preflight(ready());
+        assert!(m.view() == View::Stream && !paused(&m));
+
+        let none = PreflightCheck { fix_hint: "Seat Cap".into(), ..Default::default() };
+        m.set_preflight(none);
+        assert!(m.on_key(DeckKey::Soft(1)).is_empty(), "there is no service to stop");
+        assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::RetryPreflight]);
     }
 
     #[test]

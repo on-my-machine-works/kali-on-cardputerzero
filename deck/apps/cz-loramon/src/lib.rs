@@ -395,6 +395,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
 mod gui {
     use super::*;
 
+    /// The service starts again when the app ends.
     static PAUSED_MESH: AtomicBool = AtomicBool::new(false);
     static WORKER: Worker = Worker::new();
 
@@ -654,13 +655,15 @@ mod gui {
             });
         }
 
-        fn pause_mesh(&mut self) {
+        fn stop_mesh(&mut self, takeover: bool) {
             if self.model.demo {
+                self.model.mesh_stopped(takeover);
                 self.model
                     .set_preflight(cz_cap::PreflightCheck::ok(ExpectedHardware::Lora1262));
+                self.start_rx();
                 return;
             }
-            self.model.toast = "Pausing mesh..".into();
+            self.model.toast = "Stopping mesh..".into();
             self.stop_worker();
             let no = self.rx_no;
             WORKER.start(move |_| {
@@ -672,12 +675,11 @@ mod gui {
                     .status()
                     .is_ok_and(|s| s.success());
                 if ok {
-                    PAUSED_MESH.store(true, Ordering::Release);
+                    PAUSED_MESH.store(takeover, Ordering::Release);
                 }
                 post(no, move |i| {
                     if ok {
-                        i.model.toast = "meshtasticd paused".into();
-                        i.model.push_log("stopped meshtasticd.service");
+                        i.model.mesh_stopped(takeover);
                     } else {
                         i.model.toast = "Could not stop mesh".into();
                     }
@@ -706,7 +708,8 @@ mod gui {
                             }
                         }
                     }
-                    Effect::PauseMesh => self.pause_mesh(),
+                    Effect::Takeover => self.stop_mesh(true),
+                    Effect::StopMesh => self.stop_mesh(false),
                     Effect::EnterDemo => {
                         self.model.demo = true;
                         self.start_rx();
