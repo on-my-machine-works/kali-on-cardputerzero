@@ -416,8 +416,9 @@ impl Cc1101Radio {
             self.leave_ook_rx();
             listener.reset();
         })?;
-        let burst = |b: Caught| {
-            OokBurst::from_pulses(band, band.center_hz(), b.peak_dbm, b.pulses, utc_hms())
+        let burst = |b: Caught| OokBurst {
+            is_strong: b.is_strong,
+            ..OokBurst::from_pulses(band, band.center_hz(), b.peak_dbm, b.pulses, utc_hms())
         };
         Ok(bursts.into_iter().map(burst).collect())
     }

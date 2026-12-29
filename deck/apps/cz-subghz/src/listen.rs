@@ -24,6 +24,8 @@ const EARLY_NS: u64 = 25_000_000;
 const EARLY_PULSES: usize = 96;
 /// A carrier without data does not keep a burst open.
 const MAX_UNDECIDED_NS: u64 = 30_000_000;
+/// A strong burst is this far above the gate.
+const STRONG_DB: i16 = 4;
 
 pub(crate) trait Air {
     fn now_ns(&self) -> u64;
@@ -104,6 +106,8 @@ impl Sorter {
 
 pub(crate) struct Caught {
     pub peak_dbm: i16,
+    /// Well above the gate, where no noise gets to.
+    pub is_strong: bool,
     pub pulses: Vec<PulsePair>,
 }
 
@@ -190,8 +194,10 @@ impl Listener {
     }
 
     fn caught(&self, pulses: Vec<PulsePair>) -> Caught {
+        let peak_dbm = self.seg.peak_rssi_dbm();
         Caught {
-            peak_dbm: self.seg.peak_rssi_dbm(),
+            peak_dbm,
+            is_strong: peak_dbm >= self.seg.open_gate_dbm() + STRONG_DB,
             pulses,
         }
     }

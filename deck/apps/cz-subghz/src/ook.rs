@@ -203,6 +203,9 @@ pub struct OokBurst {
     pub rtl433: Option<Rtl433Decode>,
     #[serde(skip)]
     pub decode_pending: bool,
+    /// The receiver was sure that this is not noise.
+    #[serde(skip)]
+    pub is_strong: bool,
     pub ts: String,
 }
 
@@ -224,6 +227,7 @@ impl OokBurst {
             profile,
             rtl433: None,
             decode_pending: false,
+            is_strong: false,
             ts,
         }
     }
@@ -236,8 +240,16 @@ impl OokBurst {
         self.rssi_dbm().map_or_else(|| "no level".into(), |dbm| format!("{dbm}dBm"))
     }
 
-    /// Whether the timing looks like a transmitter and not like receiver noise.
+    /// Whether the timing looks like a transmitter and not like receiver noise. A transmitter
+    /// that starts or stops can spoil the pulses at the ends.
     pub fn is_coherent(&self) -> bool {
+        if self.is_strong && self.pulses.iter().filter(|p| p.mark_us >= 120).count() >= 14 {
+            return true;
+        }
+        self.is_coherent_as_a_whole() || has_clean_part(&self.pulses)
+    }
+
+    fn is_coherent_as_a_whole(&self) -> bool {
         if self.profile.te_us < MIN_TE_US {
             return false;
         }
@@ -399,6 +411,10 @@ impl OokSegmenter {
     /// The RSSI that keeps the open burst open. `None` without one.
     pub fn hold_dbm(&self) -> Option<i16> {
         self.in_burst.then_some(self.open_gate_dbm - HOLD_HYSTERESIS_DB)
+    }
+
+    pub fn open_gate_dbm(&self) -> i16 {
+        self.open_gate_dbm
     }
 
     pub fn reset(&mut self) {
@@ -817,6 +833,17 @@ fn has_regular_timing(pulses: &[PulsePair], te_us: u32) -> bool {
 
     // Random widths land on the grid too, but a transmitter uses only a few of them.
     (framed || gridded) && two_cluster_percent(&marks) >= 70 && two_cluster_percent(&data) >= 65
+}
+
+fn has_clean_part(pulses: &[PulsePair]) -> bool {
+    const PART: usize = 16;
+    pulses.windows(PART).step_by(PART / 4).any(|part| {
+        let te_us = estimate_te_us(part);
+        let marks: Vec<u32> = part.iter().map(|p| p.mark_us).collect();
+        te_us >= MIN_TE_US
+            && has_regular_timing(part, te_us)
+            && two_cluster_percent(&marks) >= 90
+    })
 }
 
 fn decode_pwm_bit(p: PulsePair, te_us: u32) -> Option<u32> {
@@ -1543,6 +1570,26 @@ mod tests {
         assert_eq!(cleaned(&short), pairs(&short), "no room for a gap here");
         let sync = with(&[(350, 9_000)], &[]);
         assert_eq!(cleaned(&sync), pairs(&sync), "a sync mark comes first");
+    }
+
+    #[test]
+    fn spoiled_ends_do_not_hide_a_remote() {
+        let mut rng = Rng(11);
+        let mut hidden = 0;
+        for _ in 0..200 {
+            let mut pulses = noise(&mut rng, 14, 300.0);
+            pulses.extend_from_slice(&synth_pwm24_pulses(0x5A3C02, 400, 1)[..20]);
+            pulses.extend(noise(&mut rng, 14, 300.0));
+            hidden += u32::from(!burst(pulses).is_coherent());
+        }
+        assert!(hidden <= 2, "{hidden} of 200");
+
+        let mut odd = burst(noise(&mut rng, 40, 500.0));
+        assert!(!odd.is_coherent());
+        odd.is_strong = true;
+        assert!(odd.is_coherent());
+        odd.pulses.truncate(13);
+        assert!(!odd.is_coherent(), "too few marks");
     }
 
     #[test]
