@@ -70,7 +70,7 @@ Photos use UTC time, for example `20261221-101500_port_4f-idf.jpg`. The category
 - The 188×141 viewfinder preserves the picture’s proportions. At full resolution, `1X` uses all 3280×2464 pixels, `2X` the middle 1640×1232, and `4X` the middle 820×616. In Review, `1:1` maps one photo pixel to one screen pixel.
 - **Camera memory**: the camera and the HDMI desktop share 64 MiB of CMA memory. When full resolution is unavailable, `2 MP` under **Zoom** indicates a 1640×1232 sensor mode. Zoom crops that smaller frame.
 - **One app at a time**: if another app uses the camera, `Field Camera` shows `Camera busy` and tries again each second. It releases the camera when another app is in front, or when the screen is off.
-- **Sound**: voice memos are mono Opus files at 16 kHz. The app reads the headphone switch of the `ES8389` codec (`GPIO17`) before and during playback. When it plays in headphones, it disables the speaker amplifier (`GPIO24`) first.
+- **Sound**: voice memos are mono Opus files at 16 kHz. The app reads the headphone switch of the `ES8389` codec (`GPIO17`) before and during playback. The speaker amplifier (`GPIO24`) stays off when idle, turns on only while a memo plays on the speaker, and turns off again when playback stops.
 
 ## QR Scanner
 

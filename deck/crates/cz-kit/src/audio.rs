@@ -59,10 +59,8 @@ pub trait JackControl {
     fn setting(&self) -> bool;
     fn posture(&self) -> Posture;
 
-    /// For the time when nothing plays.
     fn rest(&mut self) {
-        let on = self.setting() && self.plugged() != Some(true);
-        self.set_speaker(on);
+        self.set_speaker(false);
     }
 }
 
@@ -308,6 +306,11 @@ pub fn play_pcm(
     stop: &AtomicBool,
     started: impl FnOnce(AudioOutput),
 ) -> Outcome {
+    if stop.load(Ordering::Relaxed) {
+        let mut jack = jack;
+        jack.rest();
+        return Outcome::Stopped;
+    }
     let mut guard = match AudioRouteGuard::acquire(jack) {
         Ok(guard) => guard,
         Err(why) => return why.into(),
@@ -571,7 +574,7 @@ mod tests {
         fn new(jack: &[Option<bool>], setting: bool) -> Self {
             Self(Rc::new(RefCell::new(State {
                 jack: jack.to_vec(),
-                speaker: Some(setting && jack[0] != IN),
+                speaker: Some(false),
                 stuck: false,
                 setting,
                 posture: Posture::Off,
@@ -681,18 +684,20 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_plays_to_its_end_and_leaves_the_speaker_as_the_setting_says() {
+    fn speaker_switch_is_on_only_while_playing_and_returns_to_off_at_rest() {
         for (jack, setting, log) in [
             (IN, true, ["off", "HP", "start", "stop", "off"]),
             (IN, false, ["off", "HP", "start", "stop", "off"]),
-            (OUT, true, ["on", "SPK", "start", "stop", "on"]),
-            (None, true, ["on", "SPK", "start", "stop", "on"]),
+            (OUT, true, ["on", "SPK", "start", "stop", "off"]),
+            (None, true, ["on", "SPK", "start", "stop", "off"]),
         ] {
             let f = Fake::new(&[jack], setting);
+            assert_eq!(f.0.borrow().speaker, Some(false), "amp off before stream");
             assert_eq!((f.run(), f.chunks()), (Outcome::Done, 5));
             let mut got = f.log();
             got.swap(1, 2);
             assert_eq!(got, log, "{jack:?} {setting}");
+            assert_eq!(f.0.borrow().speaker, Some(false), "amp off after stream");
         }
     }
 
@@ -717,17 +722,20 @@ mod tests {
 
     #[test]
     fn a_sound_ends_when_headphones_come_out_and_does_not_go_on_on_the_speaker() {
-        for (setting, last) in [(true, "on"), (false, "off")] {
+        for setting in [true, false] {
             let f = Fake::new(&[IN, IN, IN, IN, OUT], setting);
             assert_eq!((f.run(), f.chunks()), (Outcome::Unplugged, 2));
             let log = f.log();
-            assert_eq!(log[log.len() - 3..], ["off", "stop", last], "quiet first: {log:?}");
+            assert_eq!(log[log.len() - 3..], ["off", "stop", "off"], "quiet first: {log:?}");
+            assert_eq!(f.0.borrow().speaker, Some(false));
         }
         // They went in while the speaker played.
         let f = Fake::new(&[OUT, OUT, OUT, IN, OUT], true);
         assert_eq!((f.run(), f.chunks()), (Outcome::Unplugged, 2));
+        assert_eq!(f.0.borrow().speaker, Some(false));
         let f = Fake::new(&[IN, OUT], true);
         assert_eq!((f.run(), f.chunks()), (Outcome::Unplugged, 0), "between the checks");
+        assert_eq!(f.0.borrow().speaker, Some(false));
     }
 
     #[test]
@@ -741,10 +749,12 @@ mod tests {
 
     #[test]
     fn stop_is_heard() {
-        let f = Fake::new(&[IN], true);
+        let f = Fake::new(&[OUT], true);
+        f.0.borrow_mut().speaker = Some(true);
         let stop = AtomicBool::new(true);
         let outcome = play_pcm(f.clone(), &mut f.clone(), &[0; 99], RATE, &stop, |_| {});
         assert_eq!((outcome, f.0.borrow().heard), (Outcome::Stopped, 0));
+        assert_eq!(f.0.borrow().speaker, Some(false));
     }
 
     #[test]

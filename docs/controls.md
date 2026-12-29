@@ -146,9 +146,10 @@ Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`,
 
 ## Speaker
 
-**`Speaker`** (`Settings -> Display & Sound`) turns the built-in speaker on or off for all programs. It is `ON` until you change it, and it stays as you set it after a restart.
+**`Speaker`** (`Settings -> Display & Sound`) allows or blocks built-in speaker playback across all apps. It is `ON` until you change it, and it stays as you set it after a restart.
 
-- Headphones in the 3.5 mm jack always turn the speaker off. When you remove them, the speaker goes back to this setting.
+- The speaker amplifier stays off when idle, turns on only while audio plays on the speaker, and turns off again as soon as playback stops.
+- Headphones in the 3.5 mm jack always win over the speaker. Removing headphones during playback stops the sound and keeps the speaker off.
 - [Voice memos](camera.md#tags-and-voice-memos) and [`Radio SDR`](radio.md) never play on the speaker in `Stealth` or `Passive`, also when the setting is `ON`.
 - To make all sound quiet, also in headphones, mute `Audio Volume` with `OK`.
 

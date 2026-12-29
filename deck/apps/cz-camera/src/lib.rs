@@ -273,18 +273,28 @@ fn do_job(store: &Store, Task { job, tmp }: Task) {
 #[derive(Default)]
 struct Exit {
     engine: u32,
+    player: Option<Arc<AtomicU32>>,
     store: Option<Store>,
 }
 
 static EXIT: Mutex<Exit> = Mutex::new(Exit {
     engine: 0,
+    player: None,
     store: None,
 });
 
 fn clean_up() {
-    let Ok(exit) = EXIT.lock() else { return };
+    let Ok(mut exit) = EXIT.lock() else { return };
     if let Some(dim) = note_for_czctl("dim") {
         let _ = std::fs::remove_file(dim);
+    }
+    if let Some(player) = exit.player.take() {
+        stop_player(&player);
+        let until = Instant::now() + Duration::from_millis(250);
+        while player.load(Ordering::SeqCst) != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cz_hub::speaker::rest();
     }
     if exit.engine != 0 {
         // SAFETY: the pid is our own child's, and only `Engine::drop`, on the way out
@@ -310,7 +320,13 @@ impl Inner {
             Msg::Engine(Event::Frame(_)) if self.model.view == View::Live => self.copy_picture(),
             Msg::Engine(Event::Shown { .. }) => self.copy_picture(),
             Msg::Engine(Event::Lost { id, .. }) => drop(self.temps.remove(id)),
-            Msg::Played(_) => self.player = None,
+            Msg::Played(_) => {
+                self.player = None;
+                if let Ok(mut exit) = EXIT.lock() {
+                    exit.player = None;
+                }
+                cz_kit::system::set_background_active(false);
+            }
             _ => {}
         }
         let mut out = Vec::new();
@@ -410,14 +426,29 @@ impl Inner {
                         }
                     }
                 }
-                Effect::Play(pcm) => match start_player(&pcm) {
-                    Ok(player) => self.player = Some(player),
-                    Err(_) => post(Msg::Played(Outcome::Failed)),
-                },
+                Effect::Play(pcm) => {
+                    if let Some(prev) = self.player.take() {
+                        stop_player(&prev);
+                    }
+                    match start_player(&pcm) {
+                        Ok(player) => {
+                            if let Ok(mut exit) = EXIT.lock() {
+                                exit.player = Some(player.clone());
+                            }
+                            cz_kit::system::set_background_active(true);
+                            self.player = Some(player);
+                        }
+                        Err(_) => post(Msg::Played(Outcome::Failed)),
+                    }
+                }
                 Effect::StopPlaying => {
                     if let Some(player) = self.player.take() {
+                        if let Ok(mut exit) = EXIT.lock() {
+                            exit.player = None;
+                        }
                         stop_player(&player);
                     }
+                    cz_kit::system::set_background_active(false);
                 }
                 Effect::Dim(on) => self.dim(on),
                 Effect::Restart => self.start_engine(),
@@ -430,7 +461,16 @@ impl Inner {
                         self.hub.push(target).map(drop).map_err(|e| e.to_string()),
                     ));
                 }
-                Effect::Quit => cz_kit::shutdown::quit(),
+                Effect::Quit => {
+                    if let Some(player) = self.player.take() {
+                        if let Ok(mut exit) = EXIT.lock() {
+                            exit.player = None;
+                        }
+                        stop_player(&player);
+                    }
+                    cz_kit::system::set_background_active(false);
+                    cz_kit::shutdown::quit();
+                }
             }
         }
     }
@@ -660,7 +700,9 @@ impl Drop for App {
             if let Some(player) = inner.player.take() {
                 stop_player(&player);
             }
+            cz_kit::system::set_background_active(false);
             if let Ok(mut exit) = EXIT.lock() {
+                exit.player = None;
                 inner.engine = None;
                 exit.engine = 0;
             }

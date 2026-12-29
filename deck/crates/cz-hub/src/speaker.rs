@@ -78,9 +78,21 @@ pub fn set_switch(on: bool) -> bool {
     amixer(&["cset", "name=Speaker Switch", if on { "on" } else { "off" }]) == Some(on)
 }
 
-/// Puts the switch as the setting says. Headphones in the jack keep it off.
 pub fn rest() -> bool {
-    set_switch(on() && plugged() != Some(true))
+    set_switch(false)
+}
+
+fn jack_stream_active(jack: &File) -> bool {
+    // SAFETY: `Es8389Jack` holds an exclusive `flock` on the jack input device while playing.
+    let rc = unsafe { libc::flock(jack.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        unsafe {
+            libc::flock(jack.as_raw_fd(), libc::LOCK_UN);
+        }
+        false
+    } else {
+        true
+    }
 }
 
 /// The sensor in the jack. A V0.3 board has none.
@@ -120,8 +132,8 @@ fn wait_for_unplug(jack: &mut impl Read) -> io::Result<()> {
     }
 }
 
-/// Keeps the speaker as the setting says, from the start and after headphones came out. It
-/// returns when the sound card or the sensor is not there.
+/// Keeps the speaker amplifier off at idle from boot and after headphones are unplugged (when
+/// the kernel jack driver turns `Speaker Switch` on by itself).
 pub fn follow() {
     // The switch gets the state of the last shutdown first.
     let restored = Path::new("/run/systemd/units/invocation:alsa-restore.service");
@@ -133,12 +145,15 @@ pub fn follow() {
             }
             thread::sleep(Duration::from_secs(1));
         }
-        rest();
-        let Ok(mut jack) = open_jack() else { return };
+        let Ok(mut jack) = open_jack() else {
+            rest();
+            return;
+        };
+        if !jack_stream_active(&jack) {
+            rest();
+        }
         while wait_for_unplug(&mut jack).is_ok() {
-            if !on() {
-                set_switch(false);
-            }
+            rest();
         }
         thread::sleep(Duration::from_secs(1));
     }

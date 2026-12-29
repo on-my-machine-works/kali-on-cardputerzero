@@ -2,11 +2,22 @@
 //! camera, it ends the sound and puts the speaker back.
 
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use cz_hub::speaker;
 use cz_kit::audio::{play_pcm, Es8389Jack, Outcome, PwCat};
 
 use crate::voice::RATE;
+
+fn parent_hidden(ppid: u32) -> bool {
+    if ppid <= 1 || std::env::var_os("FLIPCTL_HOSTED").is_none() {
+        return false;
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .is_some_and(|dir| PathBuf::from(dir).join(format!("hidden-{ppid}")).exists())
+}
 
 /// The player process: the memo comes in on stdin. Where it plays and the outcome go out.
 pub fn player() {
@@ -14,8 +25,8 @@ pub fn player() {
     extern "C" fn on_signal(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
     }
-    // SAFETY: the handler only sets a flag. In a session of its own, the process is not
-    // in the group that czctl kills with the app.
+    // SAFETY: `getppid` has no preconditions; the handler only sets an atomic flag.
+    let ppid = unsafe { libc::getppid() as u32 };
     unsafe {
         libc::setsid();
         for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
@@ -35,6 +46,16 @@ pub fn player() {
         let _ = io::copy(&mut io::stdin(), &mut io::sink());
         STOP.store(true, Ordering::Relaxed);
     });
+    std::thread::spawn(move || {
+        while !STOP.load(Ordering::Relaxed) {
+            if parent_hidden(ppid) {
+                speaker::set_switch(false);
+                STOP.store(true, Ordering::Relaxed);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    });
     let outcome = match (read, Es8389Jack::open()) {
         (Ok(()), Ok(jack)) => {
             let mut player = PwCat::new(RATE);
@@ -42,6 +63,7 @@ pub fn player() {
         }
         _ => Outcome::Failed,
     };
+    speaker::rest();
     say(Outcome::ALL
         .iter()
         .find(|(o, _)| *o == outcome)

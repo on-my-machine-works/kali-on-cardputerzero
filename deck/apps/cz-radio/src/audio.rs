@@ -386,12 +386,18 @@ pub fn emergency_stop() {
             }
         }
         let (lock, cv) = &*a.done;
-        let Ok(finished) = lock.lock() else { return };
-        let wait = cv.wait_timeout_while(finished, Duration::from_millis(450), |done| !*done);
-        // The worker puts the speaker back, unless this process ends first.
-        if wait.is_ok_and(|(_, late)| late.timed_out()) {
+        let Ok(finished) = lock.lock() else {
+            if !cz_runner::fixture_mode() {
+                speaker::rest();
+            }
+            return;
+        };
+        let _ = cv.wait_timeout_while(finished, Duration::from_millis(450), |done| !*done);
+        if !cz_runner::fixture_mode() {
             speaker::rest();
         }
+    } else if !cz_runner::fixture_mode() {
+        speaker::rest();
     }
 }
 
@@ -497,22 +503,17 @@ impl AudioWorker {
                 return;
             }
 
-            let Ok(jack) = Es8389Jack::open() else {
+            let Ok(mut jack) = Es8389Jack::open() else {
                 on_done(StreamOutcome::RefusedHardware, None);
                 return;
             };
-            let mut guard = match AudioRouteGuard::acquire(jack) {
-                Ok(g) => g,
-                Err(reason) => {
-                    on_done(reason, None);
-                    return;
-                }
-            };
-            if guard.output() != cfg.output {
-                let output = guard.output();
-                let pct = AudioConfig { output, ..cfg }.volume_pct();
-                volume_pct.store(pct, Ordering::Relaxed);
+            use cz_kit::audio::JackControl as _;
+            if let Err(reason) = choose_output(jack.plugged(), jack.setting(), jack.posture()) {
+                jack.rest();
+                on_done(reason, None);
+                return;
             }
+            jack.rest();
 
             let args = cfg.rtl_fm_args(dev_idx);
             let mut rtl = match Command::new("rtl_fm")
@@ -525,8 +526,6 @@ impl AudioWorker {
             {
                 Ok(c) => c,
                 Err(e) => {
-                    guard.mark_drained();
-                    drop(guard);
                     on_done(StreamOutcome::Failed, Some(format!("rtl_fm: {e}")));
                     return;
                 }
@@ -534,8 +533,6 @@ impl AudioWorker {
 
             let Some(rtl_stdout) = rtl.stdout.take() else {
                 kill_and_reap(&mut rtl, true);
-                guard.mark_drained();
-                drop(guard);
                 on_done(StreamOutcome::Failed, Some("rtl_fm stdout unavailable".into()));
                 return;
             };
@@ -565,8 +562,6 @@ impl AudioWorker {
                 Ok(c) => c,
                 Err(e) => {
                     kill_and_reap(&mut rtl, true);
-                    guard.mark_drained();
-                    drop(guard);
                     on_done(StreamOutcome::Failed, Some(format!("pw-cat: {e}")));
                     return;
                 }
@@ -575,11 +570,24 @@ impl AudioWorker {
             let Some(pw_stdin) = pw.stdin.take() else {
                 kill_and_reap(&mut pw, false);
                 kill_and_reap(&mut rtl, true);
-                guard.mark_drained();
-                drop(guard);
                 on_done(StreamOutcome::Failed, Some("pw-cat stdin unavailable".into()));
                 return;
             };
+
+            let mut guard = match AudioRouteGuard::acquire(jack) {
+                Ok(g) => g,
+                Err(reason) => {
+                    kill_and_reap(&mut pw, false);
+                    kill_and_reap(&mut rtl, true);
+                    on_done(reason, None);
+                    return;
+                }
+            };
+            if guard.output() != cfg.output {
+                let output = guard.output();
+                let pct = AudioConfig { output, ..cfg }.volume_pct();
+                volume_pct.store(pct, Ordering::Relaxed);
+            }
 
             if let Ok(mut slot) = ACTIVE_ABORT.lock() {
                 if let Some(a) = slot.as_mut() {

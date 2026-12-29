@@ -105,6 +105,9 @@ impl Inner {
         JOB_GEN.fetch_add(1, Ordering::AcqRel);
         if let Some(mut aw) = self.audio_worker.take() {
             aw.stop_and_wait();
+            if !cz_runner::fixture_mode() {
+                speaker::rest();
+            }
         }
         if let Some(job) = self.active_job.take() {
             self.ending = Some(job.end());
@@ -280,7 +283,9 @@ impl Inner {
                 Effect::SetSpeaker(on) => match speaker::save(on) {
                     Ok(()) if cz_runner::fixture_mode() => {}
                     Ok(()) => {
-                        speaker::rest();
+                        if !on || self.audio_worker.is_none() {
+                            speaker::rest();
+                        }
                     }
                     Err(err) => {
                         self.model.toast = cz_kit::fit(&format!("Not saved: {err}"), 44);
@@ -356,7 +361,6 @@ impl App {
         ui.global::<DeckChrome>().set_app_title(TITLE.into());
 
         if !cz_runner::fixture_mode() {
-            // An app that was killed can have left the speaker off.
             speaker::rest();
         }
         let posture = cz_kit::audio::current_posture();
