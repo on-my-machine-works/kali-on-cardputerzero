@@ -28,6 +28,7 @@ struct Inner {
     jobs: Vec<Job>,
     mtr: Option<Job>,
     toast_timer: slint::Timer,
+    posture_timer: slint::Timer,
     shown_toast: String,
     _watch: Option<cz_hub::Watcher>,
 }
@@ -55,9 +56,57 @@ fn deliver(msg: Msg) {
 }
 
 impl Inner {
-    fn render(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return };
+    fn sync_background(&mut self) {
         self.jobs.retain(Job::is_running);
+        if self.mtr.as_ref().is_some_and(|j| !j.is_running()) {
+            self.mtr = None;
+        }
+        let active = self.model.busy() || !self.jobs.is_empty() || self.mtr.is_some();
+        cz_kit::system::set_background_active(active);
+        if active && !self.posture_timer.running() {
+            self.posture_timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), || {
+                with(|i| {
+                    if i.sync_passive() {
+                        i.render();
+                    }
+                    i.sync_background();
+                });
+            });
+        } else if !active && self.posture_timer.running() {
+            self.posture_timer.stop();
+        }
+    }
+
+    fn sync_passive(&mut self) -> bool {
+        let mut out = Vec::new();
+        let changed = self
+            .model
+            .set_passive(cz_kit::system::passive_enabled(), &mut out);
+        if !out.is_empty() {
+            self.run(out);
+        }
+        changed
+    }
+
+    fn stop_all_jobs(&mut self) {
+        self.mtr = None;
+        self.jobs.clear();
+    }
+
+    fn block_if_passive(&mut self) -> bool {
+        if !cz_kit::system::passive_enabled() {
+            return false;
+        }
+        let mut stop = Vec::new();
+        self.model.set_passive(true, &mut stop);
+        self.model.toast = "Passive: probes locked".into();
+        self.stop_all_jobs();
+        true
+    }
+
+    fn render(&mut self) {
+        self.sync_background();
+        let Some(ui) = self.ui.upgrade() else { return };
         let screen = self.model.render();
         cz_kit::apply_screen!(ui, &screen);
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
@@ -75,11 +124,15 @@ impl Inner {
         for e in effects {
             self.effect(e);
         }
+        self.sync_background();
     }
 
     fn effect(&mut self, e: Effect) {
         match e {
             Effect::Dig { gen, target, server } => {
+                if self.block_if_passive() {
+                    return;
+                }
                 let mut spec = Spec::new("dig").args(["+noall", "+answer", "+comments", "+stats", "+ttlid", "+time=3", "+tries=1"]);
                 if let Some(s) = server {
                     spec = spec.arg(format!("@{s}"));
@@ -98,6 +151,9 @@ impl Inner {
                 }));
             }
             Effect::Mtr { gen, target } => {
+                if self.block_if_passive() {
+                    return;
+                }
                 enum Ev {
                     Line(String),
                     Done(Option<String>),
@@ -139,7 +195,13 @@ impl Inner {
             Effect::StopMtr => {
                 self.mtr = None;
             }
-            Effect::Tls { gen, target } => self.tls(gen, &target),
+            Effect::StopAll => self.stop_all_jobs(),
+            Effect::Tls { gen, target } => {
+                if self.block_if_passive() {
+                    return;
+                }
+                self.tls(gen, &target);
+            }
             Effect::Publish(targets) => {
                 if let Err(e) = self.hub.push_many(targets) {
                     self.model.toast = format!("Hub: {e}");
@@ -163,7 +225,11 @@ impl Inner {
                     c.set_input_active(true);
                 }
             }
-            Effect::Quit => cz_kit::shutdown::quit(),
+            Effect::Quit => {
+                self.stop_all_jobs();
+                cz_kit::system::set_background_active(false);
+                cz_kit::shutdown::quit();
+            }
         }
     }
 
@@ -275,6 +341,7 @@ impl App {
                 jobs: Vec::new(),
                 mtr: None,
                 toast_timer: slint::Timer::default(),
+                posture_timer: slint::Timer::default(),
                 shown_toast: String::new(),
                 _watch: Some(watch),
             })
@@ -285,6 +352,7 @@ impl App {
             let search_view = with(|i| i.model.search_view()).unwrap_or(false);
             let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view }) else { return false };
             with(|i| {
+                i.sync_passive();
                 let mut out = Vec::new();
                 let handled = i.model.key(key, &mut out);
                 i.run(out);
@@ -299,6 +367,7 @@ impl App {
                 ui.global::<DeckChrome>().set_input_active(false);
             }
             with(|i| {
+                i.sync_passive();
                 let mut out = Vec::new();
                 i.model.input_accepted(&text, &mut out);
                 i.run(out);
@@ -329,6 +398,7 @@ impl App {
     /// Start querying `target` (from the command line or a test).
     pub fn query(&self, target: &str) {
         with(|i| {
+            i.sync_passive();
             let mut out = Vec::new();
             i.model.input_accepted(target, &mut out);
             i.run(out);
@@ -344,7 +414,6 @@ impl App {
     /// Re-read Passive, active interface IPv4, and the clock; re-render on change.
     pub fn tick() {
         with(|i| {
-            let passive = cz_kit::system::passive_enabled();
             i.model.now_unix = cz_hub::time::now_unix();
             let iface = cz_kit::system::default_route().map(|(n, _)| n).unwrap_or_else(|| cz_kit::system::LAN.into());
             let ip = cz_kit::system::iface_ipv4(&iface).map(|a| a.addr.to_string());
@@ -355,16 +424,17 @@ impl App {
                     c.set_iface_label(label.into());
                 }
             }
-            if passive != i.model.passive {
-                i.model.passive = passive;
+            if i.sync_passive() {
                 i.render();
             }
+            i.sync_background();
         });
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        cz_kit::system::set_background_active(false);
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = None;
@@ -385,6 +455,7 @@ pub fn run(target: Option<String>) -> Result<(), slint::PlatformError> {
         slint::Timer::single_shot(Duration::ZERO, move || {
             if w.upgrade().is_some() {
                 with(|i| {
+                    i.sync_passive();
                     let mut out = Vec::new();
                     i.model.input_accepted(&t, &mut out);
                     i.run(out);

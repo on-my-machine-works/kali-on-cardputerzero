@@ -82,6 +82,7 @@ pub enum Effect {
     Dig { gen: u64, target: String, server: Option<String> },
     Mtr { gen: u64, target: String },
     StopMtr,
+    StopAll,
     Tls { gen: u64, target: String },
     Publish(Vec<Target>),
     Save { name: String, json: String },
@@ -251,6 +252,33 @@ impl Model {
 
     pub fn busy(&self) -> bool {
         self.dns_busy || self.mtr_running || self.tls_pending > 0
+    }
+
+    pub fn set_passive(&mut self, passive: bool, out: &mut Vec<Effect>) -> bool {
+        if passive == self.passive {
+            return false;
+        }
+        self.passive = passive;
+        if passive {
+            let was_busy = self.busy();
+            if self.dns_busy {
+                self.dns_busy = false;
+                self.dns_gen = self.next_gen();
+            }
+            if self.mtr_running {
+                self.mtr_running = false;
+                self.mtr_gen = self.next_gen();
+            }
+            if self.tls_pending > 0 {
+                self.tls_pending = 0;
+                self.tls_gen = self.next_gen();
+            }
+            if was_busy {
+                self.toast("Stopped by Passive");
+                out.push(Effect::StopAll);
+            }
+        }
+        true
     }
 
     pub fn refresh_hub(&mut self, file: &HubFile) {
@@ -656,8 +684,10 @@ impl Model {
         self.picker.set_filter("");
     }
 
-    /// Apply a result. Stale generations are ignored.
     pub fn apply(&mut self, m: Msg) {
+        if self.passive && !matches!(m, Msg::Saved(_)) {
+            return;
+        }
         match m {
             Msg::Dns { gen, result } if gen == self.dns_gen => {
                 self.dns_busy = false;
@@ -1340,6 +1370,47 @@ mod tests {
         assert_eq!(m.level(), Level::Results);
         assert_eq!(m.render().toast, "Passive: probes locked");
         assert!(press(&mut m, DeckKey::Right).is_empty());
+    }
+
+    #[test]
+    fn passive_cancels_inflight_probes_and_discards_late_completions() {
+        let mut m = model();
+        let mut out = Vec::new();
+        m.set_target(Target::new(Kind::Fqdn, "kali.org", "x", ""), &mut out);
+        let Effect::Dig { gen: dns_gen, .. } = out[0].clone() else { panic!("{out:?}") };
+        let out = press(&mut m, DeckKey::Right);
+        let Effect::Mtr { gen: mtr_gen, .. } = out[0].clone() else { panic!("{out:?}") };
+        let out = press(&mut m, DeckKey::Right);
+        let Effect::Tls { gen: tls_gen, .. } = out[0].clone() else { panic!("{out:?}") };
+        assert!(m.busy());
+
+        let mut stop_out = Vec::new();
+        assert!(m.set_passive(true, &mut stop_out));
+        assert_eq!(stop_out, vec![Effect::StopAll]);
+        assert!(!m.busy());
+        assert_eq!(m.toast, "Stopped by Passive");
+
+        m.apply(Msg::Dns {
+            gen: dns_gen,
+            result: parse::parse_dig(&fx("dig_kali.org.txt")),
+        });
+        m.apply(Msg::MtrLines {
+            gen: mtr_gen,
+            lines: vec!["h 0 10.0.0.1".into(), "p 0 1200".into()],
+        });
+        m.apply(Msg::TlsSession {
+            gen: tls_gen,
+            text: "Protocol version: TLSv1.3\nCiphersuite: TLS_AES_256_GCM_SHA384\n".into(),
+        });
+        let mut resume_out = Vec::new();
+        m.set_passive(false, &mut resume_out);
+        m.apply(Msg::Dns {
+            gen: dns_gen,
+            result: parse::parse_dig(&fx("dig_kali.org.txt")),
+        });
+        assert!(m.dns.is_none());
+        assert!(m.mtr.hops().is_empty());
+        assert!(m.tls.protocol.is_none());
     }
 
     #[test]
