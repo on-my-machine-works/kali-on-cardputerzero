@@ -58,7 +58,7 @@ In the apps, a locked button shows `[LOCKED]`. The tools that you run in a termi
 | `BT/USB HID Pad` | Bluetooth | USB-C |
 | `IR Arsenal` | `Send` | `Learn` |
 | `NFC` | Reading and emulating tags, and the [`libnfc` bridge](radio.md#libnfc-tools), also from a terminal. A running action stops | Saved tags |
-| `Sub-GHz Scout`, `LoRa Inspector` | Transmitting | Receiving |
+| `Sub-GHz Scout`, `LoRa Inspector` | Transmitting. A running replay stops | Receiving |
 | `Mesh` | The Meshtastic service, `Setup`, and a change of the region. `Passive` stops the service, and you start it again yourself later | Reading saved messages, and seeing the region |
 | `Wardrive` | Active scans, the Bluetooth scan, and the handshake capture | The Wi-Fi scan, which then only listens |
 | `Radio SDR` | The `IQ Server` on Wi-Fi and Ethernet | Receiving |

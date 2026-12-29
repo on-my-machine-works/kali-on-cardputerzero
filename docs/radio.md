@@ -8,7 +8,7 @@ These apps receive radio signals with a USB dongle or with a Cap on the 14-pin h
 | :--- | :--- | :--- |
 | [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, sweeps a band, plays FM, airband, and NBFM audio in headphones or speaker, and streams radio samples to a computer |
 | [`NFC`](#nfc) | Cap CC1101 + NFC | Reads full NTAG, MIFARE Classic, and Type 4 tags, saves and converts dumps, emulates NTAG, Ultralight, and Type 4 tags and card UIDs, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
-| [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live spectrum, FSK packets, and ASK/OOK pulse profiles with offline `rtl_433` decoding at 315, 433, 868, and 915 MHz |
+| [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live spectrum, FSK packets, and ASK/OOK pulse profiles with offline `rtl_433` decoding at 315, 433, 868, and 915 MHz, and replays captures |
 | [`GNSS & Time`](#gnss--time) | Cap LoRa-1262 | Shows your position and satellites, and sets the clock |
 | [`Mesh`](#mesh) | Cap LoRa-1262, or a USB Meshtastic node | Sends and receives Meshtastic messages, and saves node and chat logs |
 | [`Wardrive`](#wardrive) | Built-in Wi-Fi and Bluetooth. GPS from the Cap LoRa-1262 is optional | Records the Wi-Fi networks and Bluetooth LE devices near you, with positions |
@@ -43,6 +43,20 @@ The `Setup` page also has a `Demo` key. It opens the app with sample data, so yo
 Press **`?`** in any of these apps for a short help page. To check the Cap from a terminal, run `cz-cap probe`.
 
 Only one app at a time can use the radio of a Cap. If another app holds it, the `Setup` page tells you to close that app.
+
+## See a Long Row in Full
+
+A long value ends at the edge of the screen. Select its row, and press `Enter` to see all of it in a window. The window shows bytes as hex and as text, with `??` for bytes that were not read.
+
+| App | Where `Enter` opens the window |
+| :--- | :--- |
+| `Radio SDR` | An open `ISM Sniff` event, and the rows of `IQ Server` |
+| `NFC` | The rows of `Raw` and `Bridge`, and `Content` and `Security` on the tag page |
+| `Sub-GHz Scout` | An open packet or pulse burst, and the rows of `Adv` below `Preset` |
+| `Mesh` | An open node, and the rows of `Adv` |
+| `LoRa Inspector` | An open packet, and the rows of `Adv` without `< >` |
+
+Up and Down move one line. Left and Right, or Page Up and Page Down, move seven lines. `Enter` or `Esc` closes the window.
 
 ## Radio SDR
 
@@ -91,7 +105,7 @@ The server listens on one address only. It has no password, so anyone who can re
    - **MIFARE Classic**: the app tests a built-in list of standard public keys across Mini, 1K, and 4K cards, reports readable sector coverage (`N/M sectors`), and decodes MAD NDEF data when present. Locked bytes save as `??`.
    - **ISO-DEP Type 4**: the app selects the NFC Forum NDEF application (`D2760000850101`), reads the Capability Container and NDEF file (up to 4 KB), and falls back to ATS and UID details on non-NDEF smartcards.
    - **NDEF records**: the app decodes URL, text, and Wi-Fi Simple Configuration (`application/vnd.wfa.wsc`) records. Left and Right step through all records on the tag.
-3. Press `Enter` on the tag page (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block.
+3. Press `Enter` on one of the other rows of the tag page (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block.
 4. Press `8` (`Save`) to write a `.nfc` dump.
 
 `Saved` lists `.nfc`, `.mfd`, and `.ndef` files from `~/captures/cz-nfc` (or `/run/user/1000/cz-loot/cz-nfc` while the vault is locked). To convert dumps in a terminal, run `cz-cap nfc-convert <input> <output>` between `.nfc`, `.mfd`, and `.ndef`.
@@ -152,14 +166,34 @@ The app opens on the live spectrum.
 
 - Left and Right (or `6` `Band`) change the band. **Whip** under the graph names the antenna to connect: 315, 433, or 868/915 MHz.
 - Up and Down move the squelch line. The app ignores weaker signals. It starts at -78 dBm.
-- `5` (`Packets`) lists captured FSK packets or ASK/OOK pulse bursts. `Enter` opens one, `5` (`QR`) shows a compact summary QR code, and `8` (`Save`) keeps the capture.
+- `5` (`Packets`) lists captured FSK packets or ASK/OOK pulse bursts. `Enter` opens one, `5` (`QR`) shows a compact summary QR code, and `8` (`Save`) keeps the capture. On the QR page, `6` (`ToHub`) sends the capture to the target list.
+- In `Packets`, `6` (`Saved`) opens [saved captures](#replay-a-capture), and Left and Right change the band.
 - `7` (`Adv`) shows the radio values. `8` (`Preset`) selects `2FSK 4.8k`, `GFSK 38k`, `2FSK 100k`, or `OOK Async` (you can also press `5` `OOK` in `Packets`).
 
-In `OOK Async` mode, the CC1101 captures asynchronous pulse timings on `GPIO15` (`GDO0`) while `14P Cap UART` is `OFF`. A burst starts when the signal is above the squelch line and at least 8 dB above the noise, and ends when the signal stops. For each burst, the app computes pulse count, burst duration, base short pulse `Te` in microseconds, encoding (`PWM ~1:3`, `PWM ~1:2`, `Manchester`, or `Raw OOK`), 24-bit fixed-code hex words, and a logic timing strip. It also runs `/usr/bin/rtl_433 -r` offline with a 2-second timeout to decode weather sensors, tire sensors, door sensors, and remotes without a USB SDR dongle. Saving an OOK burst writes both `.ook` and `.sub` files. `OOK Async` only receives and never replays or transmits raw pulses.
+In `OOK Async` mode, the CC1101 captures asynchronous pulse timings on `GPIO15` (`GDO0`) while `14P Cap UART` is `OFF`. A burst starts when the signal is above the squelch line and at least 8 dB above the noise, and ends when the signal stops. For each burst, the app computes pulse count, burst duration, base short pulse `Te` in microseconds, encoding (`PWM ~1:3`, `PWM ~1:2`, `Manchester`, or `Raw OOK`), 24-bit fixed-code hex words, and a logic timing strip. It also runs `/usr/bin/rtl_433 -r` offline with a 2-second timeout to decode weather sensors, tire sensors, door sensors, and remotes without a USB SDR dongle. Saving an OOK burst writes both `.ook` and `.sub` files.
 
 The app keeps only bursts with a clear pulse pattern, because noise also makes pulses. To see every burst, open `Adv`, and press `5` (`OOK Gate`) until it shows `Raw All`. In a terminal, `cz-deck --subghz --ook-once --raw` does the same.
 
-The app only receives until you arm the transmitter on an FSK preset. To send a test packet, open `Adv`, press `6` (`TX Gate`), make sure that the correct antenna is connected, and press `8` (`Confirm`). Then `6` (`Beacon`) sends one diagnostic packet. If you change the band or switch to `OOK Async`, the transmitter is off again.
+The app only receives until you confirm the antenna. If you change the band or switch to `OOK Async`, the transmitter is off again.
+
+### Replay a Capture
+
+1. Open a packet or a pulse burst in `Packets`. To use a file, press `6` (`Saved`) there, and open the file.
+2. Press `6` (`Replay`).
+3. If the app asks for the antenna, connect the one on the screen, and press `8` (`Confirm`).
+
+The app sends the capture one time, on the frequency of the capture, and then receives again. The top of the screen shows the result. If something stops the transmission, `Adv` shows why in its log.
+
+- **FSK packets**: the app sends packets of up to 61 bytes with their own preset.
+- **Pulse bursts**: the app sends the pulses in steps of 25 microseconds, so shorter details are lost. It sends at most 1.5 seconds, and tells you if it left out the rest.
+- **Files**: `Saved` lists `.ook`, `.sub`, and `.json` files of up to 256 KB from the folder of the app. A `.sub` file must have the type `RAW` and an OOK preset. The app skips the FSK parts of an `.ook` file.
+- `Passive` locks `Replay` and stops a running transmission.
+
+Many remote controls use a code that changes each time. A replay does not work with them.
+
+### Send a Test Packet
+
+`Test Ping` sends one short packet, so that you can check the radio and the antenna with a second receiver. It does not use your captures. Open `Adv`, press `6` (`TX Gate`), connect the antenna on the screen, and press `8` (`Confirm`). Then press `6` (`Test Ping`).
 
 ## GNSS & Time
 
@@ -197,7 +231,8 @@ For a region that is not in the list, use a Meshtastic client, as in the [Meshta
 - Left and Right change between `Chat`, `Nodes`, and `Alert Pipe`.
 - `Enter` on a message shows its full text, the sender, the time, and the signal. `5` (`QR`) shows it as a QR code.
 - `8` (`Msg`) sends a message that you type, a check-in, or your GPS position.
-- `5` (`Save`) in `Nodes` (or `6` `Save` on a node page, `7` `Save` on `Adv`) writes the active region, heard nodes, and recent chat messages to a `.jsonl` file in `~/captures/cz-mesh` (or `/run/user/1000/cz-loot/cz-mesh` while the vault is locked). On a node page or `Adv`, `QR` shows a summary QR code.
+- `5` (`Save`) in `Nodes` (or `6` `Save` on a node page, `7` `Save` on `Adv`) writes the active region, heard nodes, and recent chat messages to a `.jsonl` file in `~/captures/cz-mesh` (or `/run/user/1000/cz-loot/cz-mesh` while the vault is locked). On a node page, `5` (`QR`) shows a summary QR code.
+- `6` (`Stop Svc`) in `Adv` stops the Meshtastic service, so that another app can use the radio. This also works in `Passive`. The app then shows the `Setup` page, where `8` (`Start`) starts the service again.
 - The app keeps the last 64 messages and 128 nodes in `mesh_history.jsonl`, and shows them again when you open it. While the vault is locked, this file is only in RAM. When you unlock the vault, the app adds it to the history in `~/captures/cz-mesh`. An engagement session does not change this place.
 - `Alert Pipe` sends a mesh message when `Wardrive` finds a device from your [watchlist](#wardrive). It sends at most one message each minute, and it does not repeat the same alert for five minutes.
 
@@ -251,7 +286,12 @@ In [`Stealth`](security.md#stealth-passive-and-web-kvm), the survey only listens
 - Saving writes both a Wireshark `DLT_LORATAP` (`.pcap`) file and a `.jsonl` log, so Wireshark and `tshark` dissect `0x34` frames automatically with the built-in `lorawan` dissector.
 - `7` (`Adv`) shows the radio values and raw bytes, where `7` (`Hop`) changes the hop plan (`Off`, `Mesh US915`, `Mesh EU868`, `LoRaWAN US915`, `LoRaWAN EU868`). A hop plan automatically disarms `Link Ping Test` TX.
 
-If `meshtasticd` uses the radio, the `Setup` page shows `Pause`. It stops the service so that you can listen. The app only receives until you confirm the antenna with `Arm TX` on the `Adv` page.
+If `meshtasticd` uses the radio, the `Setup` page gives you two choices:
+
+- `8` (`Takeover`) stops the service while you use `LoRa Inspector`. The top of the screen shows `[MESH PAUSED]`, and the service starts again when you leave the app. If `Passive` is on at that time, the service stays off.
+- `5` (`StopMesh`) stops the service, and it stays off after you leave.
+
+The app only receives until you confirm the antenna with `Arm TX` on the `Adv` page.
 
 ## Where the Files Go
 
