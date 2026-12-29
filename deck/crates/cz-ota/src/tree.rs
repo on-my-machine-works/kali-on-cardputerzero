@@ -18,6 +18,7 @@ pub const NEW_DEFAULTS: &str = "last-cz-new.list";
 /// The `.cz-save` files of all updates.
 pub const SAVED: &str = "saved-configs.list";
 pub const PRESENT: &str = "FILELIST.present";
+pub const STOCK: &str = "ADDED.files";
 pub const ADDED: &str = "NEWLY_ADDED.list";
 pub const OLD_RECORD: &str = "PREV_INSTALLED.files";
 
@@ -179,8 +180,28 @@ pub fn restore(ota: &Updater, backup: &Path) -> Result {
         }
         keep_first(place(&from, &to), &to);
     }
+    // Older updaters already wrote the new hashes to installed.files.
+    let stock = configs::parse_record(&files::text(backup.join(STOCK)));
     for rel in plan::read_list(&backup.join(ADDED)) {
-        let _ = fs::remove_file(ota.at(&rel));
+        let path = ota.at(&rel);
+        let remove = || -> io::Result<()> {
+            let restored_elsewhere = rel == "etc/chromium.d/50-cz-lowram"
+                && !path.is_symlink() && is_same_file(&path, &ota.at("etc/chromium.d/zz-cz-lowram"));
+            if !restored_elsewhere && rel.starts_with("etc/") && configs::exists(&path) {
+                let hash = stock.get(&rel).or_else(|| record.get(&rel)).and_then(|s| s.hash.as_ref());
+                if let Some(hash) = hash {
+                    let meta = path.symlink_metadata()?;
+                    if (!meta.is_file() && !meta.is_symlink()) || configs::hash(&path)? != *hash {
+                        eprintln!("Keeping edited /{rel}");
+                        return Ok(());
+                    }
+                } else if TRACKED.contains(&rel.as_str()) {
+                    return Ok(());
+                }
+            }
+            files::remove(&path)
+        };
+        keep_first(remove(), &path);
     }
 
     let record: PathBuf = ota.state(plan::RECORD);

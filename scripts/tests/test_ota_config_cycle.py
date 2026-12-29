@@ -381,14 +381,15 @@ class DirtyConfigCycleTests(unittest.TestCase):
         self.bash(functions(INSTALLER, "install_m5ioe1_backlight_fix") + 'install_m5ioe1_backlight_fix "$CZ_OTA_ROOT"\n')
         before = self.device.snapshot()
         self.assertIn(b"python3", before[conf])
-        native = b"[Service]\nExecStartPre=-+/usr/bin/cz-sys backlight-off-level\n"
+        native = (b'[Service]\nExecStartPre=-+/bin/sh -c "if test -x /usr/bin/cz-sys; then exec '
+                  b'/usr/bin/cz-sys backlight-off-level; else exec /usr/bin/python3 /usr/lib/czctl/m5ioe1-bl-init.py; fi"\n')
         for name, update in {"v0.13": self.update_from_v013, "new": lambda: self.update_from_new(self.new)}.items():
             with self.subTest(updater=name):
                 update()
                 self.update_from_new({**self.new, "usr/bin/x": name.encode()})
                 after = self.device.snapshot()
                 self.assertEqual(after[conf], native)
-                self.assertNotIn(script, after)
+                self.assertEqual(after[script], before[script])
                 # To the release before, which has cz-sys too.
                 self.roll_back()
                 self.assertEqual(self.device.snapshot()[conf], native)
@@ -415,6 +416,36 @@ class DirtyConfigCycleTests(unittest.TestCase):
                 self.write(conf, start)
             self.device.install(self.new, self.new_links, full=True)
             self.assertEqual(self.device.snapshot().get(conf), start)
+
+    def test_rollback_keeps_new_edits_and_removes_new_listener(self):
+        unit = f"{SYSTEMD}/cz-mesh-listen.service"
+        link = f"{SYSTEMD}/meshtasticd.service.wants/cz-mesh-listen.service"
+        config = "etc/umtprd/umtprd.conf"
+        files = {**self.new, unit: b"[Service]\n", config: b"stock\n"}
+        self.update_from_new(files, {link: "/" + unit})
+        self.assertTrue((self.root / link).is_symlink())
+        self.device.program("systemctl", 'echo "systemctl $*" >> "$LOG"\n'
+                            'case "$*" in *is-active*cz-mesh-listen.service) exit 0;; *is-active*) exit 3;; esac')
+        self.write(config, b"mine\n")
+        self.roll_back()
+        self.assertEqual((self.root / config).read_bytes(), b"mine\n")
+        self.assertFalse((self.root / link).is_symlink())
+        self.assertFalse((self.root / unit).exists())
+        self.assertIn("systemctl stop cz-mesh-listen.service", self.device.log_file.read_text())
+        self.update_from_new(files, {link: "/" + unit})
+        (self.root / link).unlink()
+        self.update_from_new(files, {link: "/" + unit})
+        self.assertFalse((self.root / link).is_symlink())
+
+    def test_failed_backlight_restore_keeps_backups(self):
+        self.update_from_new(self.new)
+        saved = self.state / "migrations/backlight-init"
+        saved.mkdir(parents=True)
+        conf = saved / "10-m5ioe1-backlight.conf"
+        conf.write_bytes(b"[Service]\n")
+        self.assertNotEqual(self.device.run("rollback").returncode, 0)
+        self.assertTrue(conf.is_file())
+        self.assertTrue((self.state / "rollback/prev.tar.gz").is_file())
 
     def test_both_ways_to_install_have_the_backlight_hook(self):
         for script in (BUILD_OTA, REPO / "scripts/deploy-live.sh"):

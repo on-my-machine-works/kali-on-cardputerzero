@@ -303,7 +303,8 @@ fn back_up(ota: &Updater, plan: &Plan) -> Result {
     fs::write(lists.join(PRESENT), text(&plan.present)).map_err(at(&lists))?;
     fs::write(lists.join(ADDED), text(&plan.added)).map_err(at(&lists))?;
     let mut tar = run::command(&["tar", "-cf", "-", "-C"]);
-    tar.arg(&lists).args([PRESENT, ADDED]);
+    fs::write(lists.join(tree::STOCK), &plan.added_hashes).map_err(at(&lists))?;
+    tar.arg(&lists).args([PRESENT, ADDED, tree::STOCK]);
     let record = ota.state(plan::RECORD);
     if record.is_file() {
         fs::copy(&record, lists.join(OLD_RECORD)).map_err(at(&lists))?;
@@ -591,8 +592,26 @@ fn restore(ota: &Updater) -> Result {
         let _ = fs::remove_dir_all(&backup);
         return Err(Stop(1, format!("Cannot unpack {}", archive.display())));
     }
-    let restored = tree::restore(ota, &backup);
-    put_back_backlight_init(ota);
+    let is_new = |unit: &str| {
+        let added = plan::read_list(&backup.join(ADDED));
+        added.contains(&format!("etc/systemd/system/{unit}"))
+    };
+    if is_new("cz-desktop.service") {
+        let units = [
+            "cz-desktop-vnc.service",
+            "cz-desktop.service",
+            "cz-desktop-deps.service",
+        ];
+        quiet(&["systemctl", "stop", units[0], units[1], units[2]]);
+    }
+    let listener = "cz-mesh-listen.service";
+    if is_new(listener) && quiet(&["systemctl", "is-active", "--quiet", listener])
+        && !quiet(&["systemctl", "stop", listener])
+    {
+        return Err(Stop(1, "Cannot stop the Mesh listener".into()));
+    }
+    tree::restore(ota, &backup)?;
+    put_back_backlight_init(ota)?;
 
     let put_back = |name: &str, to: PathBuf| {
         let text = files::text(folder.join(name));
@@ -610,21 +629,9 @@ fn restore(ota: &Updater) -> Result {
         let _ = fs::remove_file(ota.state("migrations/v014-conffile-rescue.done"));
     }
     let _ = fs::remove_file(ota.state(SETUP_FAILED));
-    let is_new = |unit: &str| {
-        let added = plan::read_list(&backup.join(ADDED));
-        added.contains(&format!("etc/systemd/system/{unit}"))
-    };
-    if is_new("cz-desktop.service") {
-        let units = [
-            "cz-desktop-vnc.service",
-            "cz-desktop.service",
-            "cz-desktop-deps.service",
-        ];
-        quiet(&["systemctl", "stop", units[0], units[1], units[2]]);
-    }
-    let _ = fs::remove_dir_all(&backup);
-    let done = restored.and(release).and(list);
+    let done = release.and(list);
     if done.is_ok() {
+        let _ = fs::remove_dir_all(&backup);
         for name in ["prev.tar.gz", "prev.cz-release", "prev.installed.list"] {
             let _ = fs::remove_file(folder.join(name));
         }
@@ -636,10 +643,10 @@ fn restore(ota: &Updater) -> Result {
 
 /// Our update replaced two files of the installer that start Python with one start of `cz-sys`.
 /// A release without `cz-sys` needs them again.
-fn put_back_backlight_init(ota: &Updater) {
+fn put_back_backlight_init(ota: &Updater) -> Result {
     let saved = ota.state("migrations/backlight-init");
     if !saved.is_dir() || ota.at("usr/bin/cz-sys").exists() {
-        return;
+        return Ok(());
     }
     for (name, folder) in [
         (
@@ -648,9 +655,12 @@ fn put_back_backlight_init(ota: &Updater) {
         ),
         ("m5ioe1-bl-init.py", "usr/lib/czctl"),
     ] {
-        let _ = tree::place(&saved.join(name), &ota.at(folder).join(name));
+        let from = saved.join(name);
+        let to = ota.at(folder).join(name);
+        let contents = fs::read(&from).map_err(at(&from))?;
+        files::rewrite(&to, &contents, 0o644).map_err(at(&to))?;
     }
-    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(&saved).map_err(at(&saved))
 }
 
 fn reload_system(ota: &Updater) {

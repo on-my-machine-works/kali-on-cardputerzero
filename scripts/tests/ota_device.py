@@ -132,7 +132,7 @@ class Device:
         """What the backup has, and what a rollback removes."""
         with tarfile.open(self.state / "rollback/prev.tar.gz") as tar:
             lists = [tar.extractfile(name).read().decode().splitlines() for name in ("FILELIST.present", "NEWLY_ADDED.list")]
-            names = [n for n in tar.getnames() if n not in ("FILELIST.present", "NEWLY_ADDED.list", "PREV_INSTALLED.files")]
+            names = [n for n in tar.getnames() if n not in ("FILELIST.present", "NEWLY_ADDED.list", "ADDED.files", "PREV_INSTALLED.files")]
         assert names == lists[0], (names, lists[0])
         return lists[0], lists[1]
 

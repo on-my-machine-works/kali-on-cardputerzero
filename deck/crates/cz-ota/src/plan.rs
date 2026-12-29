@@ -23,6 +23,7 @@ pub struct Plan {
     /// What is there now and is going to be replaced or removed.
     pub present: Vec<String>,
     pub added: Vec<String>,
+    pub added_hashes: String,
 }
 
 pub fn read_list(path: &Path) -> Vec<String> {
@@ -94,11 +95,18 @@ impl Plan {
         let is_there = |rel: &String| configs::exists(&ota.at(rel));
         let (old, added): (Vec<_>, Vec<_>) = written.into_iter().partition(is_there);
         present.extend(old);
+        let mut added_hashes = String::new();
+        for rel in added.iter().filter(|rel| rel.starts_with("etc/")) {
+            if let Some(entry) = hashes.get(rel.as_str()) {
+                added_hashes += &format!("{entry}\t0\t0\t{rel}\n");
+            }
+        }
         Ok(Plan {
             changed,
             total: list.len(),
             present: present.into_iter().collect(),
             added,
+            added_hashes,
         })
     }
 

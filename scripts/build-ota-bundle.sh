@@ -1025,7 +1025,7 @@ systemctl --no-block start cz-hdmi-hotplug.service 2>/dev/null || true
 systemctl --no-block start cz-desktop-deps.service 2>/dev/null || true
 systemctl --no-block start cz-zcompdump.service 2>/dev/null || true
 # meshtasticd starts it from now on, but can be running already.
-if systemctl is-active --quiet meshtasticd.service; then
+if systemctl is-active --quiet meshtasticd.service && systemctl is-enabled --quiet cz-mesh-listen.service; then
     systemctl --no-block restart cz-mesh-listen.service || true
 fi
 sysctl --system >/dev/null 2>&1 || sysctl -qw "net.ipv4.ping_group_range=0 2147483647" 2>/dev/null || true
@@ -1194,6 +1194,8 @@ install -m 644 "$REPO_ROOT/overlays/systemd/cz-zcompdump.service" "$PAYLOAD/etc/
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-board.service" "$PAYLOAD/etc/systemd/system/cz-board.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-ui-ensure.service" "$PAYLOAD/etc/systemd/system/cz-ui-ensure.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-vault-shutdown.service" "$PAYLOAD/etc/systemd/system/cz-vault-shutdown.service"
+install -d -m 755 "$PAYLOAD/etc/systemd/system/meshtasticd.service.wants"
+ln -sfn /etc/systemd/system/cz-mesh-listen.service "$PAYLOAD/etc/systemd/system/meshtasticd.service.wants/cz-mesh-listen.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-mesh-listen.service" "$PAYLOAD/etc/systemd/system/cz-mesh-listen.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-ssh@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-ssh@.service"
 install -m 644 "$REPO_ROOT/overlays/systemd/cz-tunnel-tor@.service" "$PAYLOAD/etc/systemd/system/cz-tunnel-tor@.service"
