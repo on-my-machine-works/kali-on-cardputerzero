@@ -2,6 +2,7 @@ pub mod bands;
 pub mod cc1101;
 pub mod ook;
 pub mod replay;
+pub mod saved;
 #[cfg(feature = "gui")]
 pub mod state;
 

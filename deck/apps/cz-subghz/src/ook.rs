@@ -36,6 +36,8 @@ pub const RTL433_BIN: &str = "/usr/bin/rtl_433";
 pub const RTL433_TIMEOUT: Duration = Duration::from_millis(1_800);
 pub const RTL433_MAX_STDOUT: usize = 65_536;
 const SUB_RAW_PAIRS_PER_LINE: usize = 256;
+/// The level of a burst from a file that has none.
+pub const NO_RSSI: i16 = i16::MIN;
 /// Much more than an event of `rtl_433` has.
 const MAX_DECODE_JSON: usize = 4_096;
 
@@ -217,6 +219,14 @@ impl OokBurst {
         }
     }
 
+    pub fn rssi_dbm(&self) -> Option<i16> {
+        (self.peak_rssi_dbm != NO_RSSI).then_some(self.peak_rssi_dbm)
+    }
+
+    pub fn rssi_label(&self) -> String {
+        self.rssi_dbm().map_or_else(|| "no level".into(), |dbm| format!("{dbm}dBm"))
+    }
+
     /// Whether the timing looks like a transmitter and not like receiver noise.
     pub fn is_coherent(&self) -> bool {
         if self.profile.te_us < MIN_TE_US {
@@ -253,14 +263,14 @@ impl OokBurst {
 
     pub fn row_subtitle(&self) -> String {
         if let Some(d) = &self.rtl433 {
-            return format!("{} · {}dBm", d.telemetry_summary(), self.peak_rssi_dbm);
+            return format!("{} · {}", d.telemetry_summary(), self.rssi_label());
         }
         format!(
-            "Te {}us · {}p {:.0}ms · {}dBm",
+            "Te {}us · {}p {:.0}ms · {}",
             self.profile.te_us,
             self.profile.pulse_count,
             self.profile.duration_ms,
-            self.peak_rssi_dbm
+            self.rssi_label()
         )
     }
 
@@ -269,7 +279,8 @@ impl OokBurst {
         struct QrSummary<'a> {
             ts: &'a str,
             freq_mhz: String,
-            rssi_dbm: i16,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            rssi_dbm: Option<i16>,
             pulses: usize,
             duration_ms: f32,
             te_us: u32,
@@ -285,7 +296,7 @@ impl OokBurst {
         let summary = QrSummary {
             ts: &self.ts,
             freq_mhz: format_mhz(self.freq_hz),
-            rssi_dbm: self.peak_rssi_dbm,
+            rssi_dbm: self.rssi_dbm(),
             pulses: self.profile.pulse_count,
             duration_ms: (self.profile.duration_ms * 10.0).round() / 10.0,
             te_us: self.profile.te_us,
@@ -586,6 +597,8 @@ impl OokProfile {
         }
         let duration_ms = (total_us as f64 / 1_000.0) as f32;
 
+        // A file can hold much more than a receiver puts in one burst, and this takes long.
+        let pulses = &pulses[..pulse_count.min(MAX_BURST_PULSES)];
         let te_us = estimate_te_us(pulses);
         let (encoding, baud_est) = classify_encoding(pulses, te_us);
         let fixed_code = extract_fixed_pwm24(pulses, te_us);
@@ -904,12 +917,12 @@ pub fn format_rtl433_ook(burst: &OokBurst) -> String {
     let _ = std::fmt::Write::write_fmt(
         &mut out,
         format_args!(
-            ";pulse data\n;version 1\n;timescale 1us\n;created {}\n;ook {} pulses\n;freq1 {}\n;centerfreq {}\n;samplerate 250000\n;range 42.1 dB\n;rssi {}.0 dB\n;snr 24.0 dB\n;noise -85.0 dB\n",
+            ";pulse data\n;version 1\n;timescale 1us\n;created {}\n;ook {} pulses\n;freq1 {}\n;centerfreq {}\n;samplerate 250000\n;range 42.1 dB\n{};snr 24.0 dB\n;noise -85.0 dB\n",
             burst.ts,
             burst.pulses.len(),
             burst.freq_hz,
             burst.freq_hz,
-            burst.peak_rssi_dbm,
+            burst.rssi_dbm().map_or_else(String::new, |dbm| format!(";rssi {dbm}.0 dB\n")),
         ),
     );
     for p in &burst.pulses {
