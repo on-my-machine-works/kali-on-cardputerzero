@@ -29,8 +29,8 @@ fn read() -> Vec<String> {
     let dirs = Dirs { run: Path::new("/run"), proc: Path::new("/proc") };
     // SAFETY: `geteuid` has no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let bridge = || flipper_ui::cap_lock::owner().is_some_and(|o| o.app == "cz-nfc");
-    dirs.find(uid, bridge, flipper_ui::desktop::socket_live)
+    let cap_owner = || flipper_ui::cap_lock::owner().map(|o| o.app);
+    dirs.find(uid, cap_owner, flipper_ui::desktop::socket_live)
 }
 
 struct Dirs<'a> {
@@ -39,12 +39,12 @@ struct Dirs<'a> {
 }
 
 impl Dirs<'_> {
-    /// `cz_nfc_has_cap` is asked only with a bridge there: to ask is to take the lock for a
+    /// `cap_owner` is asked only with a bridge there: to ask is to take the lock for a
     /// moment, and an app that starts then would find the Cap in use.
     fn find(
         &self,
         uid: u32,
-        cz_nfc_has_cap: impl FnOnce() -> bool,
+        cap_owner: impl FnOnce() -> Option<String>,
         desktop: impl FnOnce() -> bool,
     ) -> Vec<String> {
         let mut found = Vec::new();
@@ -62,7 +62,9 @@ impl Dirs<'_> {
         };
         let sharing = fs::read_to_string(self.run.join("cz-share/state"));
         add(sharing.is_ok_and(|s| ShareState::parse(&s).active().is_some()), "SHARE");
-        add(exists(&self.run.join("cz-nfc/pn532")) && cz_nfc_has_cap(), "NFC");
+        // The app, or `cz-cap nfc-bridge` in a terminal.
+        let serves = |app: String| matches!(app.as_str(), "cz-nfc" | "cz-cap");
+        add(exists(&self.run.join("cz-nfc/pn532")) && cap_owner().is_some_and(serves), "NFC");
         add(self.monitor_runs(), "MON");
         add(self.port_listens(1234), "SDR");
         let vnc = self.unit_runs("cz-desktop-vnc");
@@ -160,13 +162,15 @@ mod tests {
             fs::remove_file(self.0.join(path)).unwrap();
         }
 
-        fn find_as(&self, uid: u32, nfc: bool, desktop: bool) -> String {
+        fn find_as(&self, uid: u32, cap_owner: Option<&str>, desktop: bool) -> String {
             let (run, proc) = (self.0.join("run"), self.0.join("proc"));
-            Dirs { run: &run, proc: &proc }.find(uid, || nfc, || desktop).join(" ")
+            Dirs { run: &run, proc: &proc }
+                .find(uid, || cap_owner.map(String::from), || desktop)
+                .join(" ")
         }
 
         fn find(&self) -> String {
-            self.find_as(uid(), false, false)
+            self.find_as(uid(), None, false)
         }
     }
 
@@ -209,7 +213,7 @@ mod tests {
         symlink(r.0.join("elsewhere"), r.0.join(&status)).unwrap();
         assert_eq!(r.find(), "MESH", "a link");
         r.put(&format!("run/user/{}/cz-mesh-status.json", uid() + 1), r#"{"unread":5}"#);
-        assert_eq!(r.find_as(uid() + 1, false, false), "MESH", "the directory of another user");
+        assert_eq!(r.find_as(uid() + 1, None, false), "MESH", "the directory of another user");
     }
 
     #[test]
@@ -261,16 +265,23 @@ mod tests {
             assert_eq!(r.find(), badge, "{state}");
         }
 
-        assert_eq!(r.find_as(uid(), true, false), "", "cz-nfc has the Cap for something else");
+        assert_eq!(r.find_as(uid(), Some("cz-nfc"), false), "", "the app does something else");
         r.put("run/cz-nfc/keep", "");
         symlink("/dev/pts/9", r.0.join("run/cz-nfc/pn532")).unwrap();
-        assert_eq!(r.find_as(uid(), true, false), "NFC");
-        assert_eq!(r.find_as(uid(), false, false), "", "left by an app that was killed");
+        for (owner, badge) in [
+            (Some("cz-nfc"), "NFC"),
+            (Some("cz-cap"), "NFC"),
+            // Left by a bridge that was killed.
+            (Some("cz-subghz"), ""),
+            (None, ""),
+        ] {
+            assert_eq!(r.find_as(uid(), owner, false), badge, "{owner:?}");
+        }
         r.remove("run/cz-nfc/pn532");
 
-        assert_eq!(r.find_as(uid(), false, true), "DESK");
+        assert_eq!(r.find_as(uid(), None, true), "DESK");
         r.unit("cz-desktop-vnc");
-        assert_eq!(r.find_as(uid(), false, true), "VNC");
+        assert_eq!(r.find_as(uid(), None, true), "VNC");
     }
 
     #[cfg(feature = "slint")]
