@@ -136,12 +136,29 @@ class CzStealthTests(unittest.TestCase):
                 for line in ("wifi.cloned-mac-address=random", "ethernet.cloned-mac-address=random",
                              "connection.mdns=0", "connection.llmnr=0"):
                     self.assertIn(line, policy)
-                for key in ("net.ipv4.icmp_echo_ignore_all=1", "net.ipv6.conf.all.use_tempaddr=2",
-                            "net.ipv6.conf.default.use_tempaddr=2"):
+                for key in ("net.ipv6.conf.all.use_tempaddr=2", "net.ipv6.conf.default.use_tempaddr=2"):
                     self.assertIn(f"sysctl -qw {key}", calls)
                 self.assertIn(f"iifname {PORTS}", (self.root / "rules").read_text())
         self.assertNotIn(PORTS, self.rules("off"))
         self.assertFalse(self.policy.exists())
+
+    def test_a_ping_is_answered_over_usb_only(self):
+        ping = "net.ipv4.icmp_echo_ignore_all="
+        for mode in ("stealth", "passive"):
+            with self.subTest(mode):
+                self.assertIn(f"sysctl -qw {ping}0", self.run_tool(mode)[1])
+                lines = [line.strip() for line in (self.root / "rules").read_text().splitlines()]
+                usb = lines.index('iifname "usb*" accept')
+                drops = [lines.index(f"iifname != @shared {proto} type echo-request drop") for proto in ("icmp", "icmpv6")]
+                self.assertLess(usb, min(drops))
+                self.assertLess(max(drops), lines.index("ct state established,related accept"))
+        calls = self.run_tool("off")[1]
+        self.assertIn(f"sysctl -qw {ping}0", calls)
+        self.assertNotIn("echo-request", (self.root / "rules").read_text())
+        # Without the rules, the device answers no ping at all.
+        (self.root / "refused").write_text("table")
+        for mode, value in (("stealth", 1), ("passive", 1), ("off", 0)):
+            self.assertIn(f"sysctl -qw {ping}{value}", self.run_tool(mode, code=1)[1], mode)
 
     def test_the_iq_server_is_reachable_in_stealth_only(self):
         def opened(mode):

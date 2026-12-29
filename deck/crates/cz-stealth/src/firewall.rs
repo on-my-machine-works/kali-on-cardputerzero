@@ -14,12 +14,16 @@ const USB_PROXY: &str = "
         ip daddr 10.55.0.1 tcp dport 1080 iifname != { \"lo\", \"usb0\", \"flipusb0\" } drop
     }
 ";
-/// The port of `cz-share` passes here: its own table lets DHCP and DNS in, and drops the rest.
+/// The port of `cz-share` passes here: its own table lets DHCP, DNS and ping in, and drops the
+/// rest. A ping that runs since before the mode belongs to a connection that is established, so
+/// its rule comes first.
 const INPUT: &str = "
     chain input {
         type filter hook input priority filter - 10; policy accept;
         iifname \"lo\" accept
         iifname \"usb*\" accept
+        iifname != @shared icmp type echo-request drop
+        iifname != @shared icmpv6 type echo-request drop
         ct state established,related accept
         udp sport 67 udp dport 68 meta nfproto ipv4 accept
         udp sport 547 udp dport 546 meta nfproto ipv6 accept
@@ -113,5 +117,7 @@ mod tests {
         let stealth = of(Mode::Stealth, IQ_SERVER);
         let at = |text| stealth.find(text).unwrap();
         assert!(at("@shared accept") < at("dport 1234") && at("dport 1234") < at("\"wlan*\""));
+        assert!(at("\"usb*\" accept") < at("icmp type echo-request drop"));
+        assert!(at("icmpv6 type echo-request drop") < at("ct state established"));
     }
 }

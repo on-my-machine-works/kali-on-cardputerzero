@@ -35,6 +35,7 @@ wifi.scan-rand-mac-address=yes
 ipv4.dhcp-send-hostname=0
 ipv6.dhcp-send-hostname=0
 ";
+const NO_PING: &str = "net.ipv4.icmp_echo_ignore_all";
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 const TIME_SERVICE: &str = "systemd-timesyncd.service";
 const MESH_SERVICE: &str = "meshtasticd.service";
@@ -163,18 +164,21 @@ impl Device {
         )?;
 
         let policy = self.policy();
-        let (no_ping, tempaddr) = if mode == Mode::Off {
+        let tempaddr = if mode == Mode::Off {
             files::remove(&policy)?;
-            ("0", tempaddr::configured(&self.root))
+            tempaddr::configured(&self.root)
         } else {
             files::make_dir(&self.path("etc/NetworkManager/conf.d"), 0o755)?;
             files::rewrite(&policy, NM_POLICY.as_bytes(), 0o644)?;
-            ("1", ["2".into(), "2".into()])
+            ["2".into(), "2".into()]
         };
-        sysctl("net.ipv4.icmp_echo_ignore_all", no_ping);
         sysctl("net.ipv6.conf.all.use_tempaddr", &tempaddr[0]);
         sysctl("net.ipv6.conf.default.use_tempaddr", &tempaddr[1]);
         let is_guarded = firewall::apply(mode, &files::text(self.path("run/cz-share/state")));
+        // The rules let a ping over USB in. This setting has no ports, so it is only for when
+        // they did not load.
+        let no_ping = mode != Mode::Off && !is_guarded;
+        sysctl(NO_PING, if no_ping { "1" } else { "0" });
         if mode == Mode::Passive {
             // The Meshtastic node transmits on its own. Leaving Passive does not start it again.
             // At boot this also cancels a start that still waits.
@@ -189,7 +193,7 @@ impl Device {
         if is_guarded {
             out::line(match mode {
                 Mode::Off => "Mode: OFF (normal LAN/Wi-Fi inbound access restored; USB-C usb0 always allowed)",
-                Mode::Stealth => "Mode: STEALTH (inbound Wi-Fi/Ethernet dropped, ping silent, random association MAC armed)",
+                Mode::Stealth => "Mode: STEALTH (inbound Wi-Fi/Ethernet and ping dropped, USB-C usb0 open, random association MAC armed)",
                 Mode::Passive => "Mode: PASSIVE (Stealth, and the apps do not transmit or probe)",
             });
         }
@@ -199,24 +203,26 @@ impl Device {
     fn show(&self, mode: Mode) {
         // Reading the rules needs root. Without it, say so rather than "inactive".
         let is_root = users::euid() == 0;
-        let firewall = if !is_root && !quiet(&["sudo", "-n", "true"]) {
-            "unknown (run: sudo cz-stealth status)"
+        let unknown = "unknown (run: sudo cz-stealth status)";
+        let (firewall, mut ping) = if !is_root && !quiet(&["sudo", "-n", "true"]) {
+            (unknown, unknown)
         } else if firewall::is_active(is_root) {
-            "active (DROP unsolicited on Wi-Fi, Ethernet and modem)"
+            (
+                "active (DROP unsolicited on Wi-Fi, Ethernet and modem)",
+                "ON (replies on USB-C and shared ports only)",
+            )
         } else {
-            "inactive"
+            ("inactive", "OFF (replies)")
         };
-        let no_ping = files::first_line(Path::new("/proc/sys/net/ipv4/icmp_echo_ignore_all"));
+        let no_ping = Path::new("/proc/sys").join(NO_PING.replace('.', "/"));
+        if files::first_line(&no_ping).as_deref() == Some("1") {
+            ping = "ON (silent)";
+        }
         let pick = |on, yes, no| if on { yes } else { no };
         let lock = pick(
             mode == Mode::Passive,
             "ON (apps do not transmit or probe)",
             "OFF",
-        );
-        let ping = pick(
-            no_ping.as_deref() == Some("1"),
-            "ON (silent)",
-            "OFF (replies)",
         );
         let has_policy = self.policy().is_file();
         let mac = pick(

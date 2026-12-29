@@ -1180,6 +1180,7 @@ grep -qx 'ethernet.cloned-mac-address=random' "$policy"
 nft list chain inet cz_stealth input > /run/chain
 grep -q 'iifname "lo" accept' /run/chain
 grep -q 'iifname "usb[*]" accept' /run/chain
+grep -q 'iifname != @shared icmp type echo-request drop' /run/chain
 grep -q 'iifname .*"wlan[*]".* drop' /run/chain
 grep -q 'tcp dport 1234 socket wildcard .* accept' /run/chain
 cz-stealth passive
