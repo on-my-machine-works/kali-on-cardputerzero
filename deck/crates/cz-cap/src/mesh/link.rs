@@ -9,7 +9,8 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ const INBOX_TEXTS: usize = 64;
 const MAX_LINE: u64 = 2048;
 const MAX_INBOX: u64 = INBOX_TEXTS as u64 * MAX_LINE;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
+const CONNECT_WAIT: Duration = Duration::from_millis(300);
 
 fn euid() -> u32 {
     // SAFETY: `geteuid` has no preconditions.
@@ -481,6 +483,164 @@ struct Request {
 const ASK_WAIT: Duration = Duration::from_millis(300);
 const ANSWER_WAIT: Duration = Duration::from_secs(4);
 
+fn peer_uid(conn: &UnixStream) -> io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `conn` is a valid AF_UNIX socket descriptor and `cred`/`len` match `ucred`.
+    let rc = unsafe {
+        libc::getsockopt(
+            conn.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len as usize != std::mem::size_of::<libc::ucred>() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(cred.uid)
+}
+
+fn verify_peer_uid(conn: &UnixStream, expected_uid: u32) -> io::Result<()> {
+    if peer_uid(conn)? != expected_uid {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "foreign peer uid",
+        ));
+    }
+    Ok(())
+}
+
+fn connect_unix_timeout(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: zeroed `sockaddr_un` is valid POD.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.sun_path.len() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+        *dst = src as libc::c_char;
+    }
+
+    // SAFETY: valid AF_UNIX stream socket flags; ownership transfers immediately to `stream`.
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly created socket fd owned solely here.
+    let stream = unsafe { UnixStream::from_raw_fd(raw) };
+    let addr_len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        // SAFETY: `stream` is valid and `addr` is properly initialized to `addr_len`.
+        let rc = unsafe {
+            libc::connect(
+                stream.as_raw_fd(),
+                (&addr as *const libc::sockaddr_un).cast(),
+                addr_len,
+            )
+        };
+        if rc == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EISCONN) => break,
+            Some(libc::EINTR) => continue,
+            Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                thread::sleep((deadline - now).min(Duration::from_millis(5)));
+            }
+            Some(code) if code == libc::EINPROGRESS || code == libc::EALREADY => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                let wait_ms = (deadline - now).as_millis().min(i32::MAX as u128) as i32;
+                let mut pfd = libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: `pfd` points to a single valid `pollfd` on stack.
+                let prc = unsafe { libc::poll(&mut pfd, 1, wait_ms.max(1)) };
+                if prc == 0 {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                if prc < 0 {
+                    let perr = io::Error::last_os_error();
+                    if perr.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return Err(perr);
+                }
+                let mut so_err: libc::c_int = 0;
+                let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+                // SAFETY: `stream` is a valid socket fd and `so_err`/`len` match `c_int`.
+                let grc = unsafe {
+                    libc::getsockopt(
+                        stream.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_ERROR,
+                        (&mut so_err as *mut libc::c_int).cast(),
+                        &mut len,
+                    )
+                };
+                if grc != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if so_err == 0 {
+                    break;
+                }
+                return Err(io::Error::from_raw_os_error(so_err));
+            }
+            _ => return Err(err),
+        }
+    }
+
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
+fn write_all_bounded(conn: &UnixStream, mut bytes: &[u8], timeout: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut conn = conn;
+    while !bytes.is_empty() {
+        if Instant::now() > deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match conn.write(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn read_line(conn: &UnixStream) -> io::Result<String> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
@@ -504,15 +664,24 @@ pub struct Outbox {
 
 impl Outbox {
     pub fn open(dir: &Path) -> io::Result<Self> {
+        let uid = euid();
+        let _ = open_owned_dir_for_uid(dir, uid)?;
         let path = dir.join(OUTBOX);
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.file_type().is_socket() => {
                 return Err(ErrorKind::AlreadyExists.into())
             }
-            // Of an app that was killed, unless somebody answers.
-            Ok(_) if UnixStream::connect(&path).is_ok() => return Err(ErrorKind::AddrInUse.into()),
-            Ok(_) => fs::remove_file(&path)?,
-            Err(_) => {}
+            Ok(meta) if meta.uid() != uid => return Err(ErrorKind::PermissionDenied.into()),
+            // Of an app that was killed, unless somebody answers within CONNECT_WAIT.
+            Ok(_) => match connect_unix_timeout(&path, CONNECT_WAIT) {
+                Ok(_) => return Err(ErrorKind::AddrInUse.into()),
+                Err(e) if e.kind() == ErrorKind::TimedOut => {
+                    return Err(ErrorKind::AddrInUse.into())
+                }
+                Err(_) => fs::remove_file(&path)?,
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -527,7 +696,18 @@ impl Outbox {
 
     /// Hands each waiting text to `send` and passes on its answer.
     pub fn serve(&self, send: &mut dyn FnMut(u32, &str) -> Result<(), String>) {
+        self.serve_for_uid(euid(), send);
+    }
+
+    fn serve_for_uid(
+        &self,
+        expected_uid: u32,
+        send: &mut dyn FnMut(u32, &str) -> Result<(), String>,
+    ) {
         while let Ok((conn, _)) = self.listener.accept() {
+            if verify_peer_uid(&conn, expected_uid).is_err() {
+                continue;
+            }
             let _ = conn.set_read_timeout(Some(ASK_WAIT));
             let _ = conn.set_write_timeout(Some(ASK_WAIT));
             let Ok(line) = read_line(&conn) else {
@@ -542,7 +722,7 @@ impl Outbox {
                 Ok(()) => "ok".into(),
                 Err(why) => format!("error {}", why.replace('\n', " ")),
             };
-            let _ = (&conn).write_all(format!("{answer}\n").as_bytes());
+            let _ = write_all_bounded(&conn, format!("{answer}\n").as_bytes(), ASK_WAIT);
         }
     }
 }
@@ -564,7 +744,39 @@ fn ask_app(
     text: &str,
     blocked: &mut dyn FnMut() -> bool,
 ) -> Option<Result<(), String>> {
-    let conn = UnixStream::connect(dir.join(OUTBOX)).ok()?;
+    ask_app_for_uid(dir, id, text, euid(), blocked)
+}
+
+fn ask_app_for_uid(
+    dir: &Path,
+    id: u32,
+    text: &str,
+    expected_uid: u32,
+    blocked: &mut dyn FnMut() -> bool,
+) -> Option<Result<(), String>> {
+    if open_owned_dir_for_uid(dir, expected_uid).is_err() {
+        return Some(Err("cz-mesh runtime directory rejected".into()));
+    }
+    let sock = dir.join(OUTBOX);
+    match fs::symlink_metadata(&sock) {
+        Ok(meta) => {
+            if !meta.file_type().is_socket() || meta.uid() != expected_uid {
+                return Some(Err("cz-mesh outbox rejected: invalid socket owner".into()));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return None,
+    }
+    let conn = match connect_unix_timeout(&sock, CONNECT_WAIT) {
+        Ok(c) => c,
+        Err(e) if e.kind() == ErrorKind::TimedOut => {
+            return Some(Err(format!("cz-mesh did not answer: {e}")));
+        }
+        Err(_) => return None,
+    };
+    if verify_peer_uid(&conn, expected_uid).is_err() {
+        return Some(Err("cz-mesh outbox rejected: foreign peer uid".into()));
+    }
     if blocked() {
         return Some(Err("blocked: Passive is on".into()));
     }
@@ -576,7 +788,7 @@ fn ask_app(
     };
     let answer = serde_json::to_string(&request)
         .map_err(io::Error::from)
-        .and_then(|line| (&conn).write_all(format!("{line}\n").as_bytes()))
+        .and_then(|line| write_all_bounded(&conn, format!("{line}\n").as_bytes(), ASK_WAIT))
         .and_then(|()| read_line(&conn));
     Some(match answer.as_deref() {
         Ok("ok") => Ok(()),
@@ -821,6 +1033,93 @@ mod tests {
         let third = take_kept(&d.0).unwrap();
         assert!(third.contains("\"concurrent\""), "{third}");
         assert_eq!(take_kept(&d.0), None);
+    }
+
+    #[test]
+    fn fstat_uid_peercred_and_connect_timeout_are_enforced() {
+        let d = Dir::new("peercred");
+        let foreign_uid = euid().wrapping_add(1);
+
+        let file = d.0.join("sample.json");
+        fs::write(&file, b"{}\n").unwrap();
+        assert!(read_owned_nofollow(&file, 64).is_ok());
+        assert_eq!(
+            read_owned_nofollow_for_uid(&file, 64, foreign_uid)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            open_owned_dir_for_uid(&d.0, foreign_uid)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+
+        let outbox = Outbox::open(&d.0).unwrap();
+        let client = connect_unix_timeout(&d.0.join(OUTBOX), CONNECT_WAIT).unwrap();
+        assert!(verify_peer_uid(&client, euid()).is_ok());
+        assert_eq!(
+            verify_peer_uid(&client, foreign_uid).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        (&client)
+            .write_all(b"{\"id\":1,\"text\":\"sneak\"}\n")
+            .unwrap();
+        let mut invoked = false;
+        outbox.serve_for_uid(foreign_uid, &mut |_, _| {
+            invoked = true;
+            Ok(())
+        });
+        assert!(!invoked, "foreign peer must not invoke outbox handler");
+        drop(client);
+
+        let mut blocked_called = false;
+        let refused = ask_app_for_uid(&d.0, 9, "secret", foreign_uid, &mut || {
+            blocked_called = true;
+            false
+        });
+        assert!(refused.unwrap().is_err());
+        assert!(!blocked_called);
+        drop(outbox);
+
+        let sat_path = d.0.join("saturated.sock");
+        let bytes = sat_path.as_os_str().as_bytes();
+        // SAFETY: zeroed sockaddr_un + valid AF_UNIX bind/listen on owned temp path.
+        let listener_fd = unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0);
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+                *dst = src as libc::c_char;
+            }
+            assert_eq!(
+                libc::bind(
+                    fd,
+                    (&addr as *const libc::sockaddr_un).cast(),
+                    std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t
+                ),
+                0
+            );
+            assert_eq!(libc::listen(fd, 0), 0);
+            fd
+        };
+        let _listener_guard = unsafe { File::from_raw_fd(listener_fd) };
+        let mut fillers = Vec::new();
+        for _ in 0..8 {
+            match connect_unix_timeout(&sat_path, Duration::from_millis(25)) {
+                Ok(c) => fillers.push(c),
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::TimedOut);
+                    break;
+                }
+            }
+        }
+        let start = Instant::now();
+        let err = connect_unix_timeout(&sat_path, Duration::from_millis(40)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
