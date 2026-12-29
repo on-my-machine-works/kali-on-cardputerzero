@@ -3,6 +3,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
@@ -237,7 +238,7 @@ fn finalize_regular_file_at(dir_fd: RawFd, name: &str, uid: u32, gid: u32) -> Re
         libc::openat(
             dir_fd,
             c.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -420,32 +421,64 @@ fn state_file_path(iface: &str) -> PathBuf {
 }
 
 fn write_state_file(dir_fd: RawFd, iface: &str, json: &str) -> Result<(), String> {
-    let name = format!("{iface}.json");
-    let c = CString::new(name.as_str()).map_err(|_| format!("invalid state name '{name}'"))?;
-    // SAFETY: root-owned state dir that only root can write to, `O_NOFOLLOW`.
-    let fd = unsafe {
-        libc::openat(
-            dir_fd,
-            c.as_ptr(),
-            libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600 as libc::c_uint,
-        )
-    };
-    if fd < 0 {
-        return Err(format!("write {name}: {}", std::io::Error::last_os_error()));
-    }
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    // SAFETY: descriptor was just opened.
-    unsafe {
-        if libc::geteuid() == 0 {
-            let _ = libc::fchown(file.as_raw_fd(), 0, TARGET_GID);
+    let dir = PathBuf::from(format!("/proc/self/fd/{dir_fd}"));
+    let tmp = dir.join(format!(".{iface}.tmp"));
+    let mut file = File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let mut commit = || -> std::io::Result<()> {
+        file.write_all(json.as_bytes())?;
+        if unsafe { libc::geteuid() } == 0 {
+            std::os::unix::fs::fchown(&file, Some(0), Some(TARGET_GID))?;
         }
-        let _ = libc::fchmod(file.as_raw_fd(), 0o640);
+        if unsafe { libc::fchmod(file.as_raw_fd(), 0o640) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        file.sync_all()?;
+        fs::rename(&tmp, dir.join(format!("{iface}.json")))
+    };
+    commit().map_err(|e| {
+        let _ = fs::remove_file(tmp);
+        e.to_string()
+    })
+}
+
+struct Startup<F: FnOnce()> {
+    children: Vec<Child>,
+    rollback: Option<F>,
+}
+
+impl<F: FnOnce()> Drop for Startup<F> {
+    fn drop(&mut self) {
+        if let Some(restore) = self.rollback.take() {
+            for child in &mut self.children {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            restore();
+        }
     }
-    file.write_all(json.as_bytes())
-        .map_err(|e| format!("write {name}: {e}"))?;
-    let _ = file.sync_all();
-    Ok(())
+}
+
+fn serialized(action: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let dir = open_state_dir()?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .mode(0o600)
+        .open(format!("/proc/self/fd/{}/.lock", dir.as_raw_fd()))
+        .map_err(|e| e.to_string())?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    action()
 }
 
 fn restore_iface(iface: &str, old_managed: bool) {
@@ -475,12 +508,15 @@ fn restore_iface(iface: &str, old_managed: bool) {
 fn cmd_stop(iface: &str) -> Result<(), String> {
     validate_iface(iface)?;
     let path = state_file_path(iface);
-    let Some(st) = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<MonState>(&s).ok())
-    else {
-        return Ok(());
+    let raw = match fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(|e| e.to_string())?,
     };
+    let st: MonState =
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid state for {iface}: {e}"))?;
+    if st.iface != iface || validate_stamp(&st.stamp).is_err() {
+        return Err("Refusing mismatched monitor state".into());
+    }
     stop_daemon(st.hcx_pid, "hcxdumptool");
     stop_daemon(st.nmea_pid, "hcxnmealog");
     restore_iface(iface, st.old_managed);
@@ -506,8 +542,7 @@ fn cmd_stop(iface: &str) -> Result<(), String> {
             );
         }
     }
-    let _ = fs::remove_file(&path);
-    Ok(())
+    fs::remove_file(&path).map_err(|e| e.to_string())
 }
 
 /// `--rcascan` is a scan of its own: hcxdumptool 7.1.2 does not write a capture with it.
@@ -560,7 +595,7 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
             "interface '{iface}' is not a present wireless device"
         ));
     }
-    let _ = cmd_stop(iface);
+    cmd_stop(iface)?;
 
     let state_dir = open_state_dir()?;
     let (loot_dir_path, loot_dir_fd) = open_loot_dir(vault_locked(), active_session().as_deref())?;
@@ -574,6 +609,10 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
     create_private_file_at(loot_dir_fd.as_raw_fd(), &nmea_name, TARGET_UID, TARGET_GID)?;
 
     let old_managed = nm_is_managed(iface);
+    let mut guard = Startup {
+        children: Vec::new(),
+        rollback: Some(|| restore_iface(iface, old_managed)),
+    };
     if old_managed {
         nm_set_managed(iface, false);
         thread::sleep(Duration::from_millis(150));
@@ -596,12 +635,15 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
         )
         .spawn()
         .map_err(|e| format!("cannot start hcxdumptool: {e}"))
-        .and_then(|mut child| check_started(&mut child, said, HCX_SETTLE).map(|()| child.id()));
+        .and_then(|child| {
+            guard.children.push(child);
+            let child = &mut guard.children[0];
+            check_started(child, said, HCX_SETTLE).map(|()| child.id())
+        });
     let hcx_pid = match started {
         Ok(pid) => pid,
         Err(e) => {
             // Leave nothing of a capture that never ran.
-            restore_iface(iface, old_managed);
             for name in [&pcapng_name, &tsv_name, &nmea_name] {
                 remove_empty_file_at(loot_dir_fd.as_raw_fd(), name);
             }
@@ -624,7 +666,9 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    let nmea_pid = nmea_child.ok().map(|c| c.id());
+    let child = nmea_child.map_err(|e| e.to_string())?;
+    let nmea_pid = Some(child.id());
+    guard.children.push(child);
 
     let st = MonState {
         iface: iface.into(),
@@ -639,6 +683,7 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
     };
     let json = serde_json::to_string(&st).map_err(|e| e.to_string())?;
     write_state_file(state_dir.as_raw_fd(), iface, &json)?;
+    guard.rollback = None;
 
     thread::sleep(Duration::from_millis(150));
     let _ = finalize_regular_file_at(
@@ -656,8 +701,8 @@ fn cmd_start(iface: &str, stamp: &str) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let res = match args.as_slice() {
-        [cmd, iface, stamp] if cmd == "start" => cmd_start(iface, stamp),
-        [cmd, iface] if cmd == "stop" => cmd_stop(iface),
+        [cmd, iface, stamp] if cmd == "start" => serialized(|| cmd_start(iface, stamp)),
+        [cmd, iface] if cmd == "stop" => serialized(|| cmd_stop(iface)),
         _ => {
             eprintln!(
                 "Usage:\n  cz-wardrive-mon start <iface> <stamp>\n  cz-wardrive-mon stop <iface>"
@@ -675,6 +720,29 @@ fn main() {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn failed_commit_reaps_and_restores() {
+        let mut restored = false;
+        let child = Command::new("sleep").arg("20").spawn().unwrap();
+        let pid = child.id();
+        {
+            let _guard = Startup {
+                children: vec![child],
+                rollback: Some(|| restored = true),
+            };
+            assert!(write_state_file(-1, "test", "{}").is_err());
+        }
+        assert!(restored);
+        assert_eq!(
+            unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
 
     #[test]
     fn rejects_reserved_and_malformed_ifaces() {
@@ -816,6 +884,9 @@ mod tests {
         symlink(&victim_dir, base.join("link_dir")).unwrap();
         assert!(open_or_create_dir_nofollow(dir.as_raw_fd(), "link_dir", 0o700, uid, gid).is_err());
 
+        let fifo = CString::new(base.join("fifo").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(finalize_regular_file_at(dir.as_raw_fd(), "fifo", uid, gid).is_err());
         symlink(&victim, base.join("link_file")).unwrap();
         assert!(create_private_file_at(dir.as_raw_fd(), "link_file", uid, gid).is_err());
         assert!(finalize_regular_file_at(dir.as_raw_fd(), "link_file", uid, gid).is_err());
