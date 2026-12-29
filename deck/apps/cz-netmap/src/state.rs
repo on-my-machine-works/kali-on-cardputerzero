@@ -375,10 +375,29 @@ impl Model {
 
     fn stop(&mut self, out: &mut Vec<Effect>) {
         if self.running {
+            self.gen += 1;
             out.push(Effect::Stop);
             self.running = false;
+            self.progress = None;
+            self.finished_ok = None;
             self.toast("Stopped: not saved");
         }
+    }
+
+    pub fn set_passive(&mut self, passive: bool, out: &mut Vec<Effect>) -> bool {
+        if passive == self.passive {
+            return false;
+        }
+        self.passive = passive;
+        if passive && self.running {
+            self.gen += 1;
+            self.running = false;
+            self.progress = None;
+            self.finished_ok = None;
+            self.toast("Stopped by Passive");
+            out.push(Effect::Stop);
+        }
+        true
     }
 
     fn selected_host(&self) -> Option<&Host> {
@@ -647,6 +666,9 @@ impl Model {
 
     pub fn apply(&mut self, m: Msg) -> Vec<Effect> {
         let mut out = Vec::new();
+        if self.passive {
+            return out;
+        }
         match m {
             Msg::Lines { gen, lines } if gen == self.gen => {
                 let events = lines.iter().flat_map(|l| self.stream.feed_line(l)).collect();
@@ -1360,5 +1382,36 @@ mod tests {
             assert!(m.toast.starts_with("Quick: "), "{}", m.toast);
             assert!(m.running(), "the sweep under way goes on");
         }
+    }
+
+    #[test]
+    fn passive_cancels_running_scan_and_discards_late_completions() {
+        let mut m = model_with_baseline();
+        let out = press(&mut m, DeckKey::Soft(4));
+        let [Effect::Scan { gen, .. }] = &out[..] else { panic!("{out:?}") };
+        let gen = *gen;
+        assert!(m.running());
+
+        let mut stop_out = Vec::new();
+        assert!(m.set_passive(true, &mut stop_out));
+        assert_eq!(stop_out, vec![Effect::Stop]);
+        assert!(!m.running());
+        assert_eq!(m.toast, "Stopped by Passive");
+
+        let xml = fx("nmap_F_10.0.20.0_24.xml");
+        assert!(m
+            .apply(Msg::Lines {
+                gen,
+                lines: xml.lines().map(String::from).collect(),
+            })
+            .is_empty());
+        assert!(m
+            .apply(Msg::Exited {
+                gen,
+                code: Some(0),
+                error: None,
+            })
+            .is_empty());
+        assert_eq!(m.results().unwrap().hosts.len(), 0);
     }
 }

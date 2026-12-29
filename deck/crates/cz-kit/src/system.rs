@@ -44,6 +44,24 @@ pub fn set_keep_awake(on: bool) {
     }
 }
 
+/// Keeps czctl from freezing this app with `SIGSTOP` while background child jobs run.
+pub fn set_background_active(on: bool) {
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    static AT_EXIT: Once = Once::new();
+    let on = on && !crate::shutdown::exiting();
+    if ACTIVE.swap(on, Ordering::SeqCst) == on || std::env::var_os("FLIPCTL_HOSTED").is_none() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
+    let note = PathBuf::from(dir).join(format!("active-{}", std::process::id()));
+    if on {
+        AT_EXIT.call_once(|| crate::shutdown::on_exit(|| set_background_active(false)));
+        let _ = std::fs::write(note, "");
+    } else {
+        let _ = std::fs::remove_file(note);
+    }
+}
+
 /// TCP sockets from `/proc/net/tcp{,6}` text: (local_port, remote_port, state).
 pub fn parse_proc_tcp(text: &str) -> Vec<(u16, u16, u8)> {
     text.lines()

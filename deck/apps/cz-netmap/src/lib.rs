@@ -31,6 +31,7 @@ struct Inner {
     scan: Option<Job>,
     sweep: Option<quick::Sweep>,
     toast_timer: slint::Timer,
+    posture_timer: slint::Timer,
     shown_toast: String,
     _watch: Option<cz_hub::Watcher>,
 }
@@ -77,7 +78,40 @@ fn any_capable(candidates: impl IntoIterator<Item = PathBuf>, capable: impl Fn(&
 }
 
 impl Inner {
+    fn sync_background(&mut self) {
+        if !self.model.running() {
+            self.sweep = None;
+            self.scan = None;
+        }
+        let active = self.model.running() || self.scan.is_some() || self.sweep.is_some();
+        cz_kit::system::set_background_active(active);
+        if active && !self.posture_timer.running() {
+            self.posture_timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), || {
+                with(|i| {
+                    if i.sync_passive() {
+                        i.render();
+                    }
+                    i.sync_background();
+                });
+            });
+        } else if !active && self.posture_timer.running() {
+            self.posture_timer.stop();
+        }
+    }
+
+    fn sync_passive(&mut self) -> bool {
+        let mut out = Vec::new();
+        let changed = self
+            .model
+            .set_passive(cz_kit::system::passive_enabled(), &mut out);
+        if !out.is_empty() {
+            self.run(out);
+        }
+        changed
+    }
+
     fn render(&mut self) {
+        self.sync_background();
         let Some(ui) = self.ui.upgrade() else { return };
         let screen = self.model.render();
         cz_kit::apply_screen!(ui, &screen);
@@ -95,16 +129,27 @@ impl Inner {
     fn run(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
-                Effect::Scan { gen, argv, fixture } => self.scan(gen, argv, fixture),
-                Effect::Quick { gen, range } => self.quick(gen, range),
-                Effect::Stop => {
-                    self.sweep = None;
-                    // SIGINT first: nmap exits cleanly; Drop escalates within 300 ms.
-                    if let Some(j) = self.scan.take() {
-                        j.signal(libc::SIGINT);
-                        drop(j);
+                Effect::Scan { gen, argv, fixture } => {
+                    if cz_kit::system::passive_enabled() {
+                        let mut stop = Vec::new();
+                        self.model.set_passive(true, &mut stop);
+                        self.model.toast = "Passive: scan locked".into();
+                        self.stop_jobs();
+                        continue;
                     }
+                    self.scan(gen, argv, fixture);
                 }
+                Effect::Quick { gen, range } => {
+                    if cz_kit::system::passive_enabled() {
+                        let mut stop = Vec::new();
+                        self.model.set_passive(true, &mut stop);
+                        self.model.toast = "Passive: scan locked".into();
+                        self.stop_jobs();
+                        continue;
+                    }
+                    self.quick(gen, range);
+                }
+                Effect::Stop => self.stop_jobs(),
                 Effect::Publish(ts) => {
                     if let Err(e) = self.hub.push_many(ts) {
                         self.model.toast = format!("Hub: {e}");
@@ -118,8 +163,22 @@ impl Inner {
                         c.set_input_active(true);
                     }
                 }
-                Effect::Quit => cz_kit::shutdown::quit(),
+                Effect::Quit => {
+                    self.stop_jobs();
+                    cz_kit::system::set_background_active(false);
+                    cz_kit::shutdown::quit();
+                }
             }
+        }
+        self.sync_background();
+    }
+
+    fn stop_jobs(&mut self) {
+        self.sweep = None;
+        // SIGINT first: nmap exits cleanly; Drop escalates within 300 ms.
+        if let Some(j) = self.scan.take() {
+            j.signal(libc::SIGINT);
+            drop(j);
         }
     }
 
@@ -238,6 +297,7 @@ impl App {
                 scan: None,
                 sweep: None,
                 toast_timer: slint::Timer::default(),
+                posture_timer: slint::Timer::default(),
                 shown_toast: String::new(),
                 _watch: Some(watch),
             })
@@ -248,6 +308,7 @@ impl App {
             let search_view = with(|i| i.model.search_view()).unwrap_or(false);
             let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view }) else { return false };
             with(|i| {
+                i.sync_passive();
                 let mut out = Vec::new();
                 let handled = i.model.key(key, &mut out);
                 i.run(out);
@@ -262,6 +323,7 @@ impl App {
                 ui.global::<DeckChrome>().set_input_active(false);
             }
             with(|i| {
+                i.sync_passive();
                 let mut out = Vec::new();
                 i.model.input_accepted(&text, &mut out);
                 i.run(out);
@@ -311,11 +373,10 @@ impl App {
                 i.model.picker.set_presets(presets);
                 dirty = true;
             }
-            let passive = cz_kit::system::passive_enabled();
-            if passive != i.model.passive {
-                i.model.passive = passive;
+            if i.sync_passive() {
                 dirty = true;
             }
+            i.sync_background();
             if dirty {
                 i.render();
             }
@@ -325,6 +386,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        cz_kit::system::set_background_active(false);
         INNER.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = None;

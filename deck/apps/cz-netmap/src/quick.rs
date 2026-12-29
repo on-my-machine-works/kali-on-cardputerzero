@@ -132,11 +132,15 @@ impl Net {
 /// Stops the sweep when dropped.
 pub struct Sweep {
     cancel: Arc<AtomicBool>,
+    pings: Arc<Mutex<Option<cz_runner::Job>>>,
 }
 
 impl Drop for Sweep {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
+        if let Ok(mut g) = self.pings.lock() {
+            *g = None;
+        }
     }
 }
 
@@ -144,9 +148,14 @@ impl Drop for Sweep {
 /// and `Finished` last, unless the sweep is stopped; `failed` a reason it ended.
 pub fn spawn(range: Range, net: Net, on: impl Fn(NmapEvent) + Send + Sync + 'static, ended: impl FnOnce(Option<String>) + Send + 'static) -> Sweep {
     let cancel = Arc::new(AtomicBool::new(false));
+    let pings = Arc::new(Mutex::new(None));
     let flag = cancel.clone();
+    let pings_slot = pings.clone();
     std::thread::spawn(move || {
-        let r = sweep(&range, &net, &flag, &on);
+        let r = sweep(&range, &net, &flag, &pings_slot, &on);
+        if let Ok(mut g) = pings_slot.lock() {
+            *g = None;
+        }
         if flag.load(Ordering::SeqCst) {
             return;
         }
@@ -155,15 +164,32 @@ pub fn spawn(range: Range, net: Net, on: impl Fn(NmapEvent) + Send + Sync + 'sta
         }
         ended(r.err());
     });
-    Sweep { cancel }
+    Sweep { cancel, pings }
 }
 
 /// A host that answered on a port, or `None` when nothing did and that matters.
-fn probe(ip: Ipv4Addr, known_up: bool, mac: Option<&String>, net: &Net) -> Option<Host> {
+fn probe(ip: Ipv4Addr, known_up: bool, mac: Option<&String>, net: &Net, cancel: &AtomicBool) -> Option<Host> {
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
     let replies: Vec<Reply> = std::thread::scope(|s| {
-        let tries: Vec<_> = SERVICES.iter().map(|(port, _)| s.spawn(move || (net.connect)(ip, *port))).collect();
+        let tries: Vec<_> = SERVICES
+            .iter()
+            .map(|(port, _)| {
+                s.spawn(move || {
+                    if cancel.load(Ordering::SeqCst) {
+                        Reply::None
+                    } else {
+                        (net.connect)(ip, *port)
+                    }
+                })
+            })
+            .collect();
         tries.into_iter().map(|t| t.join().unwrap_or(Reply::None)).collect()
     });
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
     if !known_up && replies.iter().all(|r| *r == Reply::None) {
         return None;
     }
@@ -185,7 +211,13 @@ fn probe(ip: Ipv4Addr, known_up: bool, mac: Option<&String>, net: &Net) -> Optio
     })
 }
 
-fn sweep(range: &Range, net: &Net, cancel: &AtomicBool, on: &(impl Fn(NmapEvent) + Sync)) -> Result<(), String> {
+fn sweep(
+    range: &Range,
+    net: &Net,
+    cancel: &AtomicBool,
+    pings_slot: &Mutex<Option<cz_runner::Job>>,
+    on: &(impl Fn(NmapEvent) + Sync),
+) -> Result<(), String> {
     let began = Instant::now();
     let wanted: HashSet<Ipv4Addr> = range.hosts.iter().copied().collect();
     let table = || -> HashMap<Ipv4Addr, String> {
@@ -196,14 +228,24 @@ fn sweep(range: &Range, net: &Net, cancel: &AtomicBool, on: &(impl Fn(NmapEvent)
     // one of them left.
     let mut order = range.hosts.clone();
     order.sort_by_key(|ip| !before.contains_key(ip));
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(());
+    }
 
     let (tx, rx) = channel();
     let spec = Spec::new("sh")
         .args(["-c", PING, "ping"].map(String::from).into_iter().chain(order.iter().map(|ip| ip.to_string())))
         .fixture("netmap/quick_ping.txt");
-    let _pings = cz_runner::spawn(spec, move |ev| {
+    let pings = cz_runner::spawn(spec, move |ev| {
         let _ = tx.send(ev);
     });
+    if let Ok(mut g) = pings_slot.lock() {
+        if cancel.load(Ordering::SeqCst) {
+            drop(pings);
+            return Ok(());
+        }
+        *g = Some(pings);
+    }
 
     // A port attempt starts as soon as its host answers.
     let (work, jobs) = channel::<(Ipv4Addr, bool)>();
@@ -219,7 +261,7 @@ fn sweep(range: &Range, net: &Net, cancel: &AtomicBool, on: &(impl Fn(NmapEvent)
                     continue;
                 }
                 let macs = table();
-                if let Some(h) = probe(ip, known_up, macs.get(&ip), net) {
+                if let Some(h) = probe(ip, known_up, macs.get(&ip), net, cancel) {
                     if found.lock().unwrap_or_else(|e| e.into_inner()).insert(ip) && !stopped() {
                         on(NmapEvent::Host(h));
                     }
@@ -342,15 +384,18 @@ mod tests {
 
     #[test]
     fn ports_make_a_silent_host_count() {
+        let live = AtomicBool::new(false);
+        let stopped = AtomicBool::new(true);
         let net = |reply: fn(u16) -> Reply| Net { arp: Box::new(Vec::new), connect: Box::new(move |_, p| reply(p)), settle: Duration::ZERO };
         let none = net(|_| Reply::None);
-        assert!(probe(ip("10.0.0.1"), false, None, &none).is_none());
-        assert!(probe(ip("10.0.0.1"), true, None, &none).unwrap().ports.is_empty());
+        assert!(probe(ip("10.0.0.1"), false, None, &none, &live).is_none());
+        assert!(probe(ip("10.0.0.1"), true, None, &none, &live).unwrap().ports.is_empty());
         let refused = net(|p| if p == 22 { Reply::Refused } else { Reply::None });
-        assert!(probe(ip("10.0.0.1"), false, None, &refused).unwrap().ports.is_empty());
+        assert!(probe(ip("10.0.0.1"), false, None, &refused, &live).unwrap().ports.is_empty());
         let open = net(|p| if p == 22 || p == 8899 { Reply::Open } else { Reply::None });
-        let h = probe(ip("10.0.0.1"), false, Some(&"aa:bb:cc:00:11:22".into()), &open).unwrap();
+        let h = probe(ip("10.0.0.1"), false, Some(&"aa:bb:cc:00:11:22".into()), &open, &live).unwrap();
         assert_eq!(h.ports.iter().map(|p| (p.port, p.service.as_str())).collect::<Vec<_>>(), [(22, "ssh"), (8899, "czctl")]);
         assert_eq!(h.mac, "AA:BB:CC:00:11:22", "as nmap writes it");
+        assert!(probe(ip("10.0.0.1"), true, None, &open, &stopped).is_none());
     }
 }
