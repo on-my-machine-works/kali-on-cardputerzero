@@ -147,6 +147,13 @@ impl History {
         limit_nodes(&mut self.nodes);
     }
 
+    /// `cz-mesh-pipe` keeps the oldest text first.
+    pub fn from_kept_texts(jsonl: &str) -> Self {
+        let mut kept = Self::from_jsonl(jsonl);
+        kept.messages.reverse();
+        kept
+    }
+
     fn without(&self, known: &Self) -> Self {
         Self {
             messages: self
@@ -349,7 +356,15 @@ mod tests {
             hops: Some(1),
         };
         let line = serde_json::to_string(&heard).unwrap();
-        assert_eq!(History::from_jsonl(&line).messages, [heard.into()]);
+        let next = HeardText {
+            id: 10,
+            body: "in the same second".into(),
+            ..heard.clone()
+        };
+        let both = format!("{line}\n{}\n", serde_json::to_string(&next).unwrap());
+        let mut history = history(&[msg(1, 100, "old")], &[]);
+        history.merge(History::from_kept_texts(&both));
+        assert_eq!(history.messages, [next.into(), heard.into(), msg(1, 100, "old")]);
     }
 
     fn history(messages: &[ChatMessage], nodes: &[MeshNode]) -> History {

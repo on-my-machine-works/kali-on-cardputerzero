@@ -443,7 +443,7 @@ impl Inner {
         let Some(kept) = link::shared_dir().ok().and_then(|dir| link::take_kept(&dir)) else {
             return;
         };
-        self.model.add_history(History::from_jsonl(&kept));
+        self.model.add_history(History::from_kept_texts(&kept));
         self.chat_changed = true;
         self.note_unsaved();
     }
