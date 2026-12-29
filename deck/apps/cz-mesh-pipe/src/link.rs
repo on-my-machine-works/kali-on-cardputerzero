@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::mesh::link::{
-    keep_for_app, port_has_client, send_through_app_unless, shared_dir, HeardText, LinkStatus,
+    keep_and_count_for_app, port_has_client, send_through_app_unless, shared_dir, HeardText,
+    LinkStatus,
 };
 use cz_cap::mesh::proto::{
     encode_text, encode_want_config, FromRadioMsg, BROADCAST_ADDR, NONCE_ONLY_CONFIG,
@@ -162,9 +163,7 @@ impl Link {
                 Ok(Some(FromRadioMsg::MyNodeNum(num))) => self.my_num = num,
                 Ok(Some(msg)) => {
                     if let Some(text) = HeardText::of(msg).filter(|t| t.from != self.my_num) {
-                        let kept = keep_for_app(dir, &text)
-                            .and_then(|()| LinkStatus::update(dir, |s| s.count(text.id)));
-                        if let Err(e) = kept {
+                        if let Err(e) = keep_and_count_for_app(dir, &text) {
                             eprintln!("cz-mesh-pipe: {e}");
                         }
                     }

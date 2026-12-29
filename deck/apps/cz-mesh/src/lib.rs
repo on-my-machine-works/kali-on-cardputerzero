@@ -440,12 +440,22 @@ impl Inner {
 
     /// Brings in the texts that `cz-mesh-pipe` heard while this app was not there.
     fn take_kept_texts(&mut self) {
-        let Some(kept) = link::shared_dir().ok().and_then(|dir| link::take_kept(&dir)) else {
+        let Ok(dir) = link::shared_dir() else {
             return;
         };
-        self.model.add_history(History::from_kept_texts(&kept));
-        self.chat_changed = true;
-        self.note_unsaved();
+        let drained = link::drain_kept_with(&dir, |kept| -> Result<(), std::io::Error> {
+            self.model.add_history(History::from_kept_texts(kept));
+            self.chat_changed = true;
+            self.note_unsaved();
+            Ok(())
+        });
+        match drained {
+            Ok(Ok(true)) => {
+                self.unread = LinkStatus::read(&dir).unread;
+            }
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) | Err(e) => eprintln!("mesh inbox: {e}"),
+        }
     }
 
     fn on_mesh(&mut self, ev: MeshEvent) {

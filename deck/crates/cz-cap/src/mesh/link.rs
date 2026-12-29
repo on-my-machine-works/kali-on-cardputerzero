@@ -7,22 +7,25 @@
 //! * `cz-mesh-inbox.jsonl`: the texts that `cz-mesh-pipe` took from the service, for the chat of
 //!   `cz-mesh`. The service gives each text to one client only.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use super::proto::FromRadioMsg;
-use crate::loot::{atomic_write_private, read_bounded_nofollow};
 
 pub const STATUS: &str = "cz-mesh-status.json";
 pub const OUTBOX: &str = "cz-mesh-outbox.sock";
 pub const INBOX: &str = "cz-mesh-inbox.jsonl";
+pub const INBOX_DRAIN: &str = "cz-mesh-inbox.jsonl.drain";
+pub const LOCK: &str = "cz-mesh-link.lock";
 /// The most that fits in one packet of the mesh, with room for its header.
 pub const MAX_TEXT_BYTES: usize = 230;
 /// As many as the chat keeps.
@@ -30,19 +33,155 @@ const INBOX_TEXTS: usize = 64;
 /// A text of 230 control characters is six times as long in JSON.
 const MAX_LINE: u64 = 2048;
 const MAX_INBOX: u64 = INBOX_TEXTS as u64 * MAX_LINE;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+fn euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn pinned(dir: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+}
+
+fn open_owned_dir_for_uid(dir: &Path, expected_uid: u32) -> io::Result<File> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)?;
+    let meta = f.metadata()?;
+    if !meta.is_dir() || meta.uid() != expected_uid {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(f)
+}
+
+fn open_owned_dir(dir: &Path) -> io::Result<File> {
+    open_owned_dir_for_uid(dir, euid())
+}
+
+pub fn read_owned_nofollow(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    read_owned_nofollow_for_uid(path, max, euid()).map(|(buf, _)| buf)
+}
+
+fn read_owned_nofollow_for_uid(
+    path: &Path,
+    max: u64,
+    expected_uid: u32,
+) -> io::Result<(Vec<u8>, u64)> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if meta.uid() != expected_uid {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "foreign file owner",
+        ));
+    }
+    let mut buf = Vec::with_capacity(meta.len().min(max) as usize);
+    (&mut f).take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("file exceeds {max} B limit"),
+        ));
+    }
+    Ok((buf, meta.ino()))
+}
+
+fn atomic_write_in_dir(dir: &File, filename: &str, bytes: &[u8]) -> io::Result<()> {
+    if Path::new(filename).file_name() != Some(filename.as_ref()) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let base = pinned(dir);
+    let to = base.join(filename);
+    if let Ok(meta) = fs::symlink_metadata(&to) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if meta.uid() != euid() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = base.join(format!(".{filename}.tmp.{}.{seq}", std::process::id()));
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp)?;
+    let result = (|| {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, &to)?;
+        dir.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn with_link_lock<T>(dir: &Path, f: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
+    let dir_file = open_owned_dir(dir)?;
+    let lock_path = pinned(&dir_file).join(LOCK);
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)?;
+    let meta = lock_file.metadata()?;
+    if !meta.is_file() || meta.uid() != euid() {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    if meta.mode() & 0o777 != 0o600 {
+        lock_file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        // SAFETY: `lock_file` is an open descriptor owned for the duration of this scope.
+        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        if !matches!(
+            err.raw_os_error(),
+            Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN
+        ) {
+            return Err(err);
+        }
+        if Instant::now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let out = f(&dir_file);
+    let _ = lock_file;
+    out
+}
 
 /// Not `$XDG_RUNTIME_DIR`: czctl gives the apps that it starts another one. Tests set
 /// `CZ_RUNTIME_DIR`.
 pub fn shared_dir() -> io::Result<PathBuf> {
-    // SAFETY: `geteuid` has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let uid = euid();
     let dir = std::env::var_os("CZ_RUNTIME_DIR")
         .filter(|s| !s.is_empty())
         .map_or_else(|| PathBuf::from(format!("/run/user/{uid}")), PathBuf::from);
-    let meta = fs::symlink_metadata(&dir)?;
-    if !meta.is_dir() || meta.uid() != uid {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
+    let _ = open_owned_dir_for_uid(&dir, uid)?;
     Ok(dir)
 }
 
@@ -64,27 +203,44 @@ pub struct LinkStatus {
 }
 
 impl LinkStatus {
-    pub fn read(dir: &Path) -> Self {
-        read_bounded_nofollow(&dir.join(STATUS), 1024)
+    fn read_in_dir(dir: &File) -> Self {
+        read_owned_nofollow(&pinned(dir).join(STATUS), 1024)
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default()
     }
 
-    /// Changes the file, if `change` does something.
-    pub fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> io::Result<Self> {
-        let before = Self::read(dir);
+    pub fn read(dir: &Path) -> Self {
+        open_owned_dir(dir)
+            .ok()
+            .map(|d| Self::read_in_dir(&d))
+            .unwrap_or_default()
+    }
+
+    fn update_in_dir(dir: &File, change: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        let before = Self::read_in_dir(dir);
         let mut now = before.clone();
         change(&mut now);
         if now != before {
             now.updated_s = epoch_now();
-            atomic_write_private(dir, STATUS, &serde_json::to_vec(&now)?)?;
+            atomic_write_in_dir(dir, STATUS, &serde_json::to_vec(&now)?)?;
         }
         Ok(now)
     }
 
+    /// Changes the file, if `change` does something.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        with_link_lock(dir, |dir_file| Self::update_in_dir(dir_file, change))
+    }
+
     pub fn remove(dir: &Path) {
-        let _ = fs::remove_file(dir.join(STATUS));
+        let _ = with_link_lock(dir, |dir_file| {
+            match fs::remove_file(pinned(dir_file).join(STATUS)) {
+                Ok(()) => dir_file.sync_all(),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        });
     }
 
     pub fn claim(&mut self) {
@@ -185,27 +341,133 @@ impl HeardText {
     }
 }
 
-/// Keeps a text for `cz-mesh`. The oldest go when there are too many.
-pub fn keep_for_app(dir: &Path, text: &HeardText) -> io::Result<()> {
-    let raw = read_bounded_nofollow(&dir.join(INBOX), MAX_INBOX).unwrap_or_default();
+fn append_inbox_in_dir(dir: &File, text: &HeardText) -> io::Result<()> {
+    let raw = match read_owned_nofollow(&pinned(dir).join(INBOX), MAX_INBOX) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
     let kept = String::from_utf8_lossy(&raw);
     let line = serde_json::to_string(text)?;
-    let mut lines: Vec<&str> = kept.lines().chain([line.as_str()]).collect();
+    let mut lines: Vec<&str> = kept
+        .lines()
+        .filter(|l| !l.is_empty())
+        .chain([line.as_str()])
+        .collect();
     lines.drain(..lines.len().saturating_sub(INBOX_TEXTS));
     let mut out = lines.join("\n");
     out.push('\n');
-    atomic_write_private(dir, INBOX, out.as_bytes()).map(|_| ())
+    atomic_write_in_dir(dir, INBOX, out.as_bytes())
+}
+
+/// Keeps a text for `cz-mesh`. The oldest go when there are too many.
+pub fn keep_for_app(dir: &Path, text: &HeardText) -> io::Result<()> {
+    with_link_lock(dir, |dir_file| append_inbox_in_dir(dir_file, text))
+}
+
+pub fn keep_and_count_for_app(dir: &Path, text: &HeardText) -> io::Result<()> {
+    with_link_lock(dir, |dir_file| {
+        append_inbox_in_dir(dir_file, text)?;
+        LinkStatus::update_in_dir(dir_file, |s| s.count(text.id)).map(drop)
+    })
+}
+
+fn verify_regular_owned(path: &Path, expected_uid: u32) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            if !meta.file_type().is_file() {
+                return Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"));
+            }
+            if meta.uid() != expected_uid {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Stages `INBOX -> INBOX_DRAIN` and unlinks `INBOX_DRAIN` only after `ingest` succeeds.
+pub fn drain_kept_with<E>(
+    dir: &Path,
+    ingest: impl FnOnce(&str) -> Result<(), E>,
+) -> io::Result<Result<bool, E>> {
+    let uid = euid();
+    let staged = with_link_lock(dir, |dir_file| {
+        let base = pinned(dir_file);
+        let inbox_path = base.join(INBOX);
+        let drain_path = base.join(INBOX_DRAIN);
+        let drain_meta = verify_regular_owned(&drain_path, uid)?;
+        let inbox_meta = verify_regular_owned(&inbox_path, uid)?;
+
+        match (drain_meta.is_some(), inbox_meta.is_some()) {
+            (false, false) => return Ok(None),
+            (false, true) => {
+                fs::rename(&inbox_path, &drain_path)?;
+                dir_file.sync_all()?;
+            }
+            (true, true) => {
+                let (prev, _) = read_owned_nofollow_for_uid(&drain_path, MAX_INBOX * 2, uid)?;
+                let (next, _) = read_owned_nofollow_for_uid(&inbox_path, MAX_INBOX, uid)?;
+                let prev_s = String::from_utf8_lossy(&prev);
+                let next_s = String::from_utf8_lossy(&next);
+                let mut lines: Vec<&str> = prev_s
+                    .lines()
+                    .chain(next_s.lines())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                lines.drain(..lines.len().saturating_sub(INBOX_TEXTS));
+                let mut combined = lines.join("\n");
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                atomic_write_in_dir(dir_file, INBOX_DRAIN, combined.as_bytes())?;
+                fs::remove_file(&inbox_path)?;
+                dir_file.sync_all()?;
+            }
+            (true, false) => {}
+        }
+
+        let (raw, ino) = read_owned_nofollow_for_uid(&drain_path, MAX_INBOX * 2, uid)?;
+        Ok(Some((String::from_utf8_lossy(&raw).into_owned(), ino)))
+    })?;
+
+    let Some((kept, drained_ino)) = staged else {
+        return Ok(Ok(false));
+    };
+
+    if let Err(err) = ingest(&kept) {
+        return Ok(Err(err));
+    }
+
+    with_link_lock(dir, |dir_file| {
+        let drain_path = pinned(dir_file).join(INBOX_DRAIN);
+        if let Some(meta) = verify_regular_owned(&drain_path, uid)? {
+            if meta.ino() == drained_ino {
+                fs::remove_file(&drain_path)?;
+                dir_file.sync_all()?;
+            }
+        }
+        Ok(())
+    })?;
+
+    Ok(Ok(true))
 }
 
 /// The texts that `cz-mesh-pipe` kept. They are gone from the file after this.
 pub fn take_kept(dir: &Path) -> Option<String> {
-    let path = dir.join(INBOX);
-    let raw = match read_bounded_nofollow(&path, MAX_INBOX) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return None,
-        raw => raw,
-    };
-    let _ = fs::remove_file(&path);
-    raw.ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    let mut out = None;
+    match drain_kept_with(dir, |kept| -> Result<(), ()> {
+        out = Some(kept.to_owned());
+        Ok(())
+    }) {
+        Ok(Ok(true)) => out,
+        _ => None,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -402,11 +664,18 @@ mod tests {
             LinkStatus::update(&d.0, |s| s.count(id)).unwrap();
         }
         let s = LinkStatus::read(&d.0);
-        assert_eq!((s.unread, s.last_id, s.holder_pid), (4, 0, std::process::id()));
+        assert_eq!(
+            (s.unread, s.last_id, s.holder_pid),
+            (4, 0, std::process::id())
+        );
         assert!(s.updated_s > 1_700_000_000);
         assert_eq!(d.mode(STATUS), 0o600);
+        assert_eq!(d.mode(LOCK), 0o600);
         let raw = fs::read_to_string(d.0.join(STATUS)).unwrap();
-        assert!(raw.starts_with(r#"{"unread":4,"last_id":0,"holder_pid":"#), "{raw}");
+        assert!(
+            raw.starts_with(r#"{"unread":4,"last_id":0,"holder_pid":"#),
+            "{raw}"
+        );
 
         let s = LinkStatus::update(&d.0, LinkStatus::release).unwrap();
         assert_eq!((s.unread, s.holder_pid), (4, 0));
@@ -432,13 +701,22 @@ mod tests {
             }
             .holder(&d.0)
         };
-        for (pid, comm) in [(0, "cz-deck"), (5, "cz-deck"), (6, "cz-mesh-pipe"), (7, "bash")] {
+        for (pid, comm) in [
+            (0, "cz-deck"),
+            (5, "cz-deck"),
+            (6, "cz-mesh-pipe"),
+            (7, "bash"),
+        ] {
             fs::create_dir(d.0.join(pid.to_string())).unwrap();
             fs::write(d.0.join(pid.to_string()).join("comm"), format!("{comm}\n")).unwrap();
         }
         assert_eq!(held(5).as_deref(), Some("cz-deck"));
         assert_eq!(held(6).as_deref(), Some("cz-mesh-pipe"));
-        assert_eq!((held(0), held(7)), (None, None), "nobody, and a pid that was given again");
+        assert_eq!(
+            (held(0), held(7)),
+            (None, None),
+            "nobody, and a pid that was given again"
+        );
         assert_eq!(held(8), None, "ended");
     }
 
@@ -456,8 +734,16 @@ mod tests {
         let (here, there) = ("0100007F:1133", "0100007F:9A5E");
         assert!(!port_has_client_in(&d.0, 4403), "no table");
         assert!(seen("tcp", here, there, "01"));
-        assert!(seen("tcp6", "00000000000000000000000000000000:1133", there, "01"));
-        assert!(!seen("tcp", here, "00000000:0000", "0A"), "the service itself");
+        assert!(seen(
+            "tcp6",
+            "00000000000000000000000000000000:1133",
+            there,
+            "01"
+        ));
+        assert!(
+            !seen("tcp", here, "00000000:0000", "0A"),
+            "the service itself"
+        );
         assert!(!seen("tcp", here, there, "08"), "a client that is gone");
         assert!(!seen("tcp", there, here, "01"), "the side of the client");
     }
@@ -478,7 +764,62 @@ mod tests {
         assert_eq!(d.mode(INBOX), 0o600);
         let kept = take_kept(&d.0).unwrap();
         assert_eq!(kept.lines().count(), INBOX_TEXTS);
-        assert!(kept.starts_with(r#"{"type":"chat","id":7,"from":287454020,"#), "{kept}");
+        assert!(
+            kept.starts_with(r#"{"type":"chat","id":7,"from":287454020,"#),
+            "{kept}"
+        );
+        assert_eq!(take_kept(&d.0), None);
+    }
+
+    #[test]
+    fn atomic_inbox_drain_preserves_failed_batches_and_concurrent_arrivals() {
+        let d = Dir::new("atomic-drain");
+        let heard = |id: u32, body: &str| HeardText {
+            id,
+            from: 0x1122_3344,
+            body: body.into(),
+            epoch_s: 1_798_000_000 + u64::from(id),
+            snr: Some(4.0),
+            hops: Some(1),
+        };
+
+        keep_and_count_for_app(&d.0, &heard(1, "first")).unwrap();
+        assert_eq!(LinkStatus::read(&d.0).unread, 1);
+
+        let failed = drain_kept_with(&d.0, |kept| -> Result<(), &'static str> {
+            assert!(kept.contains("\"first\""), "{kept}");
+            Err("boom")
+        })
+        .unwrap();
+        assert_eq!(failed, Err("boom"));
+        assert!(d.0.join(INBOX_DRAIN).exists());
+        assert!(!d.0.join(INBOX).exists());
+
+        keep_and_count_for_app(&d.0, &heard(2, "second")).unwrap();
+        assert!(d.0.join(INBOX).exists());
+        assert_eq!(LinkStatus::read(&d.0).unread, 2);
+
+        let mut seen = String::new();
+        let res = drain_kept_with(&d.0, |kept| -> Result<(), &'static str> {
+            seen = kept.to_owned();
+            keep_and_count_for_app(&d.0, &heard(3, "concurrent")).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(res, Ok(true));
+        assert!(
+            seen.contains("\"first\"") && seen.contains("\"second\""),
+            "{seen}"
+        );
+        assert!(!seen.contains("\"concurrent\""), "{seen}");
+        assert!(!d.0.join(INBOX_DRAIN).exists(), "drained file unlinked");
+        assert!(
+            d.0.join(INBOX).exists(),
+            "concurrent arrival preserved in fresh inbox"
+        );
+
+        let third = take_kept(&d.0).unwrap();
+        assert!(third.contains("\"concurrent\""), "{third}");
         assert_eq!(take_kept(&d.0), None);
     }
 
@@ -502,7 +843,10 @@ mod tests {
         let busy = send(1, "a");
         app.kill().unwrap();
         app.wait().unwrap();
-        assert_eq!(busy, Some(Err("cz-mesh has no connection to meshtasticd".into())));
+        assert_eq!(
+            busy,
+            Some(Err("cz-mesh has no connection to meshtasticd".into()))
+        );
         assert_eq!(send(1, "a"), None, "it ended");
         let outbox = Outbox::open(&d.0).unwrap();
         assert_eq!(d.mode(OUTBOX), 0o600);
@@ -527,10 +871,20 @@ mod tests {
         assert_eq!(send(1, "one \"\n\u{1}"), Some(Ok(())));
         assert_eq!(send(2, "bad"), Some(Err("cz-mesh: Locked by Passive".into())));
         assert_eq!(send(3, &"x".repeat(230)), Some(Ok(())));
-        assert_eq!(send(4, &"x".repeat(231)), Some(Err("cz-mesh: text of 231 bytes".into())));
-        assert_eq!(send(5, ""), Some(Err("cz-mesh: text of 0 bytes".into())));
+        assert_eq!(
+            send(4, &"x".repeat(231)),
+            Some(Err("cz-mesh: text of 231 bytes".into()))
+        );
+        assert_eq!(
+            send(5, ""),
+            Some(Err("cz-mesh: text of 0 bytes".into()))
+        );
         let silent = UnixStream::connect(d.0.join(OUTBOX)).unwrap();
-        assert_eq!(send(6, "after"), Some(Ok(())), "a client that says nothing is left");
+        assert_eq!(
+            send(6, "after"),
+            Some(Ok(())),
+            "a client that says nothing is left"
+        );
         drop(silent);
         stop.store(true, Ordering::Relaxed);
         let got = app.join().unwrap();
@@ -542,6 +896,9 @@ mod tests {
         fs::remove_file(d.0.join(OUTBOX)).unwrap();
         let _new = Outbox::open(&d.0).unwrap();
         drop(old);
-        assert!(d.0.join(OUTBOX).exists(), "the socket of the next worker stays");
+        assert!(
+            d.0.join(OUTBOX).exists(),
+            "the socket of the next worker stays"
+        );
     }
 }
