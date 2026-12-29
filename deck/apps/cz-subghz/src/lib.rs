@@ -602,13 +602,41 @@ mod gui {
             if !self.model.admits_ook(&burst) {
                 return;
             }
+            self.queue_decode(&mut burst);
+            self.model.record_ook_burst(burst);
+        }
+
+        fn queue_decode(&self, burst: &mut OokBurst) {
             if let Some(tx) = &self.decode_tx {
-                let queued = burst.clone();
-                if tx.try_send(queued).is_ok() {
-                    burst.decode_pending = true;
+                burst.decode_pending = tx.try_send(burst.clone()).is_ok();
+            }
+        }
+
+        fn list_saved(&mut self) {
+            match loot::resolve(APP) {
+                Ok(dir) => {
+                    let shared = loot::outside_session(APP, &dir);
+                    let dirs: Vec<&Path> =
+                        [Some(dir.path.as_path()), shared.as_deref()].into_iter().flatten().collect();
+                    let files = saved::list(&dirs);
+                    self.model.loot = Some(dir);
+                    self.model.show_saved(files);
+                }
+                Err(e) => {
+                    self.model.toast = "Cannot open captures".into();
+                    self.model.push_log(e.to_string());
                 }
             }
-            self.model.record_ook_burst(burst);
+        }
+
+        fn load_saved(&mut self, path: &Path) {
+            let mut found = saved::load(path);
+            for c in found.iter_mut().flatten() {
+                if let Capture::Burst(b) = c {
+                    self.queue_decode(b);
+                }
+            }
+            self.model.show_loaded(found);
         }
 
         /// Gives the radio to one transmission. The receiver starts again after it.
@@ -856,6 +884,8 @@ mod gui {
                         });
                     }
                     Effect::Replay(capture) => self.replay(capture),
+                    Effect::ListSaved => self.list_saved(),
+                    Effect::LoadSaved(path) => self.load_saved(&path),
                     Effect::SaveSnapshot => match save_snapshot(&self.model) {
                         Ok((path, dir)) => {
                             self.model.toast = dir.mode.saved().into();

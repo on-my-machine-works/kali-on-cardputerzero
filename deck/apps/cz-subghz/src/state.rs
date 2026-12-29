@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::{PreflightCheck, TxInterlock, TxState};
@@ -7,7 +8,7 @@ use cz_kit::geometry::fit_px;
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
-use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
+use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table, TOAST_PX};
 
 use crate::bands::{
     format_mhz, BandPreset, FifoPacket, FifoPreset, SweepSample, DEFAULT_SQUELCH_DBM, SWEEP_BINS,
@@ -17,6 +18,7 @@ use crate::ook::{
     MAX_OOK_BURSTS,
 };
 use crate::replay::Capture;
+use crate::saved::SavedFile;
 
 pub const APP: &str = "cz-subghz";
 pub const TITLE: &str = "Sub-GHz Scout";
@@ -37,6 +39,9 @@ pub enum View {
     Packets,
     PacketDetail,
     OokDetail,
+    Saved,
+    /// The captures of one file that holds many.
+    SavedItems,
     Qr,
     Advanced,
     TxConfirm,
@@ -54,6 +59,8 @@ pub enum Effect {
     PresetChanged(FifoPreset),
     SendTestPing(BandPreset, FifoPreset),
     Replay(Capture),
+    ListSaved,
+    LoadSaved(PathBuf),
     SaveSnapshot,
     SaveSinglePacket(FifoPacket),
     SaveOokBurst(Box<OokBurst>),
@@ -126,9 +133,9 @@ fn inspect_packet(p: &FifoPacket) -> InspectPopup {
 /// The event of `rtl_433` with all its fields, and the time of every pulse.
 fn inspect_burst(b: &OokBurst) -> InspectPopup {
     let mut text = format!(
-        "{:.3} MHz, {}dBm\n{}, Te {} us, {:.1} ms\n",
+        "{:.3} MHz, {}\n{}, Te {} us, {:.1} ms\n",
         f64::from(b.freq_hz) / 1e6,
-        b.peak_rssi_dbm,
+        b.rssi_label(),
         b.profile.encoding.label(),
         b.profile.te_us,
         b.profile.duration_ms,
@@ -148,6 +155,14 @@ fn inspect_burst(b: &OokBurst) -> InspectPopup {
         text.push_str(" and more");
     }
     InspectPopup::text("OOK Frame", &text)
+}
+
+fn size_label(bytes: u64) -> String {
+    if bytes < 1_024 {
+        format!("{bytes} B")
+    } else {
+        format!("{:.1} KB", bytes as f64 / 1_024.0)
+    }
 }
 
 pub struct Model {
@@ -182,6 +197,10 @@ pub struct Model {
     /// It is sent as soon as its antenna is confirmed.
     pub pending_replay: Option<Capture>,
     pub transmitting: bool,
+    pub saved_files: Vec<SavedFile>,
+    pub saved_items: Vec<Capture>,
+    pub saved_nav: ListNav,
+    pub items_nav: ListNav,
     pub loot: Option<LootDir>,
     pub toast: String,
     pub logs: VecDeque<String>,
@@ -208,7 +227,7 @@ impl Model {
         let mut tx_nav = ListNav::detail();
         tx_nav.set_len(4);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(7);
+        help_nav.set_len(8);
         let root = if preflight.ready {
             View::BandActivity
         } else {
@@ -242,6 +261,10 @@ impl Model {
             interlock: TxInterlock::new(),
             pending_replay: None,
             transmitting: false,
+            saved_files: Vec::new(),
+            saved_items: Vec::new(),
+            saved_nav: ListNav::table(),
+            items_nav: ListNav::table(),
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
@@ -301,6 +324,29 @@ impl Model {
         }
     }
 
+    pub fn show_saved(&mut self, files: Vec<SavedFile>) {
+        self.saved_nav.set_len(files.len());
+        self.saved_nav.select(0);
+        self.saved_files = files;
+        self.stack.push(View::Saved);
+    }
+
+    pub fn show_loaded(&mut self, found: Result<Vec<Capture>, String>) {
+        match found {
+            Ok(mut items) if items.len() == 1 => self.open_capture(items.remove(0)),
+            Ok(items) => {
+                self.items_nav.set_len(items.len());
+                self.items_nav.select(0);
+                self.saved_items = items;
+                self.stack.push(View::SavedItems);
+            }
+            Err(why) => {
+                self.toast = fit_px(&why, TOAST_PX);
+                self.push_log(why);
+            }
+        }
+    }
+
     fn open_capture(&mut self, capture: Capture) {
         match capture {
             Capture::Frame(p) => {
@@ -324,6 +370,14 @@ impl Model {
             View::OokDetail => self.selected_ook.clone().map(|b| Capture::Burst(Box::new(b))),
             _ => None,
         }
+    }
+
+    fn already_saved(&mut self) -> bool {
+        let from_file = self.stack.contains(View::Saved);
+        if from_file {
+            self.toast = "It is a saved file".into();
+        }
+        from_file
     }
 
     /// Sends the open capture once, or asks for its antenna first.
@@ -377,7 +431,7 @@ impl Model {
                 Rtl433Decode::telemetry_summary,
             );
             let value =
-                format!("{} {}dBm {}", format_mhz(b.freq_hz), b.peak_rssi_dbm, b.row_title());
+                format!("{} {} {}", format_mhz(b.freq_hz), b.rssi_label(), b.row_title());
             (value, label)
         } else {
             let p = self.selected_packet.as_ref()?;
@@ -510,7 +564,11 @@ impl Model {
         if let Some(d) = &decoded {
             self.push_log(format!("rtl_433: {}", d.header_summary()));
         }
-        for b in self.ook_bursts.iter_mut().chain(&mut self.selected_ook) {
+        let from_files = self.saved_items.iter_mut().filter_map(|c| match c {
+            Capture::Burst(b) => Some(&mut **b),
+            Capture::Frame(_) => None,
+        });
+        for b in self.ook_bursts.iter_mut().chain(from_files).chain(&mut self.selected_ook) {
             if b.id == burst_id {
                 b.decode_pending = false;
                 b.rtl433.clone_from(&decoded);
@@ -680,7 +738,9 @@ impl Model {
                     }
                     Vec::new()
                 }
-                DeckKey::Soft(2) => self.set_band(self.band.next()),
+                DeckKey::Soft(2) => vec![Effect::ListSaved],
+                DeckKey::Left => self.set_band(self.band.prev()),
+                DeckKey::Right => self.set_band(self.band.next()),
                 DeckKey::Soft(4) if self.nothing_to_save() => {
                     self.toast = "Nothing to save yet".into();
                     Vec::new()
@@ -699,11 +759,32 @@ impl Model {
                 }
                 _ => Vec::new(),
             },
+            View::Saved => match key {
+                k if self.saved_nav.key(k) => Vec::new(),
+                DeckKey::Enter | DeckKey::Soft(4) => self
+                    .saved_files
+                    .get(self.saved_nav.sel)
+                    .map(|f| Effect::LoadSaved(f.path.clone()))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            },
+            View::SavedItems => match key {
+                k if self.items_nav.key(k) => Vec::new(),
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if let Some(c) = self.saved_items.get(self.items_nav.sel).cloned() {
+                        self.open_capture(c);
+                    }
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
             View::PacketDetail => match key {
                 DeckKey::Enter => {
                     self.popup = self.selected_packet.as_ref().map(inspect_packet);
                     Vec::new()
                 }
+                DeckKey::Soft(4) if self.already_saved() => Vec::new(),
                 DeckKey::Soft(4) => vec![Effect::SaveSnapshot],
                 DeckKey::Soft(1) => {
                     if self.selected_packet.is_some() {
@@ -726,6 +807,7 @@ impl Model {
                     self.popup = self.selected_ook.as_ref().map(inspect_burst);
                     Vec::new()
                 }
+                DeckKey::Soft(4) if self.already_saved() => Vec::new(),
                 DeckKey::Soft(4) => {
                     if let Some(b) = self.selected_ook.clone() {
                         vec![Effect::SaveOokBurst(Box::new(b))]
@@ -761,6 +843,7 @@ impl Model {
                 DeckKey::Soft(2) => {
                     self.hub_target().map(Effect::PushHub).into_iter().collect()
                 }
+                DeckKey::Enter | DeckKey::Soft(4) if self.already_saved() => Vec::new(),
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.qr_from_ook {
                         if let Some(b) = self.selected_ook.clone() {
@@ -941,6 +1024,20 @@ impl Model {
         items
     }
 
+    fn list_screen(&self, title: &str, chips: Vec<Chip>, table: Table) -> Screen {
+        let mut softkeys = vec![Softkey::close(true)];
+        softkeys.resize_with(4, Softkey::none);
+        softkeys.push(Softkey::new("Open").enabled(!table.rows.is_empty()));
+        Screen {
+            title: title.into(),
+            chips,
+            softkeys,
+            toast: self.toast.clone(),
+            body: Body::Table(table),
+            ..Default::default()
+        }
+    }
+
     pub fn render(&self) -> Screen {
         let mut chips = Vec::new();
         if self.demo {
@@ -1018,7 +1115,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         mode_key,
-                        Softkey::new("Band"),
+                        Softkey::new("Saved"),
                         Softkey::new("Adv"),
                         Softkey::new("Save").enabled(!self.nothing_to_save()),
                     ],
@@ -1026,6 +1123,28 @@ impl Model {
                     body: Body::Table(table),
                     ..Default::default()
                 }
+            }
+            View::Saved => {
+                let place = self.loot.as_ref().map_or("", |l| l.mode.describe());
+                let table = Table::windowed(PKT_COLS, &self.saved_nav, |i| {
+                    let f = &self.saved_files[i];
+                    let sub = format!("{} · {}", f.format.label(), size_label(f.bytes));
+                    Row::new([fit_px(&f.name(), 296)]).sub(sub)
+                })
+                .header(format!("{place} ({})", self.saved_files.len()))
+                .empty("No saved captures here");
+                self.list_screen("Saved", chips, table)
+            }
+            View::SavedItems => {
+                let table = Table::windowed(PKT_COLS, &self.items_nav, |i| {
+                    match &self.saved_items[i] {
+                        Capture::Frame(p) => packet_row(p),
+                        Capture::Burst(b) => burst_row(b),
+                    }
+                })
+                .header(format!("Captures in this file ({})", self.saved_items.len()))
+                .badge(266, 44);
+                self.list_screen("Saved", chips, table)
             }
             View::PacketDetail => {
                 let items = self
@@ -1059,7 +1178,7 @@ impl Model {
                         Softkey::new("QR").enabled(self.selected_packet.is_some()),
                         self.replay_key(),
                         Softkey::new("Adv"),
-                        Softkey::new("Save"),
+                        Softkey::new("Save").enabled(!self.stack.contains(View::Saved)),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -1122,12 +1241,14 @@ impl Model {
                             fixed,
                             Kv::new(
                                 "RF",
-                                format!(
-                                    "{} MHz · {} dBm ({})",
-                                    format_mhz(b.freq_hz),
-                                    b.peak_rssi_dbm,
-                                    signal_word(b.peak_rssi_dbm)
-                                ),
+                                match b.rssi_dbm() {
+                                    Some(dbm) => format!(
+                                        "{} MHz · {dbm} dBm ({})",
+                                        format_mhz(b.freq_hz),
+                                        signal_word(dbm)
+                                    ),
+                                    None => format!("{} MHz", format_mhz(b.freq_hz)),
+                                },
                             ),
                         ]
                     })
@@ -1140,7 +1261,7 @@ impl Model {
                         Softkey::new("QR").enabled(self.selected_ook.is_some()),
                         self.replay_key(),
                         Softkey::new("Adv"),
-                        Softkey::new("Save"),
+                        Softkey::new("Save").enabled(!self.stack.contains(View::Saved)),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
@@ -1213,7 +1334,7 @@ impl Model {
                         Softkey::none(),
                         Softkey::new("ToHub"),
                         Softkey::none(),
-                        Softkey::new("Save"),
+                        Softkey::new("Save").enabled(!self.stack.contains(View::Saved)),
                     ],
                     toast: self.toast.clone(),
                     body,
@@ -1297,6 +1418,7 @@ impl Model {
                     Kv::new("Antennas", "315 / 433 / 868-915 MHz RP-SMA whips"),
                     Kv::new("Keys", "Left/Right band, Up/Down squelch"),
                     Kv::new("Enter", "Shows an open frame or a log line in full"),
+                    Kv::new("Saved", "[6] in Packets opens your files"),
                     Kv::new("Replay", "[6] on a frame sends it once"),
                     Kv::new("Safety", "RX-only until you confirm antenna"),
                 ];
@@ -1532,7 +1654,7 @@ mod tests {
         let mut m = listening();
         m.interlock.confirm_antenna(m.band.antenna_label());
         let mut burst = crate::ook::demo_ook_bursts(BandPreset::Mhz315).remove(1);
-        m.open_capture(Capture::Burst(Box::new(burst.clone())));
+        m.show_loaded(Ok(vec![Capture::Burst(Box::new(burst.clone()))]));
         assert_eq!(m.view(), View::OokDetail);
         assert!(m.on_key(DeckKey::Soft(2)).is_empty());
         assert!(m.render().text().contains("Attach 315 MHz antenna"));
@@ -1549,10 +1671,10 @@ mod tests {
         m.on_key(DeckKey::Back);
 
         burst.freq_hz = 370_000_000;
-        m.open_capture(Capture::Burst(Box::new(burst)));
+        m.show_loaded(Ok(vec![Capture::Burst(Box::new(burst))]));
         assert!(!m.render().softkeys[2].usable() && m.on_key(DeckKey::Soft(2)).is_empty());
         assert_eq!(m.toast, "Outside the CC1101 bands");
-        let fits = |toast: &str| cz_kit::geometry::fit_title_px(toast, cz_kit::screen::TOAST_PX) == toast;
+        let fits = |toast: &str| cz_kit::geometry::fit_title_px(toast, TOAST_PX) == toast;
         assert!(fits(&m.toast) && fits("Replayed 2048 pulses") && fits("Stopped by Passive"));
     }
 
@@ -1564,6 +1686,45 @@ mod tests {
         assert!(m.pending_replay.is_some());
         m.set_preflight(PreflightCheck::default());
         assert!(m.view() == View::Preflight && m.pending_replay.is_none());
+    }
+
+    #[test]
+    fn saved_files_open_as_one_capture_or_as_a_list() {
+        let mut m = listening();
+        assert_eq!(m.on_key(DeckKey::Right), vec![Effect::BandChanged(BandPreset::Mhz868)]);
+        assert_eq!(m.on_key(DeckKey::Left), vec![Effect::BandChanged(BandPreset::Mhz433)]);
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::ListSaved]);
+        m.show_saved(Vec::new());
+        assert!(m.render().text().contains("No saved captures here"));
+        assert!(!m.render().softkeys[4].usable() && m.on_key(DeckKey::Enter).is_empty());
+
+        m.show_loaded(Err("Only RAW .sub files work".into()));
+        assert_eq!((m.view(), m.toast.as_str()), (View::Saved, "Only RAW .sub files work"));
+
+        let all: Vec<_> = crate::mock_packets(BandPreset::Mhz915, FifoPreset::Fsk2_100k)
+            .into_iter()
+            .map(Capture::Frame)
+            .chain(m.ook_bursts.iter().cloned().map(|b| Capture::Burst(Box::new(b))))
+            .collect();
+        m.show_loaded(Ok(all.clone()));
+        assert_eq!((m.view(), m.items_nav.len), (View::SavedItems, all.len()));
+        for (i, capture) in all.iter().enumerate() {
+            m.items_nav.select(i);
+            m.on_key(DeckKey::Enter);
+            assert_eq!(m.open_one().as_ref(), Some(capture));
+            assert!(!m.render().softkeys[4].usable() && m.on_key(DeckKey::Soft(4)).is_empty());
+            assert_eq!(m.toast, "It is a saved file");
+            m.on_key(DeckKey::Back);
+        }
+
+        // A decode that comes late is in the list and in the open view.
+        m.on_key(DeckKey::Enter);
+        let Some(Capture::Burst(b)) = m.open_one() else { panic!() };
+        let decode = Rtl433Decode { model: "Nexus-TH".into(), ..Default::default() };
+        m.apply_ook_decode(b.id, Some(decode));
+        assert!(m.render().text().contains("Nexus-TH"));
+        m.on_key(DeckKey::Back);
+        assert!(m.render().text().contains("Nexus-TH"));
     }
 
     #[test]

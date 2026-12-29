@@ -15,6 +15,7 @@ fn assert_native_softkeys(app: &cz_subghz::App) {
         View::Preflight => "Retry",
         View::BandActivity => "Pause",
         View::Packets | View::PacketDetail | View::OokDetail | View::Qr => "Save",
+        View::Saved | View::SavedItems => "Open",
         View::Advanced => "Preset",
         View::TxConfirm => "Confirm",
         View::Help => "",
@@ -171,9 +172,17 @@ fn subghz_progressive_flow_and_shots() {
     shot::press(w, DeckKey::Enter);
     shot::press(w, DeckKey::Soft(0)); // -> Packets
 
-    shot::press(w, DeckKey::Enter); // -> OokDetail
+    // [6] Saved lists the pair, and a file opens as the capture that it was.
     let quiet = || app.inspect(|m| m.toast.is_empty()).unwrap();
     assert!(shot::pump_until(quiet, Duration::from_secs(5)));
+    shot::press(w, DeckKey::Soft(2));
+    assert_eq!(app.inspect(|m| (m.view(), m.saved_files.len())).unwrap(), (View::Saved, 2));
+    save("2h_saved");
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::OokDetail);
+    let loaded = app.inspect(|m| m.render().text()).unwrap();
+    assert!(loaded.contains("0x5A3C02") && loaded.contains("868.35 MHz"), "{loaded}");
+    save("2i_saved_ook");
 
     // [6] Replay asks for the antenna, and the demo sends nothing.
     shot::press(w, DeckKey::Soft(2));
@@ -183,6 +192,7 @@ fn subghz_progressive_flow_and_shots() {
     let after = app.inspect(|m| (m.view(), m.toast.clone())).unwrap();
     assert_eq!(after, (View::OokDetail, "Sent (demo)".into()));
     save("2k_replayed");
+    shot::press(w, DeckKey::Soft(0)); // -> Saved
     shot::press(w, DeckKey::Soft(0)); // -> Packets
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Packets);
     shot::press(w, DeckKey::Soft(1)); // -> back to FSK mode
