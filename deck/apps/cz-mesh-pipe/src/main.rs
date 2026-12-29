@@ -119,6 +119,9 @@ struct PipeReport {
 }
 
 fn deliver(link: &mut Link, text: &str, dry_run: bool, mock: bool) -> Result<&'static str, String> {
+    if passive_enabled() {
+        return Err("blocked: Passive is on".into());
+    }
     if dry_run {
         return Ok("dry-run");
     }
@@ -155,7 +158,6 @@ fn process_new_lines(
     }
     state.last_offset += buf.len() as u64;
 
-    let passive = passive_enabled();
     let mut sent = 0u64;
     let mut dropped = 0u64;
     let mut last_tx = "none".to_string();
@@ -170,6 +172,7 @@ fn process_new_lines(
             continue;
         };
         let ts = now_secs();
+        let passive = passive_enabled();
         match state.check(&key, ts, passive) {
             GateVerdict::Allow => match deliver(link, &msg, dry_run, mock) {
                 Ok(tr) => {
@@ -265,7 +268,8 @@ fn main() {
     let mut link = Link::to(&host);
     if let Some(text) = flag_val(&args, "--send") {
         let ts = now_secs();
-        let rep = match state.check(&text, ts, state.passive) {
+        let passive = passive_enabled();
+        let rep = match state.check(&text, ts, passive) {
             GateVerdict::Allow => match deliver(&mut link, &text, dry_run, mock) {
                 Ok(tr) => {
                     state.record_sent(&text, &text, ts);

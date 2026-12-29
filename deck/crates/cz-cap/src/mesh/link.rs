@@ -296,8 +296,16 @@ impl Drop for Outbox {
 
 /// Asks `cz-mesh` to send `text`. `None` when it is not there, so nothing was sent. No answer in
 /// time is an error: the text can be on the air already.
-fn ask_app(dir: &Path, id: u32, text: &str) -> Option<Result<(), String>> {
+fn ask_app(
+    dir: &Path,
+    id: u32,
+    text: &str,
+    blocked: &mut dyn FnMut() -> bool,
+) -> Option<Result<(), String>> {
     let conn = UnixStream::connect(dir.join(OUTBOX)).ok()?;
+    if blocked() {
+        return Some(Err("blocked: Passive is on".into()));
+    }
     let _ = conn.set_read_timeout(Some(ANSWER_WAIT));
     let _ = conn.set_write_timeout(Some(ASK_WAIT));
     let request = Request {
@@ -323,9 +331,22 @@ pub fn send_through_app(
     text: &str,
     patience: Duration,
 ) -> Option<Result<(), String>> {
+    send_through_app_unless(dir, id, text, patience, crate::passive_enabled)
+}
+
+pub fn send_through_app_unless(
+    dir: &Path,
+    id: u32,
+    text: &str,
+    patience: Duration,
+    mut blocked: impl FnMut() -> bool,
+) -> Option<Result<(), String>> {
     let deadline = Instant::now() + patience;
     loop {
-        if let Some(answer) = ask_app(dir, id, text) {
+        if blocked() {
+            return Some(Err("blocked: Passive is on".into()));
+        }
+        if let Some(answer) = ask_app(dir, id, text, &mut blocked) {
             return Some(answer);
         }
         if !LinkStatus::read(dir).held_by_app() {

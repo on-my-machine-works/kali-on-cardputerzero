@@ -10,12 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cz_cap::mesh::link::{
-    keep_for_app, port_has_client, send_through_app, shared_dir, HeardText, LinkStatus,
+    keep_for_app, port_has_client, send_through_app_unless, shared_dir, HeardText, LinkStatus,
 };
 use cz_cap::mesh::proto::{
     encode_text, encode_want_config, FromRadioMsg, BROADCAST_ADDR, NONCE_ONLY_CONFIG,
 };
 use cz_cap::mesh::Frames;
+use cz_cap::passive_enabled;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1:4403";
 /// `cz-mesh` tries again 1.5 s after it lost the service.
@@ -69,13 +70,31 @@ impl Link {
 
     /// Sends `text` and says which way it went.
     pub fn send(&mut self, id: u32, text: &str) -> Result<&'static str, String> {
+        self.send_unless(id, text, passive_enabled)
+    }
+
+    fn send_unless(
+        &mut self,
+        id: u32,
+        text: &str,
+        mut blocked: impl FnMut() -> bool,
+    ) -> Result<&'static str, String> {
+        if blocked() {
+            return Err("blocked: Passive is on".into());
+        }
         if let Some(dir) = &self.shared {
-            if let Some(answer) = send_through_app(dir, id, text, PATIENCE) {
+            if let Some(answer) = send_through_app_unless(dir, id, text, PATIENCE, &mut blocked) {
                 return answer.map(|()| "cz-mesh");
             }
         }
+        if blocked() {
+            return Err("blocked: Passive is on".into());
+        }
         let frame = encode_text(text, BROADCAST_ADDR, 0, id);
         if let Some(frames) = &mut self.frames {
+            if blocked() {
+                return Err("blocked: Passive is on".into());
+            }
             let sent = frames.stream.write_all(&frame);
             if sent.is_err() {
                 self.lose();
@@ -83,6 +102,9 @@ impl Link {
             return sent.map(|()| "tcp").map_err(|e| unreachable(&self.host, &e));
         }
         let mut stream = self.connect()?;
+        if blocked() {
+            return Err("blocked: Passive is on".into());
+        }
         stream
             .write_all(&frame)
             .map(|()| "tcp")
@@ -325,5 +347,44 @@ mod tests {
             Err(format!("meshtasticd ({host}) unreachable: {refused}")),
             "one reason only"
         );
+    }
+
+    #[test]
+    fn passive_flip_during_arbitration_or_connect_writes_no_outbound_bytes() {
+        let dir = temp("passive-race");
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut link = link_to(&service, &dir);
+
+        let mut checks = 0u32;
+        let res = link.send_unless(7, "SECRET ALERT", || {
+            checks += 1;
+            checks >= 4
+        });
+        assert_eq!(res, Err("blocked: Passive is on".into()));
+
+        let (mut accepted, _) = service.accept().unwrap();
+        accepted
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let _ = accepted.read_to_end(&mut buf);
+        assert!(buf.is_empty(), "outbound bytes leaked after Passive flip: {buf:?}");
+
+        std::os::unix::fs::symlink("/bin/sh", dir.join("cz-deck")).unwrap();
+        let mut app = Command::new(dir.join("cz-deck"))
+            .args(["-c", "read x"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        LinkStatus::update(&dir, |s| s.holder_pid = app.id()).unwrap();
+        let mut wait_checks = 0u32;
+        let res2 = link.send_unless(8, "SECRET ALERT 2", || {
+            wait_checks += 1;
+            wait_checks >= 3
+        });
+        assert_eq!(res2, Err("blocked: Passive is on".into()));
+        app.kill().unwrap();
+        app.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
