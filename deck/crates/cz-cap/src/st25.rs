@@ -28,6 +28,7 @@ const REG_TIMER_EMV: u8 = 0x12;
 const REG_IRQ_MASK_MAIN: u8 = 0x16;
 const REG_IRQ_MAIN: u8 = 0x1A;
 const REG_FIFO_STATUS1: u8 = 0x1E;
+const REG_PASSIVE_TARGET_STATE: u8 = 0x21;
 const REG_NUM_TX1: u8 = 0x22;
 const REG_ANT_TUNE1: u8 = 0x26;
 const REG_TX_DRIVER: u8 = 0x28;
@@ -83,6 +84,9 @@ const MODE_TARGET_F: u8 = 0x98;
 
 const PT_LISTEN: u8 = 0x5C;
 const PT_D_106_AC_A: u8 = 0x01;
+const PT_STATE_ACTIVE: u8 = 0x05;
+/// Set when the card was woken up from sleep.
+const PT_STATE_STAR: u8 = 0x08;
 const AUX_NFC_ID_MASK: u8 = 0x30;
 const AUX_NFC_ID_7: u8 = 0x10;
 const AUX_MOD_LM: u8 = 0x30;
@@ -104,12 +108,20 @@ const I_EON: u32 = 0x0010_0000;
 const I_EOF: u32 = 0x0008_0000;
 const I_CAC: u32 = 0x0004_0000;
 const I_CAT: u32 = 0x0002_0000;
+const I_CRC: u32 = 0x0000_8000;
 const I_PAR: u32 = 0x0000_4000;
 const I_ERR2: u32 = 0x0000_2000;
 const I_ERR1: u32 = 0x0000_1000;
 const I_WU_A: u32 = 0x0000_0001;
 const I_WU_A_X: u32 = 0x0000_0002;
 const I_WU_F: u32 = 0x0000_0010;
+const I_RX_BAD: u32 = I_CRC | I_PAR | I_ERR1 | I_ERR2;
+
+const FIFO_LEN: usize = 512;
+/// The whole memory of an NTAG216 in one answer.
+const MAX_TARGET_TX: usize = 924;
+/// The time of one byte and its parity bit at 106 kbit/s.
+const BYTE_US: u64 = 85;
 
 const FC_HZ: u64 = 13_560_000;
 const FSC_TABLE: [usize; 9] = [16, 24, 32, 40, 48, 64, 96, 128, 256];
@@ -670,6 +682,16 @@ pub fn crc_a(data: &[u8]) -> [u8; 2] {
     [w as u8, (w >> 8) as u8]
 }
 
+/// The chip checks the CRC of a frame but leaves it in the FIFO (DS12484, 2.2.13). It is dropped
+/// only where it is, so that a frame without one stays whole.
+fn drop_crc_a(frame: &mut Vec<u8>) {
+    if let Some((payload, crc)) = frame.split_last_chunk::<2>() {
+        if crc_a(payload) == *crc {
+            frame.truncate(frame.len() - 2);
+        }
+    }
+}
+
 pub fn fsc_from_code(code: u8) -> usize {
     FSC_TABLE.get(usize::from(code)).copied().unwrap_or(256)
 }
@@ -1017,6 +1039,9 @@ pub trait NfcBackend {
         false
     }
     fn target_unmask_rx(&mut self) {}
+    /// The reader sent `HLTA`. Unlike `target_sleep`, this never stops a wake-up that the chip
+    /// has already begun to answer.
+    fn target_note_halted(&mut self) {}
     fn target_sense(&mut self) {}
     fn target_sleep(&mut self) {}
     fn target_stop(&mut self) {}
@@ -1169,8 +1194,14 @@ pub fn open_st25_session(app_name: &str) -> Result<(CapSession, St25), String> {
     Ok((session, st25))
 }
 
+enum Bus {
+    Spi(Spi),
+    #[cfg(test)]
+    Sim(std::rc::Rc<std::cell::RefCell<target_tests::SimChip>>),
+}
+
 pub struct St25 {
-    spi: Spi,
+    bus: Bus,
     irq: Option<GpioLine>,
     pending: u32,
     pub identity: u8,
@@ -1182,10 +1213,9 @@ pub struct St25 {
 }
 
 impl St25 {
-    pub fn open() -> io::Result<Self> {
-        let spi = Spi::open(SPI_NFC, 1, SPI_HZ)?;
-        let mut c = Self {
-            spi,
+    fn on(bus: Bus) -> Self {
+        Self {
+            bus,
             irq: None,
             pending: 0,
             identity: 0,
@@ -1194,7 +1224,11 @@ impl St25 {
             mode: 0,
             listening: false,
             was_active: false,
-        };
+        }
+    }
+
+    pub fn open() -> io::Result<Self> {
+        let mut c = Self::on(Bus::Spi(Spi::open(SPI_NFC, 1, SPI_HZ)?));
         for _ in 0..5 {
             c.identity = c.rd(REG_IC_IDENTITY);
             if c.identity & 0xF8 == 0x28 {
@@ -1213,7 +1247,13 @@ impl St25 {
     }
 
     fn xfer(&self, b: &mut [u8]) {
-        let _ = self.spi.xfer(b);
+        match &self.bus {
+            Bus::Spi(spi) => {
+                let _ = spi.xfer(b);
+            }
+            #[cfg(test)]
+            Bus::Sim(chip) => chip.borrow_mut().xfer(b),
+        }
     }
 
     fn rd(&self, reg: u8) -> u8 {
@@ -1422,11 +1462,23 @@ impl St25 {
         self.wr_n(REG_NRT1, &nrt.to_be_bytes());
     }
 
-    fn read_fifo_with_bits(&self) -> Option<(Vec<u8>, usize)> {
+    /// The bytes in the FIFO, and the bits of the last one when it is not whole.
+    fn fifo_fill(&self) -> (usize, usize) {
         let mut st = [0u8; 2];
         self.rd_n(REG_FIFO_STATUS1, &mut st);
         let bytes = st[0] as usize | ((st[1] as usize & 0xC0) << 2);
-        let last_bits = ((st[1] >> 1) & 7) as usize;
+        (bytes, ((st[1] >> 1) & 7) as usize)
+    }
+
+    fn load_fifo(&self, bytes: &[u8]) {
+        let mut load = Vec::with_capacity(bytes.len() + 1);
+        load.push(OP_FIFO_LOAD);
+        load.extend_from_slice(bytes);
+        self.xfer(&mut load);
+    }
+
+    fn read_fifo_with_bits(&self) -> Option<(Vec<u8>, usize)> {
+        let (bytes, last_bits) = self.fifo_fill();
         if bytes == 0 {
             return None;
         }
@@ -1449,10 +1501,7 @@ impl St25 {
         self.cmd(CMD_CLEAR_FIFO);
         let byte_len = nbits.div_ceil(8);
         if byte_len > 0 {
-            let mut load = Vec::with_capacity(byte_len + 1);
-            load.push(OP_FIFO_LOAD);
-            load.extend_from_slice(&tx[..byte_len]);
-            self.xfer(&mut load);
+            self.load_fifo(&tx[..byte_len]);
             let num = ((nbits / 8) as u16) << 3 | (nbits % 8) as u16;
             self.wr_n(REG_NUM_TX1, &num.to_be_bytes());
         }
@@ -1872,7 +1921,8 @@ impl St25 {
     }
 
     fn target_tx(&mut self, payload: &[u8], bits: usize, command: u8) -> bool {
-        if passive_enabled() || !self.listening || payload.is_empty() || payload.len() > 510 {
+        let fits = (1..=MAX_TARGET_TX).contains(&payload.len());
+        if passive_enabled() || !self.listening || !fits {
             if passive_enabled() {
                 self.listen_stop();
             }
@@ -1885,14 +1935,17 @@ impl St25 {
         }
         self.wr(REG_ISO14443A, 0x00);
         self.cmd(CMD_CLEAR_FIFO);
-        let mut load = Vec::with_capacity(payload.len() + 1);
-        load.push(OP_FIFO_LOAD);
-        load.extend_from_slice(payload);
-        self.xfer(&mut load);
+        let (first, rest) = payload.split_at(payload.len().min(FIFO_LEN));
+        self.load_fifo(first);
         // Whole bytes from bit 3 on, and below them the bits of the last part of a byte.
         self.wr_n(REG_NUM_TX1, &(bits as u16).to_be_bytes());
         self.cmd(command);
         let tx_us = (payload.len() as u64).saturating_mul(95) + 12_000;
+        if !self.feed_fifo(rest) {
+            self.cmd(CMD_STOP_ALL);
+            self.cmd(CMD_CLEAR_FIFO);
+            return false;
+        }
         let hit = self.wait_irq(I_TXE | I_EOF, Duration::from_micros(tx_us));
         if (hit & I_EOF) != 0 {
             self.pending |= I_EOF;
@@ -1901,10 +1954,31 @@ impl St25 {
         (hit & I_TXE) != 0
     }
 
+    /// Fills up the FIFO while it is being sent. False when it did not get emptier.
+    fn feed_fifo(&mut self, mut rest: &[u8]) -> bool {
+        const PART: usize = 128;
+        while !rest.is_empty() {
+            let want = rest.len().min(PART);
+            let started = Instant::now();
+            while FIFO_LEN - self.fifo_fill().0.min(FIFO_LEN) < want {
+                if started.elapsed() > Duration::from_micros(4 * PART as u64 * BYTE_US) {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            let (part, left) = rest.split_at(want);
+            self.load_fifo(part);
+            rest = left;
+        }
+        true
+    }
+
     fn target_goto(&mut self, sleep: bool) {
         self.wr(REG_ISO14443A, 0x00);
         self.modify(REG_AUX, 0, AUX_NO_CRC_RX);
         self.modify(REG_PASSIVE_TARGET, 0, PT_D_106_AC_A);
+        // The four bits of an ACK or NACK would stay for the answers after this one.
+        self.wr_n(REG_NUM_TX1, &[0, 0]);
         self.cmd(CMD_STOP_ALL);
         self.cmd(if sleep {
             CMD_GOTO_SLEEP
@@ -2343,30 +2417,33 @@ impl NfcBackend for St25 {
         self.pending = 0;
 
         if (irqs & (I_WU_A | I_WU_A_X)) != 0 {
-            self.modify(REG_PASSIVE_TARGET, PT_D_106_AC_A, 0);
-            self.wr(REG_ISO14443A, 0x00);
-            self.modify(REG_AUX, AUX_NO_CRC_RX, 0);
+            // No register is written here: the first command can come 86 us after the SAK, and
+            // a new setting in the middle of it would lose it.
             self.was_active = true;
-            // Preserve any coalesced RXE/EOF/error bits for the immediate next poll.
-            self.pending |= irqs & !(I_WU_A | I_WU_A_X | I_EON);
+            // Preserve any coalesced RXE/EOF/error bits for the immediate next poll. Errors
+            // without a frame are from calls of other card types before the selection.
+            self.pending = irqs & !(I_WU_A | I_WU_A_X | I_EON);
+            if (irqs & I_RXE) == 0 {
+                self.pending &= !I_RX_BAD;
+            }
             return TargetEvent::Activated;
         }
 
         if (irqs & I_RXE) != 0 && (irqs & I_EOF) == 0 && self.was_active {
-            let Some((rd, last_bits)) = self.read_fifo_with_bits() else {
+            let Some((mut rd, last_bits)) = self.read_fifo_with_bits() else {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
                 return TargetEvent::Idle;
             };
-            if (irqs & (I_PAR | I_ERR1 | I_ERR2)) != 0 || last_bits != 0 || rd.len() < 3 {
+            if (irqs & I_RX_BAD) != 0 || last_bits != 0 || rd.is_empty() {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
                 return TargetEvent::BadFrame;
             }
-            let (payload, rx_crc) = rd.split_at(rd.len() - 2);
-            if crc_a(payload) != [rx_crc[0], rx_crc[1]] {
+            drop_crc_a(&mut rd);
+            if rd.is_empty() {
                 self.cmd(CMD_UNMASK_RECEIVE_DATA);
                 return TargetEvent::BadFrame;
             }
-            return TargetEvent::RxFrame(payload.to_vec());
+            return TargetEvent::RxFrame(rd);
         }
 
         if (irqs & I_EOF) != 0 && !self.external_field_detected() {
@@ -2386,9 +2463,29 @@ impl NfcBackend for St25 {
     }
 
     fn target_unmask_rx(&mut self) {
-        if self.listening && !passive_enabled() {
+        // A frame that is in already gets read first.
+        if self.listening && !passive_enabled() && self.pending & I_RXE == 0 {
             self.cmd(CMD_UNMASK_RECEIVE_DATA);
         }
+    }
+
+    fn target_note_halted(&mut self) {
+        if !self.listening || passive_enabled() {
+            return;
+        }
+        self.was_active = false;
+        self.pending |= self.read_irqs();
+        if (self.pending & (I_WU_A | I_WU_A_X)) != 0 {
+            return;
+        }
+        // The chip leaves HLTA to us (DS12484, 4.2.14). Its state tells whether it is selected
+        // still, and without the command it would not answer the next wake-up.
+        let state = self.rd(REG_PASSIVE_TARGET_STATE) & 0x0F;
+        if state & !PT_STATE_STAR == PT_STATE_ACTIVE {
+            self.cmd(CMD_GOTO_SLEEP);
+        }
+        self.cmd(CMD_CLEAR_FIFO);
+        self.cmd(CMD_UNMASK_RECEIVE_DATA);
     }
 
     fn target_sense(&mut self) {
@@ -2524,5 +2621,299 @@ mod tests {
                 qr_payload: None,
             }]
         );
+    }
+}
+
+/// The passive target mode against a chip that behaves as DS12484 describes it.
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    use crate::ENV_LOCK;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const IDLE: u8 = 0x01;
+    const HALT: u8 = 0x09;
+    const ACTIVE: u8 = 0x05;
+    const ACTIVE_STAR: u8 = 0x0D;
+
+    pub struct SimChip {
+        regs: [u8; 64],
+        regs_b: [u8; 64],
+        fifo: Vec<u8>,
+        last_bits: u8,
+        irqs: u32,
+        state: u8,
+        masked: bool,
+        /// What the reader still waits for, and how much of it the chip has sent.
+        sending: Option<(usize, bool)>,
+        sent: Vec<u8>,
+        answers: Vec<Vec<u8>>,
+        commands: Vec<u8>,
+        writes: Vec<u8>,
+        overrun: bool,
+        keeps_crc: bool,
+    }
+
+    impl SimChip {
+        fn new() -> Self {
+            Self {
+                regs: [0; 64],
+                regs_b: [0; 64],
+                fifo: Vec::new(),
+                last_bits: 0,
+                irqs: 0,
+                state: 0,
+                masked: false,
+                sending: None,
+                sent: Vec::new(),
+                answers: Vec::new(),
+                commands: Vec::new(),
+                writes: Vec::new(),
+                overrun: false,
+                keeps_crc: true,
+            }
+        }
+
+        fn load(&mut self, bytes: &[u8]) {
+            self.fifo.extend_from_slice(bytes);
+            self.overrun |= self.fifo.len() > FIFO_LEN;
+        }
+
+        /// Every transfer lets some of the answer go out.
+        fn air(&mut self) {
+            let Some((total, crc)) = self.sending else {
+                return;
+            };
+            let n = self.fifo.len().min(40).min(total - self.sent.len());
+            self.sent.extend(self.fifo.drain(..n));
+            if self.sent.len() == total {
+                let mut answer = std::mem::take(&mut self.sent);
+                if crc {
+                    answer.extend(crc_a(&answer.clone()));
+                }
+                self.answers.push(answer);
+                self.sending = None;
+                self.masked = false;
+                self.irqs |= I_TXE;
+            }
+        }
+
+        pub fn xfer(&mut self, b: &mut [u8]) {
+            self.air();
+            match b[0] {
+                CMD_SPACE_B if b[1] & OP_READ != 0 => b[2] = self.regs_b[usize::from(b[1] & 0x3F)],
+                CMD_SPACE_B => {
+                    let from = usize::from(b[1] & 0x3F);
+                    self.regs_b[from..from + b.len() - 2].copy_from_slice(&b[2..]);
+                }
+                CMD_TEST_ACCESS | OP_PT_A_LOAD => {}
+                OP_FIFO_LOAD => self.load(&b[1..]),
+                OP_FIFO_READ => {
+                    let n = b.len() - 1;
+                    b[1..].copy_from_slice(&self.fifo[..n]);
+                    self.fifo.drain(..n);
+                }
+                c if c & 0xC0 == 0xC0 => self.command(c),
+                op if op & OP_READ != 0 => {
+                    for (i, out) in b[1..].iter_mut().enumerate() {
+                        *out = self.read(op & 0x3F, i);
+                    }
+                    if op & 0x3F == REG_IRQ_MAIN {
+                        self.irqs = 0;
+                    }
+                }
+                reg => {
+                    let from = usize::from(reg);
+                    self.regs[from..from + b.len() - 1].copy_from_slice(&b[1..]);
+                    self.writes.push(reg);
+                }
+            }
+        }
+
+        fn read(&self, reg: u8, i: usize) -> u8 {
+            match reg {
+                REG_IRQ_MAIN => self.irqs.to_be_bytes()[i],
+                REG_FIFO_STATUS1 if i == 0 => self.fifo.len() as u8,
+                REG_FIFO_STATUS1 => ((self.fifo.len() >> 2) as u8 & 0xC0) | self.last_bits << 1,
+                REG_PASSIVE_TARGET_STATE => self.state,
+                REG_AUX_DISPLAY => AUX_DISPLAY_EFD_O,
+                _ => self.regs[usize::from(reg) + i],
+            }
+        }
+
+        fn command(&mut self, c: u8) {
+            self.commands.push(c);
+            match c {
+                CMD_GOTO_SENSE => self.state = IDLE,
+                CMD_GOTO_SLEEP => self.state = HALT,
+                CMD_CLEAR_FIFO => {
+                    self.fifo.clear();
+                    self.last_bits = 0;
+                }
+                CMD_UNMASK_RECEIVE_DATA => self.masked = false,
+                CMD_TRANSMIT_WITH_CRC | CMD_TRANSMIT_WITHOUT_CRC => {
+                    let at = usize::from(REG_NUM_TX1);
+                    let bits = usize::from(u16::from_be_bytes([self.regs[at], self.regs[at + 1]]));
+                    self.sending = Some((bits.div_ceil(8), c == CMD_TRANSMIT_WITH_CRC));
+                }
+                _ => {}
+            }
+        }
+
+        /// WUPA and SELECT. Only a card that waits for a call answers.
+        fn select(&mut self) -> bool {
+            let armed = self.regs[usize::from(REG_PASSIVE_TARGET)] & PT_D_106_AC_A == 0;
+            match self.state {
+                IDLE if armed => {
+                    self.state = ACTIVE;
+                    self.irqs |= I_WU_A;
+                }
+                HALT if armed => {
+                    self.state = ACTIVE_STAR;
+                    self.irqs |= I_WU_A_X;
+                }
+                _ => return false,
+            }
+            self.masked = false;
+            true
+        }
+
+        fn send(&mut self, frame: &[u8]) {
+            assert!(!self.masked, "the receiver is still off");
+            self.masked = true;
+            self.fifo.extend_from_slice(frame);
+            if self.keeps_crc {
+                self.fifo.extend(crc_a(frame));
+            }
+            self.irqs |= I_RXE;
+        }
+    }
+
+    fn listening() -> (Rc<RefCell<SimChip>>, St25) {
+        let chip = Rc::new(RefCell::new(SimChip::new()));
+        let mut st25 = St25::on(Bus::Sim(Rc::clone(&chip)));
+        assert!(st25.target_start_a(true, &[0; 15]));
+        let mut c = chip.borrow_mut();
+        c.commands.clear();
+        c.writes.clear();
+        drop(c);
+        (chip, st25)
+    }
+
+    fn quiet() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn a_reader_selects_twice_and_reads_without_a_register_write_in_between() {
+        let _g = quiet();
+        for keeps_crc in [true, false] {
+            let (chip, mut st25) = listening();
+            chip.borrow_mut().keeps_crc = keeps_crc;
+            assert!(chip.borrow_mut().select());
+            // The first command is there before the driver looks at the selection.
+            chip.borrow_mut().send(&[0x50, 0x00]);
+            assert_eq!(st25.target_poll(), TargetEvent::Activated);
+            assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x50, 0x00]));
+            assert!(chip.borrow().writes.is_empty(), "nothing may change after the SAK");
+            assert_eq!(chip.borrow().regs[usize::from(REG_AUX)] & AUX_NO_CRC_RX, 0);
+
+            st25.target_note_halted();
+            assert_eq!(chip.borrow().state, HALT);
+            assert!(!chip.borrow().commands.contains(&CMD_STOP_ALL));
+            assert!(chip.borrow_mut().select(), "the second pass comes at once");
+            assert_eq!(st25.target_poll(), TargetEvent::Activated);
+
+            for (ask, answer) in [
+                (&[0x60][..], &[0, 4, 4, 2, 1, 0, 0x11, 3][..]),
+                (&[0x30, 0], &[7; 16]),
+            ] {
+                chip.borrow_mut().send(ask);
+                assert_eq!(st25.target_poll(), TargetEvent::RxFrame(ask.to_vec()));
+                assert!(st25.target_tx_crc_a(answer));
+                let got = chip.borrow_mut().answers.pop().unwrap();
+                assert_eq!(got, [answer, &crc_a(answer)].concat());
+            }
+        }
+    }
+
+    #[test]
+    fn a_wake_up_during_hlta_is_not_stopped() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        chip.borrow_mut().select();
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        chip.borrow_mut().send(&[0x50, 0x00]);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x50, 0x00]));
+        // As if the chip had gone to sleep by itself and had answered the next call.
+        chip.borrow_mut().state = HALT;
+        assert!(chip.borrow_mut().select());
+        chip.borrow_mut().commands.clear();
+        st25.target_note_halted();
+        assert!(chip.borrow().commands.is_empty());
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        chip.borrow_mut().fifo.clear();
+        chip.borrow_mut().send(&[0x60]);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x60]));
+    }
+
+    #[test]
+    fn a_frame_with_an_error_is_refused_and_the_receiver_goes_on() {
+        let _g = quiet();
+        assert_eq!(I_CRC >> 8, 0x80, "bit 7 of the error register");
+        let (chip, mut st25) = listening();
+        chip.borrow_mut().select();
+        // Errors of a call for another card type, before the selection.
+        chip.borrow_mut().irqs |= I_CRC | I_PAR;
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        for bad in [I_CRC, I_PAR, I_ERR1, I_ERR2] {
+            chip.borrow_mut().send(&[0x60]);
+            chip.borrow_mut().irqs |= bad;
+            assert_eq!(st25.target_poll(), TargetEvent::BadFrame, "{bad:08x}");
+            assert!(!chip.borrow().masked);
+        }
+        chip.borrow_mut().send(&[0x52]);
+        chip.borrow_mut().last_bits = 7;
+        assert_eq!(st25.target_poll(), TargetEvent::BadFrame, "a WUPA is no command");
+        chip.borrow_mut().last_bits = 0;
+        chip.borrow_mut().send(&[]);
+        assert_eq!(st25.target_poll(), TargetEvent::BadFrame);
+        chip.borrow_mut().send(&[0x60]);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x60]));
+    }
+
+    #[test]
+    fn four_bits_do_not_stay_after_a_reset() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        chip.borrow_mut().select();
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        chip.borrow_mut().send(&[0x1A, 0x00]);
+        assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x1A, 0x00]));
+        assert!(st25.target_tx_bits4(0));
+        let nbtx = usize::from(REG_NUM_TX1);
+        assert_eq!(chip.borrow().regs[nbtx..nbtx + 2], [0, 4]);
+        st25.target_sense();
+        assert_eq!(chip.borrow().regs[nbtx..nbtx + 2], [0, 0]);
+        assert!(chip.borrow_mut().select());
+    }
+
+    #[test]
+    fn an_answer_longer_than_the_fifo_is_filled_up_on_the_way() {
+        let _g = quiet();
+        let (chip, mut st25) = listening();
+        chip.borrow_mut().select();
+        assert_eq!(st25.target_poll(), TargetEvent::Activated);
+        for len in [510, 512, 540, MAX_TARGET_TX] {
+            let memory: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            chip.borrow_mut().send(&[0x3A, 0x00, 0x86]);
+            assert_eq!(st25.target_poll(), TargetEvent::RxFrame(vec![0x3A, 0x00, 0x86]));
+            assert!(st25.target_tx_crc_a(&memory), "{len}");
+            let got = chip.borrow_mut().answers.pop().unwrap();
+            assert_eq!(got[..len], memory);
+            assert!(!chip.borrow().overrun, "{len}");
+        }
+        assert!(!st25.target_tx_crc_a(&[0; MAX_TARGET_TX + 1]));
     }
 }

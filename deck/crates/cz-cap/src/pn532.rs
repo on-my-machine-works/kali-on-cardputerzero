@@ -1497,7 +1497,7 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 TargetEvent::RxFrame(frame) => {
                     self.bump_rf();
                     if frame == [0x50, 0x00] {
-                        self.backend.target_sleep();
+                        self.backend.target_note_halted();
                         continue;
                     }
                     if frame.len() == 2 && frame[0] == 0xE0 {
@@ -2917,6 +2917,11 @@ impl VirtualMfcCard {
 pub struct MockTargetState {
     pub listening: bool,
     pub sleeping: bool,
+    /// How often the chip was stopped and put into a state by command.
+    pub resets: usize,
+    pub unmasked: usize,
+    /// The next answers do not go out.
+    pub refuse_tx: usize,
     pub pt_memory: Option<[u8; 15]>,
     pub rx_queue: VecDeque<TargetEvent>,
     pub tx_frames: VecDeque<Vec<u8>>,
@@ -3678,6 +3683,10 @@ impl NfcBackend for MockNfcBackend {
             if !st.listening {
                 return false;
             }
+            if st.refuse_tx > 0 {
+                st.refuse_tx -= 1;
+                return false;
+            }
             st.tx_frames.push_back(payload.to_vec());
             true
         } else {
@@ -3689,15 +3698,29 @@ impl NfcBackend for MockNfcBackend {
         self.target_tx_crc_a(&[nibble & 0x0F])
     }
 
+    fn target_unmask_rx(&mut self) {
+        if let Ok(mut st) = self.target.state.lock() {
+            st.unmasked += 1;
+        }
+    }
+
+    fn target_note_halted(&mut self) {
+        if let Ok(mut st) = self.target.state.lock() {
+            st.sleeping = true;
+        }
+    }
+
     fn target_sense(&mut self) {
         if let Ok(mut st) = self.target.state.lock() {
             st.sleeping = false;
+            st.resets += 1;
         }
     }
 
     fn target_sleep(&mut self) {
         if let Ok(mut st) = self.target.state.lock() {
             st.sleeping = true;
+            st.resets += 1;
         }
     }
 
