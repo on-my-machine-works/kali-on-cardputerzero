@@ -244,6 +244,26 @@ fn clear_tmp(path: &Path, uid: u32, all: bool) -> Result<()> {
     Ok(())
 }
 
+fn is_runtime_trace(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        b"cz-targets.json"
+            | b"cz-targets.json.lock"
+            | b"cz-mesh-inbox.jsonl"
+            | b"cz-mesh-inbox.jsonl.drain"
+            | b"cz-mesh-status.json"
+            | b"cz-mesh-link.lock"
+            | b"cz-mesh-outbox.sock"
+            | b"cz-mesh-pipe.state.json"
+            | b"cz-wardrive-alerts.jsonl"
+    ) || bytes.starts_with(b".cz-targets.json.")
+        || bytes.starts_with(b".cz-mesh-")
+        || bytes.starts_with(b"cz-mesh-inbox.jsonl.")
+        || bytes.starts_with(b"cz-mesh-status.json.")
+        || bytes.starts_with(b"cz-mesh-pipe.state.json.")
+        || bytes.starts_with(b".cz-wardrive-alerts.jsonl.")
+}
+
 /// The recent values, the texts that wait for Mesh, and the captures that the apps keep in RAM
 /// while the vault is locked.
 fn clear_runtime(path: &Path) -> Result<()> {
@@ -251,12 +271,11 @@ fn clear_runtime(path: &Path) -> Result<()> {
     let fd = dir.as_raw_fd();
     for name in sys::list(fd)? {
         let bytes = name.to_bytes();
-        if matches!(
-            bytes,
-            b"cz-targets.json" | b"cz-targets.json.lock" | b"cz-mesh-inbox.jsonl"
-        ) || bytes.starts_with(b".cz-targets.json.tmp")
-        {
-            erase_at(fd, &name)?;
+        if is_runtime_trace(bytes) {
+            let _ = sys::if_there(sys::stat_at(fd, &name)).and_then(|st| match st {
+                Some(st) => remove_any(fd, &name, st.is_dir()),
+                None => Ok(()),
+            });
         } else if name.as_c_str() == RAM_CAPTURES {
             let _ = sys::stat_at(fd, &name).and_then(|st| remove_any(fd, &name, st.is_dir()));
         }
@@ -660,6 +679,15 @@ mod tests {
             "runtime/cz-targets.json",
             "runtime/.cz-targets.json.tmp.1",
             "runtime/cz-mesh-inbox.jsonl",
+            "runtime/cz-mesh-inbox.jsonl.drain",
+            "runtime/.cz-mesh-inbox.jsonl.tmp.2.0",
+            "runtime/cz-mesh-status.json",
+            "runtime/.cz-mesh-status.json.tmp.2.1",
+            "runtime/cz-mesh-link.lock",
+            "runtime/cz-mesh-pipe.state.json",
+            "runtime/.cz-mesh-pipe.state.json.tmp.2.2",
+            "runtime/cz-wardrive-alerts.jsonl",
+            "runtime/.cz-wardrive-alerts.jsonl.tmp.2.3",
             "runtime/wayland-1",
             "home/.zsh_history",
             "home/notes",
@@ -667,6 +695,9 @@ mod tests {
         ] {
             fs::write(rig.temp.path(file), "x").unwrap();
         }
+        let rt_dir = sys::folder(&rig.temp.path("runtime")).unwrap();
+        let sock_via_fd = format!("/proc/self/fd/{}/cz-mesh-outbox.sock", rt_dir.as_raw_fd());
+        let _sock = std::os::unix::net::UnixListener::bind(sock_via_fd).unwrap();
         fs::create_dir_all(rig.temp.path("tmp/cz-pktlens/sub")).unwrap();
         fs::write(rig.temp.path("tmp/cz-pktlens/sub/a.tmp"), "x").unwrap();
         fs::create_dir_all(rig.temp.path("runtime/cz-loot/nfc")).unwrap();
