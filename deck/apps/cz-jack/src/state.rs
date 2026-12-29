@@ -1211,6 +1211,7 @@ impl Model {
             search_view: false,
             body,
             popup: None,
+            keep_awake: false,
         }
     }
 }

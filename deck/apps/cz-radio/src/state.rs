@@ -1579,6 +1579,7 @@ impl Model {
                     search_view: false,
                     body: Body::Qr(qv),
                     popup: None,
+                    keep_awake: false,
                 };
             }
         }
@@ -1804,6 +1805,7 @@ impl Model {
             search_view: self.search_view(),
             body,
             popup: None,
+            keep_awake: false,
         }
         .with_popup(&self.popup)
     }

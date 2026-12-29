@@ -907,6 +907,7 @@ impl Model {
             toast: self.toast.clone(),
             body,
             popup: None,
+            keep_awake: false,
         }
     }
 

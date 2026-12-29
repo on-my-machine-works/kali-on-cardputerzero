@@ -6,6 +6,8 @@
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Once;
 
 fn env_flag(name: &str) -> Option<bool> {
     let v = std::env::var(name).ok()?;
@@ -21,6 +23,26 @@ fn env_flag(name: &str) -> Option<bool> {
 /// what an app would send on its own. Override with `CZ_STEALTH=off|stealth|passive`
 /// or `CZ_STEALTH_FILE=/path`.
 pub use cz_hub::posture::{passive_enabled, stealth_enabled, Posture};
+
+/// Asks czctl to keep the panel lit while this app is in front. `apply_screen!` calls it for
+/// every frame, so only a change touches a file.
+pub fn set_keep_awake(on: bool) {
+    static AWAKE: AtomicBool = AtomicBool::new(false);
+    static AT_EXIT: Once = Once::new();
+    // The last frame can come after the exit hook.
+    let on = on && !crate::shutdown::exiting();
+    if AWAKE.swap(on, Ordering::SeqCst) == on || std::env::var_os("FLIPCTL_HOSTED").is_none() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
+    let note = PathBuf::from(dir).join(format!("awake-{}", std::process::id()));
+    if on {
+        AT_EXIT.call_once(|| crate::shutdown::on_exit(|| set_keep_awake(false)));
+        let _ = std::fs::write(note, "");
+    } else {
+        let _ = std::fs::remove_file(note);
+    }
+}
 
 /// TCP sockets from `/proc/net/tcp{,6}` text: (local_port, remote_port, state).
 pub fn parse_proc_tcp(text: &str) -> Vec<(u16, u16, u8)> {

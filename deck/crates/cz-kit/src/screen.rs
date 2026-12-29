@@ -289,9 +289,17 @@ pub struct Screen {
     pub toast: String,
     pub body: Body,
     pub popup: Option<InspectPopup>,
+    /// The panel stays lit while this is in front, because something runs that nobody presses a
+    /// key for.
+    pub keep_awake: bool,
 }
 
 impl Screen {
+    pub fn keep_awake(mut self, on: bool) -> Self {
+        self.keep_awake = on;
+        self
+    }
+
     /// Puts an open window over the view. Only `Back` does something then, so the other soft
     /// keys go, and letters move in the text also where they start a search.
     pub fn with_popup(mut self, popup: &Option<InspectPopup>) -> Self {
@@ -393,6 +401,7 @@ macro_rules! apply_screen {
     ($ui:expr, $screen:expr) => {{
         use $crate::slint::ComponentHandle as _;
         let s: &$crate::screen::Screen = $screen;
+        $crate::system::set_keep_awake(s.keep_awake);
         let chrome = $ui.global::<DeckChrome>();
         // The scaffold knows where the chips start, so it cuts the title there.
         chrome.set_view_title(s.title.replace(char::is_control, " ").as_str().into());
