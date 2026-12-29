@@ -52,10 +52,10 @@ impl Device {
         if started.is_err() {
             signals::uninterrupted(|| {
                 self.stop();
-                if had_net {
-                    if let Err(why) = self.start_net() {
-                        out::error(why);
-                    }
+                if !had_net {
+                    self.set_power("auto");
+                } else if let Err(why) = self.start_net() {
+                    out::error(why);
                 }
             });
             return started;

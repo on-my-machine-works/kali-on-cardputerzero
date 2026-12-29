@@ -155,6 +155,24 @@ class Modes(Rig):
         self.assertIn("umount _usb-event remove usb0\n", self.calls)
         self.assertFalse(lease.exists())
 
+    def test_the_hubs_stay_awake_only_with_a_gadget(self):
+        hubs = [self.root / f"sys/bus/usb/devices/{hub}/power/control" for hub in ("usb1", "1-1")]
+        for hub in hubs:
+            hub.parent.mkdir(parents=True)
+            hub.write_text("auto\n")
+        def power():
+            return [hub.read_text().strip() for hub in hubs]
+        self.run_tool("combo")
+        self.assertEqual(power(), ["on", "on"])
+        self.run_tool("off")
+        self.assertEqual(power(), ["auto", "auto"])
+        # The mode before a start of MTP that fails is gone too.
+        self.run_tool("hid")
+        self.unlock()
+        (self.root / "no-start").touch()
+        self.run_tool("mtp", code=1)
+        self.assertEqual(power(), ["auto", "auto"])
+
     def test_no_controller_and_wrong_words(self):
         (self.root / "sys/class/udc/3f980000.usb").rmdir()
         self.assertIn("No USB Device Controller", self.run_tool("net", code=1))

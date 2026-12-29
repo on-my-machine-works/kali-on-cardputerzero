@@ -170,7 +170,7 @@ impl Device {
             "create-loot" => self.create_loot(args),
             _ => {
                 self.stop();
-                self.set_power("1-1", "auto");
+                self.set_power("auto");
                 out::line("USB gadget disabled.");
                 Ok(())
             }

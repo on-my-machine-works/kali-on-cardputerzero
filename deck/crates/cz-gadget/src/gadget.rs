@@ -231,10 +231,8 @@ impl Device {
     fn bind(&self) -> Result {
         let none = "ERROR: No USB Device Controller (/sys/class/udc) found. Check dtoverlay=dwc2.";
         let mut controller = self.controller().ok_or(none)?;
-        // While the hub sleeps, a turn of the HOST/SLAVE switch can hang the controller.
-        for hub in ["usb1", "1-1"] {
-            self.set_power(hub, "on");
-        }
+        // While a hub sleeps, a turn of the HOST/SLAVE switch can hang the controller.
+        self.set_power("on");
         // It hangs already when the switch was turned before. A new start of the driver helps.
         if self.is_stuck(&controller) {
             for (step, ms) in [("unbind", 300), ("bind", 600)] {
@@ -261,13 +259,16 @@ impl Device {
                 .is_some_and(|log| log.lines().rev().take(40).any(|line| line.contains(sign)))
     }
 
-    pub fn set_power(&self, hub: &str, value: &str) {
-        let control = self
-            .path("sys/bus/usb/devices")
-            .join(hub)
-            .join("power/control");
-        if control.exists() {
-            let _ = self.write(&control, value);
+    /// The USB port and the hub behind it: `on` keeps them awake, `auto` lets them sleep.
+    pub fn set_power(&self, value: &str) {
+        for hub in ["usb1", "1-1"] {
+            let control = self
+                .path("sys/bus/usb/devices")
+                .join(hub)
+                .join("power/control");
+            if control.exists() {
+                let _ = self.write(&control, value);
+            }
         }
     }
 
