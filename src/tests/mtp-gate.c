@@ -1,5 +1,6 @@
 /* Plays umtprd 1.3.10 with libcz_mtp_gate.so in front of libc, in an empty folder: mtp-gate GATE */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -84,6 +85,45 @@ static void test_all_storages_are_the_only_one(void)
     CHECK(request(0x1007, 3, ALL) == ALL);
 }
 
+/* The names in the folder, one letter each, in the order of the alphabet. */
+static const char *list(const char *path)
+{
+    static char names[27];
+    int seen[26] = { 0 }, n = 0;
+    DIR *dir = opendir(path);
+    CHECK(dir);
+    errno = 0;
+    for (struct dirent64 *e; (e = readdir64(dir)); )
+        if (e->d_name[0] != '.')
+            seen[e->d_name[0] - 'a']++;
+    CHECK(errno == 0);
+    rewinddir(dir);
+    int again = 0;
+    for (struct dirent *e; (e = readdir(dir)); )
+        again += e->d_name[0] != '.';
+    closedir(dir);
+    for (int i = 0; i < 26; i++)
+        if (seen[i])
+            names[n++] = 'a' + i;
+    names[n] = '\0';
+    CHECK(again == n);
+    return names;
+}
+
+static void test_a_dangling_link_does_not_hide_the_rest(void)
+{
+    CHECK(!mkdir("share", 0700) && !mkdir("share/d", 0700));
+    CHECK(!close(creat("share/a", 0600)) && !close(creat("share/z", 0600)));
+    CHECK(!symlink("/nonexistent/.bashrc", "share/b") && !symlink("c", "share/c"));
+    CHECK(!symlink("a", "share/l") && !symlink("d", "share/m"));
+    CHECK(!strcmp(list("share"), "adlmz"));
+
+    request(0x100b, 2, 9);
+    CHECK(!strcmp(list("share"), "abcdlmz"));
+    request(0x1007, 3, PUBLIC);
+    CHECK(!strcmp(list("share"), "adlmz"));
+}
+
 static int endpoint(const char *path)
 {
     CHECK(!mkfifo(path, 0600));
@@ -111,6 +151,7 @@ int main(int argc, char **argv)
     CHECK(!pthread_mutex_init(&lock, NULL));
     test_a_refusal_gives_the_lock_back();
     test_all_storages_are_the_only_one();
-    puts("[OK] MTP gate: storages and locks");
+    test_a_dangling_link_does_not_hide_the_rest();
+    puts("[OK] MTP gate: storages, locks and links");
     return 0;
 }

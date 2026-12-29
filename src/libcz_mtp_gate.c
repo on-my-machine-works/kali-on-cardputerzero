@@ -10,9 +10,11 @@
  * missing file keeps the share closed. ep0 is not held: it carries no file data,
  * and the USB link needs its answers.
  *
- * It also works around a fault of umtprd 1.3.10, see pthread_mutex_init.
+ * It also works around two faults of umtprd 1.3.10, with nothing but the calls to
+ * libc and the MTP packets: see pthread_mutex_init and readdir64.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -25,11 +27,13 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 static ssize_t (*real_read)(int, void *, size_t);
 static ssize_t (*real_write)(int, const void *, size_t);
+static struct dirent64 *(*real_readdir)(DIR *);
 static int permit = -1;
 
 /* The start of an MTP packet. The byte order is the one of ARM64 and x86-64. */
@@ -39,11 +43,12 @@ struct packet {
     uint32_t transaction, first, second;
 };
 enum { COMMAND = 1, DATA, RESPONSE };
-enum { GET_STORAGE_IDS = 0x1004, GET_OBJECT_HANDLES = 0x1007 };
+enum { GET_STORAGE_IDS = 0x1004, GET_OBJECT_HANDLES = 0x1007, DELETE_OBJECT = 0x100b };
 #define ALL_STORAGES 0xffffffffu
 
 static pthread_mutex_t *objects;
 static uint32_t only_storage;
+static int deletes;
 
 /* If the loader ignores LD_PRELOAD, systemd never gets READY=1. */
 static int notify_ready(const char *path)
@@ -68,10 +73,11 @@ __attribute__((constructor)) static void start(void)
 {
     *(void **)&real_read = dlsym(RTLD_NEXT, "read");
     *(void **)&real_write = dlsym(RTLD_NEXT, "write");
+    *(void **)&real_readdir = dlsym(RTLD_NEXT, "readdir64");
     const char *path = getenv("CZ_MTP_PERMIT");
     if (path)
         permit = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (!real_read || !real_write)
+    if (!real_read || !real_write || !real_readdir)
         _exit(1);
     if (getenv("CZ_MTP_PROBE"))
         _exit(permit < 0 ? 1 : 0);
@@ -158,6 +164,7 @@ static void on_request(void *buf, size_t size)
     struct packet p = packet(buf, size);
     if (p.type != COMMAND || is_upload())
         return;
+    deletes = p.code == DELETE_OBJECT;
     /* umtprd does not know "all storages", so ask it for the only one. */
     if (p.code == GET_OBJECT_HANDLES && p.first == ALL_STORAGES && only_storage)
         memcpy((char *)buf + offsetof(struct packet, first), &only_storage, sizeof only_storage);
@@ -202,4 +209,24 @@ ssize_t write(int fd, const void *buf, size_t size)
         on_answer(buf, size);
     }
     return real_write(fd, buf, size);
+}
+
+/*
+ * umtprd 1.3.10 ends the list of a folder at the first entry that stat refuses, such
+ * as a link into the part of the home that its sandbox hides. To delete a folder it
+ * needs every entry.
+ */
+struct dirent64 *readdir64(DIR *dir)
+{
+    int saved = errno;
+    struct dirent64 *entry;
+    struct stat st;
+    while ((entry = real_readdir(dir)) && !deletes && fstatat(dirfd(dir), entry->d_name, &st, 0))
+        errno = saved;
+    return entry;
+}
+
+struct dirent *readdir(DIR *dir)
+{
+    return (struct dirent *)readdir64(dir);
 }
