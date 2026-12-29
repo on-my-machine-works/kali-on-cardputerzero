@@ -1,7 +1,7 @@
-//! Sound on the headphones or the speaker of the ES8389. Its amplifier has a switch of its own
-//! (`Speaker Switch`, GPIO24), which stays off except while a sound plays on the speaker.
+//! Sound on the headphones or the speaker of the ES8389, for an app that must not be heard by
+//! surprise. Headphones always win. Without them, [`cz_hub::speaker`] decides.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -11,14 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use cz_hub::posture::Posture;
+use cz_hub::speaker;
 
-pub const PLUG_IN: &str = "Plug in headphones to play";
-pub const PLUG_IN_WIRED: &str = "Plug in wired headphones";
-pub const SPEAKER_BLOCKED_POSTURE: &str = "Speaker disabled in Stealth/Passive";
+pub const PLUG_IN: &str = "Plug in headphones (speaker off)";
+pub const SPEAKER_BLOCKED: &str = "Stealth/Passive: headphones only";
+pub const UNPLUGGED: &str = "Headphones came out";
 pub const HEADPHONES_UNPLUGGED_STOP: &str = "Headphones unplugged; audio stopped";
-pub const CARD: &str = "ES8389Audio";
 pub const SINK: &str = "alsa_output.platform-sound.stereo-fallback";
-pub const JACK_INPUT: &str = "ES8389-Audio Headphones";
 pub const CODEC_DRAIN_WAIT: Duration = Duration::from_millis(150);
 
 pub const DEFAULT_HEADPHONES_VOL_PCT: u16 = 80;
@@ -27,23 +26,23 @@ pub const MIN_VOL_PCT: u16 = 10;
 pub const MAX_VOL_PCT: u16 = 100;
 pub const VOL_STEP_PCT: u16 = 10;
 
-const SW_HEADPHONE_INSERT: u8 = 1 << 2;
-const EVIOCGSW_8: libc::c_ulong = 0x8008_451b;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done,
-    /// No headphones, or no way to tell: nothing was played.
+    /// No headphones, and the speaker is off: nothing was played.
     Refused,
+    /// No headphones, and the network posture keeps the speaker quiet.
+    Blocked,
     Unplugged,
     Stopped,
     Failed,
 }
 
 impl Outcome {
-    pub const ALL: [(Outcome, &'static str); 5] = [
+    pub const ALL: [(Outcome, &'static str); 6] = [
         (Self::Done, "done"),
         (Self::Refused, "refused"),
+        (Self::Blocked, "blocked"),
         (Self::Unplugged, "unplugged"),
         (Self::Stopped, "stopped"),
         (Self::Failed, "failed"),
@@ -51,75 +50,19 @@ impl Outcome {
 }
 
 pub trait JackControl {
+    /// Whether headphones are in the jack, or `None` when that cannot be read.
     fn plugged(&mut self) -> Option<bool>;
     fn speaker(&mut self) -> Option<bool>;
+    /// True only when the switch reads back as set.
     fn set_speaker(&mut self, on: bool) -> bool;
-}
+    /// `Speaker` in the settings.
+    fn setting(&self) -> bool;
+    fn posture(&self) -> Posture;
 
-/// Mutes the speaker for as long as it lives.
-pub struct HeadphoneGuard<J: JackControl> {
-    jack: J,
-    prev_speaker: bool,
-    drained: bool,
-}
-
-impl<J: JackControl> HeadphoneGuard<J> {
-    pub fn acquire(mut jack: J) -> Result<Self, Outcome> {
-        if jack.plugged() != Some(true) {
-            return Err(Outcome::Refused);
-        }
-        let Some(prev_speaker) = jack.speaker() else {
-            return Err(Outcome::Refused);
-        };
-        if !jack.set_speaker(false) || jack.speaker() != Some(false) {
-            return Err(Outcome::Refused);
-        }
-        if jack.plugged() != Some(true) {
-            if prev_speaker {
-                let _ = jack.set_speaker(true);
-            }
-            return Err(Outcome::Refused);
-        }
-        Ok(Self {
-            jack,
-            prev_speaker,
-            drained: false,
-        })
-    }
-
-    pub fn still_plugged(&mut self) -> bool {
-        self.jack.plugged() == Some(true)
-    }
-
-    /// For a caller that already waited `CODEC_DRAIN_WAIT` after the end of the player.
-    pub fn mark_drained(&mut self) {
-        self.drained = true;
-    }
-
-    pub fn into_inner_checked(mut self) -> J {
-        if !self.drained {
-            std::thread::sleep(CODEC_DRAIN_WAIT);
-            self.drained = true;
-        }
-        if self.prev_speaker {
-            let _ = self.jack.set_speaker(true);
-            self.prev_speaker = false;
-        }
-        let ptr = &self.jack as *const J;
-        std::mem::forget(self);
-        // SAFETY: `self` was forgotten without dropping `jack`, so reading `ptr` moves ownership once.
-        unsafe { std::ptr::read(ptr) }
-    }
-}
-
-impl<J: JackControl> Drop for HeadphoneGuard<J> {
-    fn drop(&mut self) {
-        if !self.drained {
-            std::thread::sleep(CODEC_DRAIN_WAIT);
-        }
-        if self.prev_speaker {
-            let _ = self.jack.set_speaker(true);
-        }
+    /// For the time when nothing plays.
+    fn rest(&mut self) {
+        let on = self.setting() && self.plugged() != Some(true);
+        self.set_speaker(on);
     }
 }
 
@@ -151,25 +94,24 @@ impl AudioOutput {
             Self::Speaker => DEFAULT_SPEAKER_VOL_PCT,
         }
     }
-
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Headphones => Self::Speaker,
-            Self::Speaker => Self::Headphones,
-        }
-    }
 }
 
-pub fn speaker_allowed_for_posture(posture: Posture) -> bool {
-    posture == Posture::Off
+/// Where a sound plays now, or why it does not.
+pub fn choose_output(
+    plugged: Option<bool>,
+    speaker: bool,
+    posture: Posture,
+) -> Result<AudioOutput, StreamOutcome> {
+    match (plugged, speaker) {
+        (Some(true), _) => Ok(AudioOutput::Headphones),
+        (_, false) => Err(StreamOutcome::RefusedNoHeadphones),
+        _ if posture != Posture::Off => Err(StreamOutcome::RefusedPosture),
+        _ => Ok(AudioOutput::Speaker),
+    }
 }
 
 pub fn current_posture() -> Posture {
     cz_hub::posture::current()
-}
-
-pub fn speaker_allowed_now() -> bool {
-    speaker_allowed_for_posture(current_posture())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +126,20 @@ pub enum StreamOutcome {
     Failed,
 }
 
-/// Turns the speaker on or off for `output`, and always off when it goes away.
+impl From<StreamOutcome> for Outcome {
+    fn from(why: StreamOutcome) -> Self {
+        match why {
+            StreamOutcome::Done => Self::Done,
+            StreamOutcome::RefusedNoHeadphones => Self::Refused,
+            StreamOutcome::RefusedPosture | StreamOutcome::PostureBlocked => Self::Blocked,
+            StreamOutcome::Unplugged => Self::Unplugged,
+            StreamOutcome::Stopped => Self::Stopped,
+            StreamOutcome::RefusedHardware | StreamOutcome::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Holds the speaker as the sound needs it, and puts it back when it goes away.
 pub struct AudioRouteGuard<J: JackControl> {
     jack: J,
     output: AudioOutput,
@@ -193,96 +148,54 @@ pub struct AudioRouteGuard<J: JackControl> {
 }
 
 impl<J: JackControl> AudioRouteGuard<J> {
-    pub fn acquire(jack: J, output: AudioOutput) -> Result<Self, StreamOutcome> {
-        Self::acquire_with_posture(jack, output, current_posture())
-    }
-
-    pub fn acquire_with_posture(
-        mut jack: J,
-        output: AudioOutput,
-        posture: Posture,
-    ) -> Result<Self, StreamOutcome> {
-        match output {
-            AudioOutput::Headphones => {
-                if jack.plugged() != Some(true) {
-                    let _ = jack.set_speaker(false);
-                    return Err(StreamOutcome::RefusedNoHeadphones);
-                }
-                if !jack.set_speaker(false) || jack.speaker() != Some(false) {
-                    return Err(StreamOutcome::RefusedHardware);
-                }
-                if jack.plugged() != Some(true) {
-                    return Err(StreamOutcome::RefusedNoHeadphones);
-                }
-                Ok(Self {
-                    jack,
-                    output,
-                    was_plugged: true,
-                    drained: false,
-                })
-            }
-            AudioOutput::Speaker => {
-                if !speaker_allowed_for_posture(posture) {
-                    let _ = jack.set_speaker(false);
-                    return Err(StreamOutcome::RefusedPosture);
-                }
-                let was_plugged = jack.plugged() == Some(true);
-                if !jack.set_speaker(true) || jack.speaker() != Some(true) {
-                    let _ = jack.set_speaker(false);
-                    return Err(StreamOutcome::RefusedHardware);
-                }
-                if was_plugged && jack.plugged() != Some(true) {
-                    let _ = jack.set_speaker(false);
-                    return Err(StreamOutcome::Unplugged);
-                }
-                Ok(Self {
-                    jack,
-                    output,
-                    was_plugged,
-                    drained: false,
-                })
-            }
+    pub fn acquire(mut jack: J) -> Result<Self, StreamOutcome> {
+        let output = choose_output(jack.plugged(), jack.setting(), jack.posture())?;
+        let on = output == AudioOutput::Speaker;
+        let set = jack.set_speaker(on) && jack.speaker() == Some(on);
+        // From here on, `drop` puts the speaker back.
+        let mut guard = Self {
+            jack,
+            output,
+            was_plugged: !on,
+            drained: true,
+        };
+        if !set {
+            return Err(StreamOutcome::RefusedHardware);
         }
+        if let Some(why) = guard.poll_cutoff() {
+            return Err(why);
+        }
+        guard.drained = false;
+        Ok(guard)
     }
 
     pub fn output(&self) -> AudioOutput {
         self.output
     }
 
-    /// Why the sound has to end now, if it does.
-    pub fn poll_cutoff(&mut self, posture: Posture) -> Option<StreamOutcome> {
-        let now_plugged = self.jack.plugged() == Some(true);
-        if now_plugged {
+    /// Why the sound has to end now, if it does. The speaker is off then: when headphones come
+    /// out, the driver turns it on.
+    pub fn poll_cutoff(&mut self) -> Option<StreamOutcome> {
+        let plugged = self.jack.plugged() == Some(true);
+        let why = if plugged {
             self.was_plugged = true;
+            None
+        } else if self.was_plugged {
+            Some(StreamOutcome::Unplugged)
+        } else if self.jack.posture() != Posture::Off {
+            Some(StreamOutcome::PostureBlocked)
+        } else {
+            None
+        };
+        if why.is_some() {
+            self.jack.set_speaker(false);
         }
-        match self.output {
-            AudioOutput::Headphones => (!now_plugged).then_some(StreamOutcome::Unplugged),
-            AudioOutput::Speaker => {
-                if self.was_plugged && !now_plugged {
-                    Some(StreamOutcome::Unplugged)
-                } else if !speaker_allowed_for_posture(posture) {
-                    Some(StreamOutcome::PostureBlocked)
-                } else {
-                    None
-                }
-            }
-        }
+        why
     }
 
+    /// For a caller that already waited `CODEC_DRAIN_WAIT` after the end of the player.
     pub fn mark_drained(&mut self) {
         self.drained = true;
-    }
-
-    pub fn into_inner_checked(mut self) -> J {
-        if !self.drained {
-            std::thread::sleep(CODEC_DRAIN_WAIT);
-            self.drained = true;
-        }
-        let _ = self.jack.set_speaker(false);
-        let ptr = &self.jack as *const J;
-        std::mem::forget(self);
-        // SAFETY: `self` was forgotten without dropping `jack`, so reading `ptr` moves ownership once.
-        unsafe { std::ptr::read(ptr) }
     }
 }
 
@@ -291,7 +204,7 @@ impl<J: JackControl> Drop for AudioRouteGuard<J> {
         if !self.drained {
             std::thread::sleep(CODEC_DRAIN_WAIT);
         }
-        let _ = self.jack.set_speaker(false);
+        self.jack.rest();
     }
 }
 
@@ -375,12 +288,7 @@ pub fn relay_s16le_scaled(
     Ok(total_bytes)
 }
 
-pub trait Route {
-    /// Whether headphones are in the jack, or `None` when that cannot be read.
-    fn plugged(&mut self) -> Option<bool>;
-    fn speaker(&mut self) -> Option<bool>;
-    /// True only when the switch reads back as set.
-    fn set_speaker(&mut self, on: bool) -> bool;
+pub trait Player {
     fn start(&mut self) -> io::Result<()>;
     /// Play a little. `Ok(false)` while there is no room for more yet.
     fn feed(&mut self, sound: &[u8]) -> io::Result<bool>;
@@ -391,42 +299,35 @@ pub trait Route {
     fn wait(&mut self);
 }
 
-/// Play buffered mono `s16le` PCM at `rate_hz`, strictly into wired headphones.
+/// Play buffered mono `s16le` PCM at `rate_hz`.
 pub fn play_pcm(
-    route: &mut impl Route,
+    jack: impl JackControl,
+    player: &mut impl Player,
     sound: &[u8],
     rate_hz: u32,
     stop: &AtomicBool,
-    started: impl FnOnce(),
+    started: impl FnOnce(AudioOutput),
 ) -> Outcome {
-    if route.plugged() != Some(true) {
-        return Outcome::Refused;
-    }
-    let Some(speaker) = route.speaker() else {
-        return Outcome::Refused;
+    let mut guard = match AudioRouteGuard::acquire(jack) {
+        Ok(guard) => guard,
+        Err(why) => return why.into(),
     };
     let chunk_bytes = (2 * rate_hz as usize / 20).max(2);
-    let outcome = if !route.set_speaker(false)
-        || route.speaker() != Some(false)
-        || route.plugged() != Some(true)
-    {
-        Outcome::Refused
-    } else if route.start().is_err() {
+    let outcome = if player.start().is_err() {
         Outcome::Failed
     } else {
-        started();
-        let outcome = stream_chunks(route, sound, chunk_bytes, stop);
-        route.stop();
+        started(guard.output());
+        let outcome = stream_chunks(&mut guard, player, sound, chunk_bytes, stop);
+        player.stop();
         outcome
     };
-    if speaker {
-        route.set_speaker(true);
-    }
+    guard.mark_drained();
     outcome
 }
 
 fn stream_chunks(
-    route: &mut impl Route,
+    guard: &mut AudioRouteGuard<impl JackControl>,
+    player: &mut impl Player,
     sound: &[u8],
     chunk_bytes: usize,
     stop: &AtomicBool,
@@ -437,62 +338,33 @@ fn stream_chunks(
         if stop.load(Ordering::Relaxed) {
             return Outcome::Stopped;
         }
-        if route.plugged() != Some(true) {
-            return Outcome::Unplugged;
+        if let Some(why) = guard.poll_cutoff() {
+            return why.into();
         }
         match next {
-            Some(chunk) => match route.feed(chunk) {
+            Some(chunk) => match player.feed(chunk) {
                 Ok(true) => next = chunks.next(),
-                Ok(false) => route.wait(),
+                Ok(false) => player.wait(),
                 Err(_) => return Outcome::Failed,
             },
-            None if route.drained() => return Outcome::Done,
-            None => route.wait(),
+            None if player.drained() => return Outcome::Done,
+            None => player.wait(),
         }
     }
 }
 
-pub fn parse_switch(text: &str) -> Option<bool> {
-    match text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix(": values="))?
-    {
-        "on" => Some(true),
-        "off" => Some(false),
+fn mock_headphones() -> Option<Option<bool>> {
+    let mock = std::env::var("CZ_MOCK_HEADPHONES").ok()?;
+    Some(match mock.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "in" | "plugged" => Some(true),
+        "0" | "false" | "no" | "out" | "unplugged" => Some(false),
         _ => None,
-    }
-}
-
-fn find_jack_event_file() -> io::Result<File> {
-    for dir in fs::read_dir("/sys/class/input")?
-        .flatten()
-    {
-        let name = fs::read_to_string(dir.path().join("device/name")).unwrap_or_default();
-        if name.trim() == JACK_INPUT && dir.file_name().as_encoded_bytes().starts_with(b"event") {
-            return File::open(Path::new("/dev/input").join(dir.file_name()));
-        }
-    }
-    Err(io::ErrorKind::NotFound.into())
-}
-
-fn read_jack_sw(file: &File) -> Option<bool> {
-    let mut bits = [0u8; 8];
-    // SAFETY: `EVIOCGSW_8` writes at most 8 bytes into `bits`.
-    let got = unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGSW_8 as _, bits.as_mut_ptr()) };
-    (got >= 0).then_some(bits[0] & SW_HEADPHONE_INSERT != 0)
+    })
 }
 
 /// `None` without a sensor in the jack.
 pub fn probe_headphones_plugged() -> Option<bool> {
-    if let Ok(mock) = std::env::var("CZ_MOCK_HEADPHONES") {
-        return match mock.trim().to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "in" | "plugged" => Some(true),
-            "0" | "false" | "no" | "out" | "unplugged" => Some(false),
-            _ => None,
-        };
-    }
-    let file = find_jack_event_file().ok()?;
-    read_jack_sw(&file)
+    mock_headphones().unwrap_or_else(speaker::plugged)
 }
 
 pub fn spawn_pw_cat_playback(rate_hz: u32, stdin: Stdio) -> io::Result<Child> {
@@ -534,57 +406,16 @@ pub fn spawn_pw_cat_playback(rate_hz: u32, stdin: Stdio) -> io::Result<Child> {
         .spawn()
 }
 
+/// Only one app at a time. V0.3 has no sensor in the jack, so a file in the runtime folder is
+/// the lock there.
 pub struct Es8389Jack {
-    jack: File,
-}
-
-impl Es8389Jack {
-    pub fn open() -> io::Result<Self> {
-        let jack = find_jack_event_file()?;
-        // Two players must never restore GPIO24 underneath one another.
-        // SAFETY: `jack` is a valid open fd held through speaker restoration.
-        if unsafe { libc::flock(jack.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { jack })
-    }
-
-    fn amixer(args: &[&str]) -> Option<bool> {
-        let out = Command::new("/usr/bin/amixer")
-            .args(["-c", CARD])
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        parse_switch(&String::from_utf8_lossy(&out.stdout)).filter(|_| out.status.success())
-    }
-}
-
-impl JackControl for Es8389Jack {
-    fn plugged(&mut self) -> Option<bool> {
-        read_jack_sw(&self.jack)
-    }
-
-    fn speaker(&mut self) -> Option<bool> {
-        Self::amixer(&["cget", "name=Speaker Switch"])
-    }
-
-    fn set_speaker(&mut self, on: bool) -> bool {
-        Self::amixer(&["cset", "name=Speaker Switch", if on { "on" } else { "off" }]) == Some(on)
-    }
-}
-
-/// V0.3 has no sensor in the jack. Then a file in the runtime folder is the lock.
-pub struct Es8389RouteJack {
     jack: Option<File>,
     _lock_fallback: Option<File>,
 }
 
-impl Es8389RouteJack {
+impl Es8389Jack {
     pub fn open() -> io::Result<Self> {
-        match find_jack_event_file() {
+        match speaker::open_jack() {
             Ok(jack) => {
                 // SAFETY: `jack` is a valid open fd locked exclusively across the audio session.
                 if unsafe { libc::flock(jack.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -622,66 +453,43 @@ impl Es8389RouteJack {
     }
 }
 
-impl JackControl for Es8389RouteJack {
+impl JackControl for Es8389Jack {
     fn plugged(&mut self) -> Option<bool> {
-        if let Ok(mock) = std::env::var("CZ_MOCK_HEADPHONES") {
-            return match mock.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "yes" | "in" | "plugged" => Some(true),
-                "0" | "false" | "no" | "out" | "unplugged" => Some(false),
-                _ => None,
-            };
-        }
-        self.jack.as_ref().and_then(read_jack_sw)
+        mock_headphones().unwrap_or_else(|| self.jack.as_ref().and_then(speaker::read_jack))
     }
 
     fn speaker(&mut self) -> Option<bool> {
-        Es8389Jack::amixer(&["cget", "name=Speaker Switch"])
+        speaker::switch()
     }
 
     fn set_speaker(&mut self, on: bool) -> bool {
-        Es8389Jack::amixer(&["cset", "name=Speaker Switch", if on { "on" } else { "off" }])
-            == Some(on)
+        speaker::set_switch(on)
+    }
+
+    fn setting(&self) -> bool {
+        speaker::on()
+    }
+
+    fn posture(&self) -> Posture {
+        current_posture()
     }
 }
 
-/// Also for the exit hook. False without the sound card, or when the switch stays on.
-pub fn force_es8389_speaker_off() -> bool {
-    let asound = Path::new("/proc/asound");
-    if asound.exists() && !asound.join(CARD).exists() {
-        return false;
-    }
-    Es8389Jack::amixer(&["cset", "name=Speaker Switch", "off"]) == Some(false)
-}
-
-pub struct Es8389 {
-    jack: Es8389Jack,
+pub struct PwCat {
     rate_hz: u32,
     player: Option<Child>,
 }
 
-impl Es8389 {
-    pub fn open(rate_hz: u32) -> io::Result<Self> {
-        Ok(Self {
-            jack: Es8389Jack::open()?,
+impl PwCat {
+    pub fn new(rate_hz: u32) -> Self {
+        Self {
             rate_hz,
             player: None,
-        })
+        }
     }
 }
 
-impl Route for Es8389 {
-    fn plugged(&mut self) -> Option<bool> {
-        self.jack.plugged()
-    }
-
-    fn speaker(&mut self) -> Option<bool> {
-        self.jack.speaker()
-    }
-
-    fn set_speaker(&mut self, on: bool) -> bool {
-        self.jack.set_speaker(on)
-    }
-
+impl Player for PwCat {
     fn start(&mut self) -> io::Result<()> {
         let mut child = spawn_pw_cat_playback(self.rate_hz, Stdio::piped())?;
         let pipe = child.stdin.as_ref().expect("piped").as_raw_fd();
@@ -734,138 +542,216 @@ impl Route for Es8389 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    struct MockJack {
+    const IN: Option<bool> = Some(true);
+    const OUT: Option<bool> = Some(false);
+    const RATE: u32 = 16_000;
+    const CHUNK: usize = 2 * RATE as usize / 20;
+
+    /// The sound card, as the jack and as the player.
+    #[derive(Clone)]
+    struct Fake(Rc<RefCell<State>>);
+
+    struct State {
+        /// The answers of the jack, the last one for ever.
         jack: Vec<Option<bool>>,
         speaker: Option<bool>,
         stuck: bool,
+        setting: bool,
+        posture: Posture,
         log: Vec<&'static str>,
+        heard: usize,
+        /// Goes into Stealth after this many chunks.
+        hides_after: usize,
     }
 
-    impl MockJack {
-        fn new(jack: &[Option<bool>]) -> Self {
-            Self {
+    impl Fake {
+        fn new(jack: &[Option<bool>], setting: bool) -> Self {
+            Self(Rc::new(RefCell::new(State {
                 jack: jack.to_vec(),
-                speaker: Some(true),
+                speaker: Some(setting && jack[0] != IN),
                 stuck: false,
+                setting,
+                posture: Posture::Off,
                 log: Vec::new(),
-            }
+                heard: 0,
+                hides_after: usize::MAX,
+            })))
+        }
+
+        fn run(&self) -> Outcome {
+            let sound = [0; 5 * CHUNK];
+            let output = |on: AudioOutput| self.0.borrow_mut().log.push(on.short_tag());
+            let stop = AtomicBool::new(false);
+            play_pcm(self.clone(), &mut self.clone(), &sound, RATE, &stop, output)
+        }
+
+        fn log(&self) -> Vec<&'static str> {
+            self.0.borrow().log.clone()
+        }
+
+        fn chunks(&self) -> usize {
+            self.0.borrow().heard / CHUNK
         }
     }
 
-    impl JackControl for MockJack {
+    impl JackControl for Fake {
         fn plugged(&mut self) -> Option<bool> {
-            if self.jack.len() > 1 {
-                self.jack.remove(0)
-            } else {
-                self.jack[0]
+            let mut s = self.0.borrow_mut();
+            let was = s.jack[0];
+            if s.jack.len() > 1 {
+                s.jack.remove(0);
+                // The driver.
+                if (was, s.jack[0]) == (IN, OUT) {
+                    s.speaker = Some(true);
+                }
             }
+            was
         }
 
         fn speaker(&mut self) -> Option<bool> {
-            self.speaker
+            self.0.borrow().speaker
         }
 
         fn set_speaker(&mut self, on: bool) -> bool {
-            if !self.stuck {
-                self.speaker = Some(on);
-                self.log.push(if on { "speaker on" } else { "speaker off" });
+            let mut s = self.0.borrow_mut();
+            if !s.stuck {
+                s.speaker = Some(on);
+                s.log.push(if on { "on" } else { "off" });
             }
-            self.speaker == Some(on)
+            s.speaker == Some(on)
+        }
+
+        fn setting(&self) -> bool {
+            self.0.borrow().setting
+        }
+
+        fn posture(&self) -> Posture {
+            self.0.borrow().posture
+        }
+    }
+
+    impl Player for Fake {
+        fn start(&mut self) -> io::Result<()> {
+            self.0.borrow_mut().log.push("start");
+            Ok(())
+        }
+
+        fn feed(&mut self, sound: &[u8]) -> io::Result<bool> {
+            let mut s = self.0.borrow_mut();
+            s.heard += sound.len();
+            if s.heard / CHUNK == s.hides_after {
+                s.posture = Posture::Stealth;
+            }
+            Ok(true)
+        }
+
+        fn drained(&mut self) -> bool {
+            true
+        }
+
+        fn stop(&mut self) {
+            self.0.borrow_mut().log.push("stop");
+        }
+
+        fn wait(&mut self) {}
+    }
+
+    #[test]
+    fn headphones_win_and_the_speaker_needs_the_setting_and_no_stealth() {
+        use AudioOutput::{Headphones, Speaker};
+        use StreamOutcome::{RefusedNoHeadphones, RefusedPosture};
+        let all = [Posture::Off, Posture::Stealth, Posture::Passive];
+        for posture in all {
+            for setting in [true, false] {
+                assert_eq!(choose_output(IN, setting, posture), Ok(Headphones));
+            }
+            for jack in [OUT, None] {
+                assert_eq!(choose_output(jack, false, posture), Err(RefusedNoHeadphones));
+            }
+        }
+        for jack in [OUT, None] {
+            assert_eq!(choose_output(jack, true, Posture::Off), Ok(Speaker));
+            for posture in &all[1..] {
+                assert_eq!(choose_output(jack, true, *posture), Err(RefusedPosture));
+            }
         }
     }
 
     #[test]
-    fn headphone_guard_refuses_when_unplugged_or_mute_fails_and_restores_on_unplug() {
-        for bad in [Some(false), None] {
-            let j = MockJack::new(&[bad]);
-            assert_eq!(HeadphoneGuard::acquire(j).err(), Some(Outcome::Refused));
+    fn a_sound_plays_to_its_end_and_leaves_the_speaker_as_the_setting_says() {
+        for (jack, setting, log) in [
+            (IN, true, ["off", "HP", "start", "stop", "off"]),
+            (IN, false, ["off", "HP", "start", "stop", "off"]),
+            (OUT, true, ["on", "SPK", "start", "stop", "on"]),
+            (None, true, ["on", "SPK", "start", "stop", "on"]),
+        ] {
+            let f = Fake::new(&[jack], setting);
+            assert_eq!((f.run(), f.chunks()), (Outcome::Done, 5));
+            let mut got = f.log();
+            got.swap(1, 2);
+            assert_eq!(got, log, "{jack:?} {setting}");
         }
-
-        let mut stuck = MockJack::new(&[Some(true)]);
-        stuck.stuck = true;
-        assert_eq!(HeadphoneGuard::acquire(stuck).err(), Some(Outcome::Refused));
-
-        let pulled = MockJack::new(&[Some(true), Some(false)]);
-        assert_eq!(HeadphoneGuard::acquire(pulled).err(), Some(Outcome::Refused));
-
-        let j = MockJack::new(&[Some(true), Some(true), Some(true), Some(false)]);
-        let mut guard = HeadphoneGuard::acquire(j).expect("acquired");
-        assert!(guard.still_plugged());
-        assert!(!guard.still_plugged());
-        guard.mark_drained();
-        let inner = guard.into_inner_checked();
-        assert_eq!(inner.speaker, Some(true));
-        assert_eq!(inner.log, ["speaker off", "speaker on"]);
-
-        let mut muted = MockJack::new(&[Some(true), Some(true)]);
-        muted.speaker = Some(false);
-        let mut guard2 = HeadphoneGuard::acquire(muted).expect("acquired");
-        guard2.mark_drained();
-        let inner2 = guard2.into_inner_checked();
-        assert_eq!(inner2.speaker, Some(false));
-        assert_eq!(inner2.log, ["speaker off"]);
     }
 
     #[test]
-    fn parse_switch_is_strict() {
-        let on = "numid=21,iface=MIXER,name='Speaker Switch'\n  ; type=BOOLEAN,access=rw------,values=1\n  : values=on\n";
-        assert_eq!(parse_switch(on), Some(true));
-        assert_eq!(parse_switch(&on.replace("=on", "=off")), Some(false));
-        assert_eq!(parse_switch(&on.replace("=on", "=on,off")), None);
-        assert_eq!(parse_switch(""), None);
+    fn nothing_plays_and_nothing_changes_without_a_place_to_play() {
+        for jack in [OUT, None] {
+            let f = Fake::new(&[jack], false);
+            assert_eq!((f.run(), f.log()), (Outcome::Refused, vec![]));
+            let f = Fake::new(&[jack], true);
+            f.0.borrow_mut().posture = Posture::Passive;
+            assert_eq!((f.run(), f.log()), (Outcome::Blocked, vec![]));
+        }
     }
 
     #[test]
-    fn audio_route_guard_enforces_posture_unplug_edge_and_unconditional_speaker_off() {
-        assert_eq!(AudioOutput::default(), AudioOutput::Headphones);
-        assert_eq!(AudioOutput::Headphones.default_volume_pct(), 80);
-        assert_eq!(AudioOutput::Speaker.default_volume_pct(), 50);
-        assert!(speaker_allowed_for_posture(Posture::Off));
-        assert!(!speaker_allowed_for_posture(Posture::Stealth));
-        assert!(!speaker_allowed_for_posture(Posture::Passive));
+    fn a_speaker_that_cannot_be_switched_means_no_sound() {
+        let f = Fake::new(&[IN], true);
+        f.0.borrow_mut().speaker = Some(true);
+        f.0.borrow_mut().stuck = true;
+        assert_eq!((f.run(), f.chunks()), (Outcome::Failed, 0));
+    }
 
-        for blocked in [Posture::Stealth, Posture::Passive] {
-            let j = MockJack::new(&[Some(false)]);
-            let res = AudioRouteGuard::acquire_with_posture(j, AudioOutput::Speaker, blocked);
-            assert_eq!(res.err(), Some(StreamOutcome::RefusedPosture));
+    #[test]
+    fn a_sound_ends_when_headphones_come_out_and_does_not_go_on_on_the_speaker() {
+        for (setting, last) in [(true, "on"), (false, "off")] {
+            let f = Fake::new(&[IN, IN, IN, IN, OUT], setting);
+            assert_eq!((f.run(), f.chunks()), (Outcome::Unplugged, 2));
+            let log = f.log();
+            assert_eq!(log[log.len() - 3..], ["off", "stop", last], "quiet first: {log:?}");
         }
+        // They went in while the speaker played.
+        let f = Fake::new(&[OUT, OUT, OUT, IN, OUT], true);
+        assert_eq!((f.run(), f.chunks()), (Outcome::Unplugged, 2));
+        let f = Fake::new(&[IN, OUT], true);
+        assert_eq!((f.run(), f.chunks()), (Outcome::Unplugged, 0), "between the checks");
+    }
 
-        let mut idle_off = MockJack::new(&[Some(false)]);
-        idle_off.speaker = Some(false);
-        let mut spk_guard =
-            AudioRouteGuard::acquire_with_posture(idle_off, AudioOutput::Speaker, Posture::Off)
-                .expect("speaker acquired");
-        assert_eq!(spk_guard.poll_cutoff(Posture::Off), None);
-        assert_eq!(
-            spk_guard.poll_cutoff(Posture::Stealth),
-            Some(StreamOutcome::PostureBlocked)
-        );
-        spk_guard.mark_drained();
-        let inner = spk_guard.into_inner_checked();
-        assert_eq!(inner.speaker, Some(false));
-        assert_eq!(inner.log, ["speaker on", "speaker off"]);
+    #[test]
+    fn stealth_ends_the_sound_on_the_speaker_only() {
+        for (jack, outcome, chunks) in [(OUT, Outcome::Blocked, 3), (IN, Outcome::Done, 5)] {
+            let f = Fake::new(&[jack], true);
+            f.0.borrow_mut().hides_after = 3;
+            assert_eq!((f.run(), f.chunks()), (outcome, chunks));
+        }
+    }
 
-        let plugged_then_yanked = MockJack::new(&[Some(true), Some(true), Some(false)]);
-        let mut spk_hp = AudioRouteGuard::acquire_with_posture(
-            plugged_then_yanked,
-            AudioOutput::Speaker,
-            Posture::Off,
-        )
-        .expect("speaker acquired with headphones inserted");
-        assert_eq!(spk_hp.poll_cutoff(Posture::Off), Some(StreamOutcome::Unplugged));
-        spk_hp.mark_drained();
-        let inner_hp = spk_hp.into_inner_checked();
-        assert_eq!(inner_hp.speaker, Some(false));
+    #[test]
+    fn stop_is_heard() {
+        let f = Fake::new(&[IN], true);
+        let stop = AtomicBool::new(true);
+        let outcome = play_pcm(f.clone(), &mut f.clone(), &[0; 99], RATE, &stop, |_| {});
+        assert_eq!((outcome, f.0.borrow().heard), (Outcome::Stopped, 0));
+    }
 
-        let hp_j = MockJack::new(&[Some(true), Some(true), Some(true)]);
-        let mut hp_guard =
-            AudioRouteGuard::acquire_with_posture(hp_j, AudioOutput::Headphones, Posture::Stealth)
-                .expect("headphones allowed in Stealth");
-        assert_eq!(hp_guard.poll_cutoff(Posture::Passive), None);
-        hp_guard.mark_drained();
-        let inner_after_hp = hp_guard.into_inner_checked();
-        assert_eq!(inner_after_hp.speaker, Some(false));
+    #[test]
+    fn what_the_screens_say_fits() {
+        for text in [PLUG_IN, UNPLUGGED, SPEAKER_BLOCKED] {
+            assert_eq!(crate::fit_title_px(text, 185), text);
+        }
     }
 
     #[test]

@@ -60,6 +60,7 @@ fn renders_all_three_presets_and_missing_hardware_state() {
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
     std::env::set_var("CZ_FIXTURE_DIR", fixtures);
     std::env::set_var("CZ_HUB_PATH", dir.join("cz-targets.json"));
+    std::env::set_var("XDG_CONFIG_HOME", &dir);
     std::env::set_var("CZ_CAPTURES_DIR", dir.join("captures"));
     std::env::set_var("CZ_CAP_SYSFS_ROOT", &sysfs);
     std::env::set_var("CZ_RADIO_MOCK_SDR", "1");
@@ -162,6 +163,7 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         cz_radio::App::tick();
 
         std::env::set_var("CZ_MOCK_HEADPHONES", "0");
+        cz_hub::speaker::save(false).unwrap();
         cz_radio::App::tick();
         shot::press(w, DeckKey::Soft(1)); // [5] Jump
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::SweepHandoff);
@@ -170,7 +172,7 @@ fn renders_all_three_presets_and_missing_hardware_state() {
         assert_eq!(app.inspect(|m| m.view).unwrap(), View::Audio);
         assert_eq!(app.inspect(|m| m.running).unwrap(), None);
         assert!(app
-            .inspect(|m| m.render().text().contains("Plug in wired headphones"))
+            .inspect(|m| m.render().text().contains("Plug in headphones (speaker off)"))
             .unwrap());
         save("audio_no_headphones");
 
@@ -189,7 +191,8 @@ fn renders_all_three_presets_and_missing_hardware_state() {
             .inspect(|m| m.toast == "Headphones unplugged; audio stopped")
             .unwrap());
 
-        shot::press(w, DeckKey::Soft(3)); // [7] Out
+        shot::press(w, DeckKey::Soft(3)); // [7] Speaker
+        assert!(cz_hub::speaker::on());
         assert!(app
             .inspect(|m| m.audio_cfg.volume_pct() == 50 && m.running.is_none())
             .unwrap());
@@ -218,7 +221,7 @@ fn renders_all_three_presets_and_missing_hardware_state() {
             Duration::from_secs(2)
         ));
         assert!(app
-            .inspect(|m| m.toast == "Speaker disabled in Stealth/Passive")
+            .inspect(|m| m.toast == "Stealth/Passive: headphones only")
             .unwrap());
         std::env::set_var("CZ_STEALTH", "off");
         cz_radio::App::tick();

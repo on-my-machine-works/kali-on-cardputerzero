@@ -7,7 +7,7 @@ use cz_hub::{Kind, Target};
 use cz_kit::Softkey;
 
 use crate::engine::{Event, VIEW_H, VIEW_W};
-use crate::jack::{Outcome, PLUG_IN};
+use cz_kit::audio::{AudioOutput, Outcome, PLUG_IN, SPEAKER_BLOCKED, UNPLUGGED};
 use crate::store::{
     base_name, slug_char, Barcode, Category, Change, Details, Link, Sidecar, Tag, SLUG_MAX,
 };
@@ -175,7 +175,7 @@ pub enum Msg {
     },
     /// Sound from the microphone, or `None` when the recorder ended by itself.
     Sound(Option<Vec<i16>>),
-    Playing,
+    Playing(AudioOutput),
     Played(Outcome),
     Targets(Vec<Target>),
     Pushed(Result<(), String>),
@@ -261,7 +261,8 @@ pub enum Phase {
     Saving(Take),
     Playing {
         pcm: Vec<i16>,
-        ticks: Option<u32>,
+        /// From the first sound on.
+        heard: Option<(AudioOutput, u32)>,
     },
 }
 
@@ -926,7 +927,7 @@ impl Model {
                     match done {
                         Ok(pcm) => {
                             out.push(Effect::Play(pcm.clone()));
-                            self.memo.phase = Phase::Playing { pcm, ticks: None };
+                            self.memo.phase = Phase::Playing { pcm, heard: None };
                         }
                         Err(e) => self.memo.says = e,
                     }
@@ -943,16 +944,18 @@ impl Model {
                 Err(e) => self.fail("Not deleted", &e),
             },
             Msg::Sound(sound) => self.sound(sound, out),
-            Msg::Playing => {
-                if let Phase::Playing { ticks, .. } = &mut self.memo.phase {
-                    *ticks = Some(0);
+            Msg::Playing(to) => {
+                if let Phase::Playing { heard, .. } = &mut self.memo.phase {
+                    *heard = Some((to, 0));
                 }
             }
             Msg::Played(outcome) => {
                 if matches!(self.memo.phase, Phase::Playing { .. }) {
                     self.memo.phase = Phase::Idle;
                     self.memo.says = match outcome {
-                        Outcome::Refused | Outcome::Unplugged => PLUG_IN.into(),
+                        Outcome::Refused => PLUG_IN.into(),
+                        Outcome::Blocked => SPEAKER_BLOCKED.into(),
+                        Outcome::Unplugged => UNPLUGGED.into(),
                         Outcome::Failed => "Playback failed".into(),
                         Outcome::Done | Outcome::Stopped => String::new(),
                     };
@@ -1284,7 +1287,8 @@ impl Model {
             }
         }
         if let Phase::Playing {
-            ticks: Some(ticks), ..
+            heard: Some((_, ticks)),
+            ..
         } = &mut self.memo.phase
         {
             *ticks += 1;
@@ -1819,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn playback_without_headphones_says_so() {
+    fn a_memo_that_does_not_play_says_why() {
         let mut r = memo(voice(5.2));
         assert_eq!(r.labels(), "Back|Play|Del||Rec");
         assert!(r.key(Key::Soft(1)).contains("LoadVoice"));
@@ -1830,16 +1834,26 @@ mod tests {
             })
             .contains("Play("));
         assert_eq!(r.labels(), "Back|Stop|||");
-        for outcome in [Outcome::Refused, Outcome::Unplugged] {
+        for (to, says) in [
+            (AudioOutput::Headphones, "Playing to headphones"),
+            (AudioOutput::Speaker, "Playing on the speaker"),
+        ] {
+            r.send(Msg::Playing(to));
+            assert_eq!(r.m.screen().voice.unwrap().state, says);
+        }
+        for (outcome, says) in [
+            (Outcome::Refused, "Plug in headphones (speaker off)"),
+            (Outcome::Blocked, "Stealth/Passive: headphones only"),
+            (Outcome::Unplugged, "Headphones came out"),
+            (Outcome::Failed, "Playback failed"),
+            (Outcome::Done, "Memo"),
+        ] {
             r.m.memo.phase = Phase::Playing {
                 pcm: vec![5; 16_000],
-                ticks: Some(3),
+                heard: Some((AudioOutput::Headphones, 3)),
             };
             r.send(Msg::Played(outcome));
-            assert_eq!(
-                r.m.screen().voice.unwrap().state,
-                "Plug in headphones to play"
-            );
+            assert_eq!(r.m.screen().voice.unwrap().state, says);
             assert_eq!(r.labels(), "Back|Play|Del||Rec");
         }
     }
@@ -1856,7 +1870,7 @@ mod tests {
         let mut r = memo(voice(5.0));
         r.m.memo.phase = Phase::Playing {
             pcm: vec![5; 16_000],
-            ticks: Some(3),
+            heard: Some((AudioOutput::Speaker, 3)),
         };
         assert!(r.send(Msg::Hidden(true)).contains("StopPlaying"));
     }

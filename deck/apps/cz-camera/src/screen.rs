@@ -1,5 +1,6 @@
 //! What the window shows for a [`Model`], as plain data.
 
+use cz_kit::audio::AudioOutput;
 use cz_kit::{fit_px, fit_title_px, Tone};
 
 use crate::state::{Camera, Memo, Model, Phase, Storage, View, TARGET_ROWS};
@@ -98,13 +99,18 @@ fn voice(m: &Memo) -> Voice {
             0.0,
         ),
         Phase::Saving(take) => ("Saving...", voice::length(take.pcm.len()), cap, 0.0),
-        Phase::Playing { pcm, ticks } => {
+        Phase::Playing { pcm, heard } => {
             let all = voice::length(pcm.len());
-            let at = (ticks.unwrap_or(0) as f32 * crate::state::TICK_MS as f32 / 1000.0).min(all);
+            let ticks = heard.map_or(0, |(_, ticks)| ticks);
+            let at = (ticks as f32 * crate::state::TICK_MS as f32 / 1000.0).min(all);
             let from = (at * voice::RATE as f32) as usize;
             let to = (from + voice::RATE as usize / 10).min(pcm.len());
             (
-                "Playing to headphones",
+                match heard {
+                    None => "Playing",
+                    Some((AudioOutput::Headphones, _)) => "Playing to headphones",
+                    Some((AudioOutput::Speaker, _)) => "Playing on the speaker",
+                },
                 at,
                 all,
                 voice::level(&pcm[from.min(to)..to]),

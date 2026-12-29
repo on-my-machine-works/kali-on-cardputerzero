@@ -1,5 +1,5 @@
-//! Plays `rtl_fm` through `pw-cat`, in the headphones or on the speaker. The speaker is only on
-//! while a sound plays: not in Stealth or Passive, and not after the app ends.
+//! Plays `rtl_fm` through `pw-cat`, in the headphones or on the speaker. The speaker plays only
+//! with `Speaker` on in the settings, and not in Stealth or Passive.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -10,11 +10,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cz_hub::posture::Posture;
+use cz_hub::speaker;
 use cz_kit::audio::{
-    current_posture, force_es8389_speaker_off, probe_headphones_plugged, relay_s16le_scaled,
-    spawn_pw_cat_playback, speaker_allowed_now, AudioOutput, AudioRouteGuard, Es8389RouteJack,
-    StreamOutcome, CODEC_DRAIN_WAIT, DEFAULT_HEADPHONES_VOL_PCT, DEFAULT_SPEAKER_VOL_PCT,
-    MAX_VOL_PCT, MIN_VOL_PCT, PLUG_IN_WIRED, SINK, SPEAKER_BLOCKED_POSTURE, VOL_STEP_PCT,
+    choose_output, current_posture, probe_headphones_plugged, relay_s16le_scaled,
+    spawn_pw_cat_playback, AudioOutput, AudioRouteGuard, Es8389Jack, StreamOutcome,
+    CODEC_DRAIN_WAIT, DEFAULT_HEADPHONES_VOL_PCT, DEFAULT_SPEAKER_VOL_PCT, MAX_VOL_PCT,
+    MIN_VOL_PCT, PLUG_IN, SINK, SPEAKER_BLOCKED, VOL_STEP_PCT,
 };
 use cz_kit::{Kv, Tone};
 use cz_runner::handoff::{self, find_executable, TermJob};
@@ -263,8 +265,7 @@ impl AudioConfig {
 
     pub fn detail_items(
         self,
-        headphones: Option<bool>,
-        speaker_blocked: bool,
+        ready: Result<(), &str>,
         running: bool,
         rtl_fm_ok: bool,
         last_err: Option<&str>,
@@ -277,21 +278,13 @@ impl AudioConfig {
         } else {
             format!("Level {}  < -/+ 10 >", self.squelch)
         };
-        let (out_text, out_tone) = match self.output {
-            AudioOutput::Headphones => match headphones {
-                Some(true) if running => ("Headphones (LIVE, spk off)  < [7] >".into(), Tone::Ok),
-                Some(true) => ("Headphones ready (spk off)  < [7] >".into(), Tone::Ok),
-                Some(false) | None if speaker_blocked => {
-                    (format!("{PLUG_IN_WIRED} (SPK locked)"), Tone::Warn)
-                }
-                Some(false) | None => (format!("{PLUG_IN_WIRED}  < [7] SPK >"), Tone::Warn),
-            },
-            AudioOutput::Speaker => {
-                if running {
-                    ("Internal Speaker (LIVE)  < [7] HP >".into(), Tone::Warn)
-                } else {
-                    ("Internal Speaker (idle, spk off)  < [7] >".into(), Tone::Accent)
-                }
+        let (out_text, out_tone) = match ready {
+            Err(why) => (why.into(), Tone::Warn),
+            Ok(()) => {
+                let state = if running { "LIVE" } else { "ready" };
+                let on_speaker = self.output == AudioOutput::Speaker;
+                let tone = if on_speaker { Tone::Accent } else { Tone::Ok };
+                (format!("{} ({state})", self.output.label()), tone)
             }
         };
         let status = if let Some(err) = last_err {
@@ -393,20 +386,13 @@ pub fn emergency_stop() {
             }
         }
         let (lock, cv) = &*a.done;
-        if let Ok(mut finished) = lock.lock() {
-            let deadline = Instant::now() + Duration::from_millis(450);
-            while !*finished {
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                let Ok((g, _)) = cv.wait_timeout(finished, rem) else {
-                    break;
-                };
-                finished = g;
-            }
+        let Ok(finished) = lock.lock() else { return };
+        let wait = cv.wait_timeout_while(finished, Duration::from_millis(450), |done| !*done);
+        // The worker puts the speaker back, unless this process ends first.
+        if wait.is_ok_and(|(_, late)| late.timed_out()) {
+            speaker::rest();
         }
     }
-    let _ = force_es8389_speaker_off();
 }
 
 const HIDDEN_POLL: Duration = Duration::from_millis(15);
@@ -427,6 +413,28 @@ fn stop_when_hidden(
         }
         thread::sleep(HIDDEN_POLL);
     }
+}
+
+/// What the sound card does, for tests on a computer.
+fn pretend(stop: &AtomicBool) -> StreamOutcome {
+    let output = || choose_output(probe_headphones_plugged(), speaker::on(), current_posture());
+    let first = match output() {
+        Ok(first) => first,
+        Err(why) => return why,
+    };
+    let mut was_plugged = first == AudioOutput::Headphones;
+    while !stop.load(Ordering::Acquire) {
+        let plugged = probe_headphones_plugged() == Some(true);
+        if was_plugged && !plugged {
+            return StreamOutcome::Unplugged;
+        }
+        was_plugged |= plugged;
+        if output() == Err(StreamOutcome::RefusedPosture) {
+            return StreamOutcome::PostureBlocked;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    StreamOutcome::Stopped
 }
 
 pub struct AudioWorker {
@@ -457,7 +465,7 @@ impl AudioWorker {
         let watched = stop.clone();
         thread::spawn(move || {
             let off = || {
-                let _ = force_es8389_speaker_off();
+                speaker::set_switch(false);
             };
             stop_when_hidden(&watched, cz_cap::app_hidden, off, emergency_stop);
         });
@@ -481,64 +489,30 @@ impl AudioWorker {
                 ending.wait();
             }
             if stop_flag.load(Ordering::Acquire) {
-                let _ = force_es8389_speaker_off();
                 on_done(StreamOutcome::Stopped, None);
                 return;
             }
             if cz_runner::fixture_mode() {
-                match cfg.output {
-                    AudioOutput::Headphones => {
-                        if probe_headphones_plugged() != Some(true) {
-                            on_done(StreamOutcome::RefusedNoHeadphones, None);
-                            return;
-                        }
-                        while !stop_flag.load(Ordering::Acquire) {
-                            if probe_headphones_plugged() != Some(true) {
-                                on_done(StreamOutcome::Unplugged, None);
-                                return;
-                            }
-                            thread::sleep(Duration::from_millis(25));
-                        }
-                        on_done(StreamOutcome::Stopped, None);
-                    }
-                    AudioOutput::Speaker => {
-                        if !speaker_allowed_now() {
-                            on_done(StreamOutcome::RefusedPosture, None);
-                            return;
-                        }
-                        let mut was_plugged = probe_headphones_plugged() == Some(true);
-                        while !stop_flag.load(Ordering::Acquire) {
-                            let now_plugged = probe_headphones_plugged() == Some(true);
-                            if now_plugged {
-                                was_plugged = true;
-                            } else if was_plugged {
-                                on_done(StreamOutcome::Unplugged, None);
-                                return;
-                            }
-                            if !speaker_allowed_now() {
-                                on_done(StreamOutcome::PostureBlocked, None);
-                                return;
-                            }
-                            thread::sleep(Duration::from_millis(25));
-                        }
-                        on_done(StreamOutcome::Stopped, None);
-                    }
-                }
+                on_done(pretend(&stop_flag), None);
                 return;
             }
 
-            let Ok(jack) = Es8389RouteJack::open() else {
-                let _ = force_es8389_speaker_off();
+            let Ok(jack) = Es8389Jack::open() else {
                 on_done(StreamOutcome::RefusedHardware, None);
                 return;
             };
-            let mut guard = match AudioRouteGuard::acquire(jack, cfg.output) {
+            let mut guard = match AudioRouteGuard::acquire(jack) {
                 Ok(g) => g,
                 Err(reason) => {
                     on_done(reason, None);
                     return;
                 }
             };
+            if guard.output() != cfg.output {
+                let output = guard.output();
+                let pct = AudioConfig { output, ..cfg }.volume_pct();
+                volume_pct.store(pct, Ordering::Relaxed);
+            }
 
             let args = cfg.rtl_fm_args(dev_idx);
             let mut rtl = match Command::new("rtl_fm")
@@ -626,7 +600,7 @@ impl AudioWorker {
                 if stop_flag.load(Ordering::Acquire) {
                     break StreamOutcome::Stopped;
                 }
-                if let Some(cutoff) = guard.poll_cutoff(current_posture()) {
+                if let Some(cutoff) = guard.poll_cutoff() {
                     break cutoff;
                 }
                 if let Ok(Some(st)) = rtl.try_wait() {
@@ -724,22 +698,21 @@ impl TermTemplate {
     }
 }
 
+/// Whether there is a place to play now.
+pub fn ready(
+    headphones: Option<bool>,
+    speaker: bool,
+    posture: Posture,
+) -> Result<AudioOutput, &'static str> {
+    choose_output(headphones, speaker, posture).map_err(|why| match why {
+        StreamOutcome::RefusedPosture => SPEAKER_BLOCKED,
+        _ => PLUG_IN,
+    })
+}
+
 pub fn launch_in_term(tpl: TermTemplate) -> Result<(), String> {
-    if let TermTemplate::RtlFm { cfg, .. } = tpl {
-        match cfg.output {
-            AudioOutput::Headphones => {
-                let _ = force_es8389_speaker_off();
-                if probe_headphones_plugged() != Some(true) {
-                    return Err(PLUG_IN_WIRED.into());
-                }
-            }
-            AudioOutput::Speaker => {
-                if !speaker_allowed_now() {
-                    let _ = force_es8389_speaker_off();
-                    return Err(SPEAKER_BLOCKED_POSTURE.into());
-                }
-            }
-        }
+    if matches!(tpl, TermTemplate::RtlFm { .. }) {
+        ready(probe_headphones_plugged(), speaker::on(), current_posture())?;
     }
     let term = find_executable(
         "CZ_RADIO_TERM_BIN",

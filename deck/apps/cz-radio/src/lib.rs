@@ -1,11 +1,11 @@
-//! cz-radio: RTL-SDR receiver with an ISM sniffer, a sweep histogram, headphone audio and an IQ server.
+//! cz-radio: RTL-SDR receiver with an ISM sniffer, a sweep histogram, audio and an IQ server.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cz_hub::Hub;
+use cz_hub::{speaker, Hub};
 use cz_kit::audio::DEFAULT_HEADPHONES_VOL_PCT;
 use cz_kit::keys::{self, KeyCtx};
 use cz_runner::{Ending, Event, Job, Throttle};
@@ -105,7 +105,6 @@ impl Inner {
         JOB_GEN.fetch_add(1, Ordering::AcqRel);
         if let Some(mut aw) = self.audio_worker.take() {
             aw.stop_and_wait();
-            let _ = cz_kit::audio::force_es8389_speaker_off();
         }
         if let Some(job) = self.active_job.take() {
             self.ending = Some(job.end());
@@ -240,6 +239,7 @@ impl Inner {
                             tcp_proc_clients: tcp::count_established_clients(),
                             posture: cz_kit::audio::current_posture(),
                             headphones: cz_kit::audio::probe_headphones_plugged(),
+                            speaker: speaker::on(),
                             storage_mode: cz_cap::loot::current_mode(),
                             now_unix: cz_hub::time::now_unix(),
                         },
@@ -277,11 +277,15 @@ impl Inner {
                 Effect::SetAudioVolume(pct) => {
                     self.audio_vol.store(pct, Ordering::Relaxed);
                 }
-                Effect::EnsureSpeakerOff => {
-                    if !cz_runner::fixture_mode() {
-                        let _ = cz_kit::audio::force_es8389_speaker_off();
+                Effect::SetSpeaker(on) => match speaker::save(on) {
+                    Ok(()) if cz_runner::fixture_mode() => {}
+                    Ok(()) => {
+                        speaker::rest();
                     }
-                }
+                    Err(err) => {
+                        self.model.toast = cz_kit::fit(&format!("Not saved: {err}"), 44);
+                    }
+                },
                 Effect::StartTcp { dev_idx, bind } => {
                     let spec = tcp::tcp_spec(dev_idx, bind, &self.model.endpoints);
                     self.spawn_stream(spec, Preset::Tcp);
@@ -352,7 +356,8 @@ impl App {
         ui.global::<DeckChrome>().set_app_title(TITLE.into());
 
         if !cz_runner::fixture_mode() {
-            let _ = cz_kit::audio::force_es8389_speaker_off();
+            // An app that was killed can have left the speaker off.
+            speaker::rest();
         }
         let posture = cz_kit::audio::current_posture();
         let model = Model::new(
@@ -416,6 +421,7 @@ impl App {
                     tcp_proc_clients: tcp::count_established_clients(),
                     posture: cz_kit::audio::current_posture(),
                     headphones: cz_kit::audio::probe_headphones_plugged(),
+                    speaker: speaker::on(),
                     storage_mode: cz_cap::loot::current_mode(),
                     now_unix: cz_hub::time::now_unix(),
                 },

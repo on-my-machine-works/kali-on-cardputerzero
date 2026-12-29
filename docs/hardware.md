@@ -31,7 +31,7 @@ M5Stack made a V0.3 board before the retail board (V0.6). When the device starts
 - **Camera**: `GPIO16` turns on the camera.
 - **Battery**: the battery gauge uses 1,200 mAh.
 - **Headphones**: if the headphone amplifier (`TPA6130A2`, `0x60` on I2C1) answers, it becomes part of the sound card.
-- **Speaker**: the board cannot detect headphones, so the speaker stays on when you plug them in. [Voice memos](camera.md#tags-and-voice-memos) do not play.
+- **Speaker**: the board cannot detect headphones, so the speaker stays on when you plug them in. [Voice memos](camera.md#tags-and-voice-memos) play only when [`Speaker`](controls.md#speaker) is on.
 
 The keys change at the first start. Reboot one time for the other settings.
 
@@ -55,12 +55,11 @@ On a retail board, `sudo cz-board v3` changes only the keys. If `cz-board` does 
 
 ### Headphones and Speaker
 
-On a V0.3 board, set the headphone level and turn off the speaker with the mixer:
+On a V0.3 board, turn the speaker off with [`Speaker`](controls.md#speaker), and set the headphone level with the mixer:
 
 ```bash
 amixer -c ES8389Audio sset 'TPA6130A2 Headphone' 40   # 0 to 63 (default: 32)
-amixer -c ES8389Audio sset Speaker off                # Use only the headphones
-sudo alsactl store                                    # Keep both settings after a power cut
+sudo alsactl store                                    # Keep it after a power cut
 ```
 
 ## Camera and QR Scanner

@@ -11,6 +11,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cz_hub::Hub;
+use cz_kit::audio::{AudioOutput, Outcome};
 use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
 
 pub mod engine;
@@ -192,16 +193,15 @@ fn start_player(pcm: &[i16]) -> std::io::Result<Arc<AtomicU32>> {
             let _ = pipe
                 .write_all(&(bytes.len() as u32).to_le_bytes())
                 .and_then(|()| pipe.write_all(&bytes));
-            let mut outcome = jack::Outcome::Failed;
+            let mut outcome = Outcome::Failed;
             for line in BufReader::new(child.stdout.take().expect("piped"))
                 .lines()
                 .map_while(Result::ok)
             {
-                if line == "playing" {
-                    notify(Msg::Playing);
-                } else if let Some((o, _)) =
-                    jack::Outcome::ALL.iter().find(|(_, name)| *name == line)
-                {
+                let outputs = [AudioOutput::Headphones, AudioOutput::Speaker];
+                if let Some(to) = outputs.into_iter().find(|to| to.label() == line) {
+                    notify(Msg::Playing(to));
+                } else if let Some((o, _)) = Outcome::ALL.iter().find(|(_, name)| *name == line) {
                     outcome = *o;
                 }
             }
@@ -412,7 +412,7 @@ impl Inner {
                 }
                 Effect::Play(pcm) => match start_player(&pcm) {
                     Ok(player) => self.player = Some(player),
-                    Err(_) => post(Msg::Played(jack::Outcome::Failed)),
+                    Err(_) => post(Msg::Played(Outcome::Failed)),
                 },
                 Effect::StopPlaying => {
                     if let Some(player) = self.player.take() {
