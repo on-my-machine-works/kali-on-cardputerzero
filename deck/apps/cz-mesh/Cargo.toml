@@ -22,3 +22,4 @@ cz-kit = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 cz-kit = { workspace = true, features = ["shot", "hub"] }
+cz-cap = { workspace = true, features = ["mesh-samples"] }

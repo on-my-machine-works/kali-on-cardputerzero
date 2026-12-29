@@ -1,6 +1,5 @@
 pub mod backend;
 pub mod history;
-pub mod proto;
 pub mod region;
 pub mod state;
 

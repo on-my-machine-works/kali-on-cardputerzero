@@ -6,6 +6,7 @@ pub mod interlock;
 pub mod io;
 pub mod lcd;
 pub mod loot;
+pub mod mesh;
 pub mod mfc;
 pub mod nfc_deep;
 pub mod nfc_fmt;

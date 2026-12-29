@@ -4,15 +4,16 @@
 //! of `:4403` sends an admin message with the whole `LoRaConfig`. Then it restarts, and serves
 //! only one client at a time: the listener must stop first.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::proto::{
-    decode_from_radio, encode_set_lora_config, encode_want_config, lora_region, with_lora_region,
-    FromRadioMsg, FRAME_START_1, FRAME_START_2, NONCE_ONLY_CONFIG,
+use cz_cap::mesh::proto::{
+    encode_set_lora_config, encode_want_config, lora_region, with_lora_region, FromRadioMsg,
+    NONCE_ONLY_CONFIG,
 };
+use cz_cap::mesh::Frames;
 
 #[derive(Debug, PartialEq)]
 pub struct Region {
@@ -129,74 +130,6 @@ fn unreachable(addr: SocketAddr, why: impl std::fmt::Display) -> String {
     format!("meshtasticd ({addr}) unreachable: {why}")
 }
 
-/// More than any frame of the protocol. A longer one is boot text that looks like a start.
-const MAX_FRAME: usize = 4096;
-
-pub(crate) struct Frames {
-    pub(crate) stream: TcpStream,
-    pending: Vec<u8>,
-}
-
-impl Frames {
-    pub(crate) fn new(stream: TcpStream) -> Self {
-        Self {
-            stream,
-            pending: Vec::new(),
-        }
-    }
-
-    /// The next message, or `None` at the deadline. An error means that the connection ended.
-    pub(crate) fn next(&mut self, deadline: Instant) -> io::Result<Option<FromRadioMsg>> {
-        let mut chunk = [0u8; 2048];
-        loop {
-            if let Some(body) = self.take() {
-                return Ok(Some(decode_from_radio(&body)));
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            self.stream.set_read_timeout(Some(left))?;
-            match self.stream.read(&mut chunk) {
-                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-                Ok(n) => self.pending.extend_from_slice(&chunk[..n]),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) => {}
-                Err(e) => return Err(e),
-            }
-        }
-    }
-
-    /// Takes the first complete frame. The service may print text between two frames.
-    fn take(&mut self) -> Option<Vec<u8>> {
-        let len = loop {
-            let start = self
-                .pending
-                .windows(2)
-                .position(|w| w == [FRAME_START_1, FRAME_START_2])
-                .unwrap_or_else(|| self.pending.len().saturating_sub(1));
-            self.pending.drain(..start);
-            let len = usize::from(u16::from_be_bytes([
-                *self.pending.get(2)?,
-                *self.pending.get(3)?,
-            ]));
-            if len <= MAX_FRAME {
-                break len;
-            }
-            self.pending.drain(..2);
-        };
-        if self.pending.len() < 4 + len {
-            return None;
-        }
-        let body = self.pending[4..4 + len].to_vec();
-        self.pending.drain(..4 + len);
-        Some(body)
-    }
-}
-
 struct Node {
     frames: Frames,
     num: u32,
@@ -284,10 +217,11 @@ pub fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::tests::{
+    use cz_cap::mesh::proto::sample::{
         from_radio_complete, from_radio_config, from_radio_my_node, lora_in_admin, sample_lora,
     };
     use std::cell::Cell;
+    use std::io::Read;
     use std::net::TcpListener;
     use std::sync::mpsc;
 

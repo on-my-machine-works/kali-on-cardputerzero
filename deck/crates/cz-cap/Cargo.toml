@@ -16,6 +16,10 @@ path = "src/main.rs"
 name = "cz-wardrive-mon"
 path = "src/bin/cz_wardrive_mon.rs"
 
+[features]
+# What meshtasticd sends, for the tests of the programs that talk to it.
+mesh-samples = []
+
 [dependencies]
 cz-hub = { workspace = true }
 libc = { workspace = true }

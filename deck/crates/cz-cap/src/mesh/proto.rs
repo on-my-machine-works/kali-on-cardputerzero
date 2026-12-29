@@ -499,13 +499,14 @@ pub fn decode_from_radio(pb: &[u8]) -> FromRadioMsg {
     FromRadioMsg::Other
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// What the service and the node send, for the tests of the programs that talk to them.
+#[cfg(any(test, feature = "mesh-samples"))]
+pub mod sample {
     use super::*;
 
     /// A `LoRaConfig` in the order and with the values that a real node sends, plus field 200,
     /// which no version has.
-    pub(crate) fn sample_lora(region: Option<u32>) -> Vec<u8> {
+    pub fn sample_lora(region: Option<u32>) -> Vec<u8> {
         let mut lora = Vec::new();
         push_varint_field(&mut lora, 1, 1); // use_preset
         if let Some(r) = region {
@@ -519,7 +520,7 @@ pub(crate) mod tests {
         lora
     }
 
-    pub(crate) fn from_radio_config(lora: &[u8]) -> Vec<u8> {
+    pub fn from_radio_config(lora: &[u8]) -> Vec<u8> {
         let mut config = Vec::new();
         push_bytes(&mut config, 6, lora);
         let mut fr = Vec::new();
@@ -528,7 +529,7 @@ pub(crate) mod tests {
         frame_tcp(&fr)
     }
 
-    pub(crate) fn from_radio_my_node(node: u32) -> Vec<u8> {
+    pub fn from_radio_my_node(node: u32) -> Vec<u8> {
         let mut info = Vec::new();
         push_varint_field(&mut info, 1, u64::from(node));
         let mut fr = Vec::new();
@@ -536,13 +537,13 @@ pub(crate) mod tests {
         frame_tcp(&fr)
     }
 
-    pub(crate) fn from_radio_complete(nonce: u32) -> Vec<u8> {
+    pub fn from_radio_complete(nonce: u32) -> Vec<u8> {
         let mut fr = Vec::new();
         push_varint_field(&mut fr, 7, u64::from(nonce));
         frame_tcp(&fr)
     }
 
-    pub(crate) fn from_radio_text(from: u32, id: u32, rx_time: u32, text: &str) -> Vec<u8> {
+    pub fn from_radio_text(from: u32, id: u32, rx_time: u32, text: &str) -> Vec<u8> {
         let mut data = Vec::new();
         push_varint_field(&mut data, 1, PORT_TEXT_MESSAGE_APP);
         push_bytes(&mut data, 2, text.as_bytes());
@@ -561,7 +562,7 @@ pub(crate) mod tests {
     }
 
     /// The id and text of a framed `ToRadio` text packet.
-    pub(crate) fn text_in_packet(frame: &[u8]) -> Option<(u32, String)> {
+    pub fn text_in_packet(frame: &[u8]) -> Option<(u32, String)> {
         match parse_packet(sub_message(frame.get(4..)?, 1)?)? {
             FromRadioMsg::TextMessage { id, text, .. } => Some((id, text)),
             _ => None,
@@ -569,7 +570,7 @@ pub(crate) mod tests {
     }
 
     /// The `LoRaConfig` in a framed `ToRadio` admin packet for `node`, or `None` for any other.
-    pub(crate) fn lora_in_admin(frame: &[u8], node: u32) -> Option<Vec<u8>> {
+    pub fn lora_in_admin(frame: &[u8], node: u32) -> Option<Vec<u8>> {
         let packet = sub_message(frame.get(4..)?, 1)?;
         assert_eq!(packet[..5], [&[0x15], &node.to_le_bytes()[..]].concat());
         let data = sub_message(packet, 4)?;
@@ -577,6 +578,12 @@ pub(crate) mod tests {
         assert_eq!(port, PORT_ADMIN_APP);
         Some(sub_message(sub_message(admin, 34)?, 6)?.to_vec())
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample::*;
+    use super::*;
 
     #[test]
     fn a_new_region_leaves_every_other_byte_alone() {

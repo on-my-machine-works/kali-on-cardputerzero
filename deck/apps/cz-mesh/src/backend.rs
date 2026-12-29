@@ -6,11 +6,13 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::history::{epoch_now, ChatMessage, MeshNode};
-use crate::proto::{
+use cz_cap::mesh::proto::{
     encode_text, encode_want_config, lora_region, FromRadioMsg, BROADCAST_ADDR,
 };
-use crate::region::{self, Frames};
+use cz_cap::mesh::Frames;
+
+use crate::history::{epoch_now, ChatMessage, MeshNode};
+use crate::region;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outgoing {
@@ -268,7 +270,7 @@ impl MeshBackend for MeshCoreCompanion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::tests::{
+    use cz_cap::mesh::proto::sample::{
         from_radio_config, from_radio_my_node, from_radio_text, sample_lora, text_in_packet,
     };
     use std::io::Read;
