@@ -1,10 +1,11 @@
 #![allow(unused_imports)]
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::net_util::*;
 use flipctl_app::{heading, item, pair, redraw, rule, text, App, Item, Key, Page, Row, Ui};
@@ -19,10 +20,95 @@ enum Tab {
 
 /// A payload can repeat a line 10,000 times: only the last lines stay.
 const LOG_LINES: usize = 400;
+const MAX_PIPE_LINE_BYTES: usize = 512;
+const STOP_GRACE: Duration = Duration::from_millis(250);
+const POST_EXIT_PIPE_DRAIN: Duration = Duration::from_millis(40);
+
+fn signal_payload(child: &mut Child, sig: libc::c_int) -> bool {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return false;
+    }
+    let pid = child.id() as libc::pid_t;
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: `is_payload` children call `setpgid(0, 0)` in `pre_exec`, so `-pid` signals the
+    // payload group; falling back to `pid` handles tests that spawn without a separate group.
+    unsafe {
+        if libc::kill(-pid, sig) == 0 {
+            true
+        } else {
+            libc::kill(pid, sig) == 0
+        }
+    }
+}
+
+fn terminate_and_reap(child: &mut Child, grace: Duration) -> std::io::Result<ExitStatus> {
+    let _ = signal_payload(child, libc::SIGTERM);
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = signal_payload(child, libc::SIGKILL);
+                let _ = child.kill();
+                return child.wait();
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn drain_pipe_bounded(mut pipe: impl Read, tx: SyncSender<String>) {
+    let mut buf = [0u8; 1024];
+    let mut line = Vec::with_capacity(128);
+    let mut overflowed = false;
+    loop {
+        let n = match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        for &b in &buf[..n] {
+            if b == b'\n' {
+                if !line.is_empty() {
+                    if let Ok(s) = std::str::from_utf8(&line) {
+                        if tx.send(s.trim_end_matches('\r').to_string()).is_err() {
+                            return;
+                        }
+                    } else if tx
+                        .send(String::from_utf8_lossy(&line).trim_end_matches('\r').into())
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                line.clear();
+                overflowed = false;
+            } else if !overflowed {
+                if line.len() < MAX_PIPE_LINE_BYTES {
+                    line.push(b);
+                } else {
+                    overflowed = true;
+                }
+            }
+        }
+    }
+    if !line.is_empty() {
+        let _ = tx.send(String::from_utf8_lossy(&line).trim_end_matches('\r').into());
+    }
+}
 
 #[derive(Default)]
 struct JobState {
     running: bool,
+    is_payload: bool,
+    stop_requested: bool,
+    stop_at: Option<Instant>,
     /// The payload that types, for [`JobState::stop`].
     payload: Option<Child>,
     stopped: bool,
@@ -38,19 +124,24 @@ impl JobState {
         self.lines.push(line);
     }
 
-    /// The payload lets go of its keys and ends.
-    fn stop(&mut self) {
-        let Some(child) = &mut self.payload else { return };
-        // Only while it runs: after that, its number can belong to another program.
-        if matches!(child.try_wait(), Ok(None)) {
-            // SAFETY: a signal to a child that has not been waited for.
-            self.stopped = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } == 0;
+    fn request_stop(&mut self) {
+        if !self.running || !self.is_payload {
+            return;
+        }
+        self.stop_requested = true;
+        self.stopped = true;
+        if self.stop_at.is_none() {
+            self.stop_at = Some(Instant::now());
+        }
+        if let Some(child) = &mut self.payload {
+            let _ = signal_payload(child, libc::SIGTERM);
         }
     }
 
     /// The last line: how the program ended.
     fn end(&mut self, status: std::io::Result<ExitStatus>) {
         self.push(match status {
+            _ if self.stop_requested => "[STOP] Payload stopped".into(),
             Ok(s) if s.success() => "[OK] Completed.".into(),
             // `cz-badusb` lets go of the keys and gives 128 and the signal.
             Ok(s) if self.stopped && (s.code() == Some(143) || s.signal() == Some(15)) => {
@@ -60,6 +151,10 @@ impl JobState {
             Err(e) => format!("[ERR] {e}"),
         });
         self.running = false;
+        self.is_payload = false;
+        self.stop_requested = false;
+        self.stop_at = None;
+        self.payload = None;
     }
 }
 
@@ -135,6 +230,7 @@ impl UsbArsenal {
     }
 
     fn spawn_job(&mut self, title: impl Into<String>, prog: &str, args: Vec<String>) {
+        let is_payload = prog.ends_with("/cz-badusb");
         self.show_log();
         {
             let Ok(mut st) = self.job.lock() else { return };
@@ -143,86 +239,19 @@ impl UsbArsenal {
                 return;
             }
             st.running = true;
+            st.is_payload = is_payload;
+            st.stop_requested = false;
+            st.stop_at = None;
             st.stopped = false;
+            st.payload = None;
             st.title = title.into();
             st.lines = vec![format!("$ {} {}", prog, args.join(" "))];
         }
-        let is_payload = prog.ends_with("/cz-badusb");
 
         let job = self.job.clone();
         let prog = prog.to_string();
         std::thread::spawn(move || {
-            let mut cmd = if unsafe { libc_euid() } == 0 || is_payload {
-                let mut c = Command::new(&prog);
-                c.args(&args);
-                c
-            } else {
-                let mut c = Command::new("sudo");
-                c.arg("-n").arg(&prog).args(&args);
-                c
-            };
-            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            if is_payload {
-                // This app can end without App::close, and its payload must not type on.
-                // SAFETY: one system call, which is safe between fork and exec.
-                unsafe {
-                    std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
-                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                        Ok(())
-                    });
-                }
-            }
-
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    let out = child.stdout.take();
-                    let err = child.stderr.take();
-                    let (tx, rx) = std::sync::mpsc::channel::<String>();
-                    if let Some(out) = out {
-                        let tx = tx.clone();
-                        std::thread::spawn(move || {
-                            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                                let _ = tx.send(line);
-                            }
-                        });
-                    }
-                    if let Some(err) = err {
-                        let tx = tx.clone();
-                        std::thread::spawn(move || {
-                            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                let _ = tx.send(line);
-                            }
-                        });
-                    }
-                    drop(tx);
-                    let mut child = Some(child);
-                    if is_payload {
-                        if let Ok(mut st) = job.lock() {
-                            st.payload = child.take();
-                        }
-                    }
-                    for line in rx {
-                        if line.trim().is_empty() {
-                            continue;
-                        }
-                        if let Ok(mut st) = job.lock() {
-                            st.push(line);
-                        }
-                        redraw();
-                    }
-                    let taken = job.lock().ok().and_then(|mut st| st.payload.take());
-                    let status = taken.or(child).map(|mut child| child.wait());
-                    if let (Ok(mut st), Some(status)) = (job.lock(), status) {
-                        st.end(status);
-                    }
-                }
-                Err(e) => {
-                    if let Ok(mut st) = job.lock() {
-                        st.lines.push(format!("[ERR] Failed to launch {prog}: {e}"));
-                        st.running = false;
-                    }
-                }
-            }
+            run_spawned_job(job, prog, args, is_payload);
             redraw();
         });
     }
@@ -289,14 +318,31 @@ impl UsbArsenal {
 
     /// Whether a job runs, and whether it is a payload, which can be stopped.
     fn running(&self) -> (bool, bool) {
-        self.job
-            .lock()
-            .map_or((false, false), |st| (st.running, st.running && st.payload.is_some()))
+        self.job.lock().map_or((false, false), |st| (st.running, st.running && st.is_payload))
     }
 
     fn stop(&mut self) {
         if let Ok(mut st) = self.job.lock() {
-            st.stop();
+            st.request_stop();
+        }
+    }
+
+    fn stop_and_wait(&mut self, limit: Duration) {
+        self.stop();
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            let still_running = self.job.lock().is_ok_and(|st| st.running);
+            if !still_running {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let orphan = self.job.lock().ok().and_then(|mut st| st.payload.take());
+        if let Some(mut child) = orphan {
+            let status = terminate_and_reap(&mut child, Duration::from_millis(50));
+            if let Ok(mut st) = self.job.lock() {
+                st.end(status);
+            }
         }
     }
 
@@ -456,7 +502,177 @@ impl App for UsbArsenal {
     }
 
     fn close(&mut self) {
-        self.stop();
+        self.stop_and_wait(STOP_GRACE + Duration::from_millis(150));
+    }
+}
+
+fn run_spawned_job(job: Arc<Mutex<JobState>>, prog: String, args: Vec<String>, is_payload: bool) {
+    if is_payload {
+        if let Ok(mut st) = job.lock() {
+            if st.stop_requested {
+                st.push("[STOP] Payload stopped".into());
+                st.running = false;
+                st.is_payload = false;
+                st.stop_requested = false;
+                st.stop_at = None;
+                return;
+            }
+        }
+    }
+
+    let mut cmd = if unsafe { libc_euid() } == 0 || is_payload {
+        let mut c = Command::new(&prog);
+        c.args(&args);
+        c
+    } else {
+        let mut c = Command::new("sudo");
+        c.arg("-n").arg(&prog).args(&args);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if is_payload {
+        // SAFETY: async-signal-safe syscalls between fork and exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                let _ = libc::setpgid(0, 0);
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if let Ok(mut st) = job.lock() {
+                st.lines.push(format!("[ERR] Failed to launch {prog}: {e}"));
+                st.running = false;
+                st.is_payload = false;
+                st.stop_requested = false;
+                st.stop_at = None;
+            }
+            return;
+        }
+    };
+
+    let out = child.stdout.take();
+    let err = child.stderr.take();
+
+    if is_payload {
+        let cancelled_early = job.lock().is_ok_and(|st| st.stop_requested);
+        if cancelled_early {
+            let status = terminate_and_reap(&mut child, STOP_GRACE);
+            if let Ok(mut st) = job.lock() {
+                st.end(status);
+            }
+            return;
+        }
+    }
+
+    let (tx, rx) = sync_channel::<String>(64);
+    if let Some(out) = out {
+        let tx = tx.clone();
+        std::thread::spawn(move || drain_pipe_bounded(out, tx));
+    }
+    if let Some(err) = err {
+        let tx = tx.clone();
+        std::thread::spawn(move || drain_pipe_bounded(err, tx));
+    }
+    drop(tx);
+
+    let mut local_child = if is_payload {
+        if let Ok(mut st) = job.lock() {
+            st.payload = Some(child);
+        } else {
+            let _ = terminate_and_reap(&mut child, STOP_GRACE);
+            return;
+        }
+        None
+    } else {
+        Some(child)
+    };
+
+    let mut exit_status: Option<std::io::Result<ExitStatus>> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(30)) {
+            Ok(line) => {
+                if !line.trim().is_empty() {
+                    if let Ok(mut st) = job.lock() {
+                        st.push(line);
+                    }
+                    redraw();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+
+        if let Some(c) = local_child.as_mut() {
+            match c.try_wait() {
+                Ok(Some(s)) => {
+                    exit_status = Some(Ok(s));
+                    break;
+                }
+                Err(e) => {
+                    exit_status = Some(Err(e));
+                    break;
+                }
+                Ok(None) => {}
+            }
+        } else if let Ok(mut st) = job.lock() {
+            let escalate = st.stop_at.is_some_and(|at| at.elapsed() >= STOP_GRACE);
+            if let Some(c) = st.payload.as_mut() {
+                if escalate {
+                    let _ = signal_payload(c, libc::SIGKILL);
+                    let _ = c.kill();
+                }
+                match c.try_wait() {
+                    Ok(Some(s)) => {
+                        exit_status = Some(Ok(s));
+                        st.payload = None;
+                        break;
+                    }
+                    Err(e) => {
+                        exit_status = Some(Err(e));
+                        st.payload = None;
+                        break;
+                    }
+                    Ok(None) => {}
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    // Avoid blocking on descendants that inherited stdout/stderr descriptors.
+    let drain_until = Instant::now() + POST_EXIT_PIPE_DRAIN;
+    while let Some(rem) = drain_until.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(rem.min(Duration::from_millis(10))) {
+            Ok(line) => {
+                if !line.trim().is_empty() {
+                    if let Ok(mut st) = job.lock() {
+                        st.push(line);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    let final_status = exit_status.or_else(|| {
+        let taken = job.lock().ok().and_then(|mut st| st.payload.take());
+        taken.or(local_child).map(|mut c| {
+            let stopped = job.lock().is_ok_and(|st| st.stop_requested);
+            if stopped {
+                terminate_and_reap(&mut c, STOP_GRACE)
+            } else {
+                c.wait()
+            }
+        })
+    });
+    if let (Ok(mut st), Some(status)) = (job.lock(), final_status) {
+        st.end(status);
     }
 }
 
@@ -827,5 +1043,72 @@ mod tests {
 
         std::fs::remove_file(&dir_link).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn early_stop_before_publish_and_sigterm_ignoring_payload_escalate_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("usb-arsenal-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("typed");
+        let fake_badusb = dir.join("cz-badusb");
+
+        std::fs::write(&fake_badusb, format!("#!/bin/sh\necho ran > '{}'\n", marker.display()))
+            .unwrap();
+        std::fs::set_permissions(&fake_badusb, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let job = Arc::new(Mutex::new(JobState {
+            running: true,
+            is_payload: true,
+            ..Default::default()
+        }));
+        job.lock().unwrap().request_stop();
+        run_spawned_job(job.clone(), fake_badusb.display().to_string(), Vec::new(), true);
+        assert!(!marker.exists(), "cancelled payload must not execute");
+        let st = job.lock().unwrap();
+        assert!(!st.running);
+        assert_eq!(st.lines.last().map(String::as_str), Some("[STOP] Payload stopped"));
+        drop(st);
+
+        std::fs::write(
+            &fake_badusb,
+            "#!/bin/sh\ntrap '' TERM\n(sleep 30) &\necho ready\nsleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_badusb, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let job2 = Arc::new(Mutex::new(JobState {
+            running: true,
+            is_payload: true,
+            ..Default::default()
+        }));
+        let worker_job = job2.clone();
+        let bin = fake_badusb.display().to_string();
+        let handle = std::thread::spawn(move || {
+            run_spawned_job(worker_job, bin, Vec::new(), true);
+        });
+        let wait_ready = Instant::now();
+        while wait_ready.elapsed() < Duration::from_secs(2) {
+            if job2.lock().unwrap().lines.iter().any(|l| l.trim() == "ready") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let stop_started = Instant::now();
+        job2.lock().unwrap().request_stop();
+        handle.join().unwrap();
+        assert!(
+            stop_started.elapsed() < Duration::from_secs(2),
+            "SIGKILL escalation or pipe drain hung: {:?}",
+            stop_started.elapsed()
+        );
+        let st2 = job2.lock().unwrap();
+        assert!(!st2.running && st2.payload.is_none());
+        assert_eq!(st2.lines.last().map(String::as_str), Some("[STOP] Payload stopped"));
+        drop(st2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
