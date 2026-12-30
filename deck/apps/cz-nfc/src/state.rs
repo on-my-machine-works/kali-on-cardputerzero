@@ -64,6 +64,103 @@ pub fn plain_uid(tag: &NfcTag) -> String {
         .join(":")
 }
 
+fn is_blank_tlv_or_zeros(mem: &[u8]) -> bool {
+    let mut i = 0;
+    while i < mem.len() {
+        match mem[i] {
+            0x00 => i += 1,
+            0xFE => return mem[i + 1..].iter().all(|&b| b == 0),
+            // Standard Lock Control (0x01) and Memory Control (0x02) TLVs on factory NTAGs.
+            0x01 | 0x02 => {
+                if i + 1 >= mem.len() || mem[i + 1] != 3 || i + 5 > mem.len() {
+                    return false;
+                }
+                i += 5;
+            }
+            // Empty NDEF TLV (`03 00`).
+            0x03 => {
+                if i + 1 >= mem.len() || mem[i + 1] != 0 {
+                    return false;
+                }
+                i += 2;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn type2_user_page_end(pages_total: usize, pages_len: usize) -> usize {
+    let cfg_start = match pages_total {
+        20 => 16,
+        41 => 36,
+        45 => 40,
+        135 => 130,
+        231 => 226,
+        _ => pages_len,
+    };
+    cfg_start.min(pages_len)
+}
+
+fn type2_has_user_payload(tag: &NfcTag) -> bool {
+    let end = type2_user_page_end(tag.pages_total, tag.pages.len());
+    if end <= 4 {
+        return false;
+    }
+    let mut user = Vec::with_capacity((end - 4) * 4);
+    for (off, page) in tag.pages[4..end].iter().enumerate() {
+        if !tag.pages_missing.contains(&(4 + off)) {
+            user.extend_from_slice(page);
+        }
+    }
+    !is_blank_tlv_or_zeros(&user)
+}
+
+fn mfc_has_user_payload(tag: &NfcTag) -> bool {
+    if tag.mfc_blocks.is_empty() {
+        return false;
+    }
+    let sectors = if tag.mfc_blocks.len() >= 256 {
+        40
+    } else if tag.mfc_blocks.len() >= 64 {
+        16
+    } else {
+        tag.mfc_blocks.len() / 4
+    };
+    // Sector 0 (and sector 16 on 4K) holds UID/MAD directory pointers rather than user payload.
+    for sec in 1..sectors {
+        if sectors > 16 && sec == 16 {
+            continue;
+        }
+        let (first, count) = cz_cap::nfc_deep::mfc_sector_range(sec);
+        let mut sec_bytes = Vec::with_capacity((count - 1) * 16);
+        for blk_idx in first..(first + count - 1) {
+            if let Some(blk) = tag.mfc_blocks.get(blk_idx) {
+                if blk.is_fully_known() {
+                    sec_bytes.extend_from_slice(&blk.data);
+                } else if blk.is_any_known() {
+                    for i in 0..16 {
+                        if (blk.known_mask & (1u16 << i)) != 0 && blk.data[i] != 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if !is_blank_tlv_or_zeros(&sec_bytes) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_mifare_classic(tag: &NfcTag) -> bool {
+    !tag.mfc_blocks.is_empty()
+        || tag.sectors_total > 0
+        || (tag.ats.is_none()
+            && matches!(tag.sak, Some(0x08 | 0x09 | 0x18 | 0x28 | 0x38 | 0x88)))
+}
+
 pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
     if !tag.ndef.is_empty() {
         let rec = &tag.ndef[record_idx % tag.ndef.len()];
@@ -80,10 +177,60 @@ pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
         return format!("{}: {}", rec.kind, rec.summary);
     }
     match tag.protocol {
-        NfcProtocol::NfcA => "UID badge (no web link)".into(),
+        NfcProtocol::NfcA => {
+            if is_mifare_classic(tag) {
+                if tag.sectors_total > 0 && tag.sectors_read == 0 {
+                    "Locked (custom keys)".into()
+                } else if mfc_has_user_payload(tag) {
+                    "Sector data (no NDEF)".into()
+                } else {
+                    "No data".into()
+                }
+            } else if !tag.pages.is_empty() {
+                if type2_has_user_payload(tag) {
+                    "Page data (no NDEF)".into()
+                } else {
+                    "No data".into()
+                }
+            } else if tag
+                .security
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Type 4"))
+                && tag.ndef_raw.is_empty()
+            {
+                "No data".into()
+            } else if tag.ats.is_some() {
+                "No NDEF data".into()
+            } else {
+                "No data (UID only)".into()
+            }
+        }
         NfcProtocol::NfcF => "Transit / FeliCa ID card".into(),
-        NfcProtocol::NfcB => "ISO-B smart card ID".into(),
+        NfcProtocol::NfcB => {
+            if tag
+                .security
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Type 4"))
+                && tag.ndef_raw.is_empty()
+            {
+                "No data".into()
+            } else {
+                "ISO-B smart card ID".into()
+            }
+        }
         NfcProtocol::NfcV => "ISO-15693 inventory tag".into(),
+    }
+}
+
+fn content_tone(tag: &NfcTag) -> Tone {
+    if !tag.ndef.is_empty() {
+        Tone::Ok
+    } else if is_mifare_classic(tag) && tag.sectors_total > 0 && tag.sectors_read == 0 {
+        Tone::Warn
+    } else if mfc_has_user_payload(tag) || (!tag.pages.is_empty() && type2_has_user_payload(tag)) {
+        Tone::Fg
+    } else {
+        Tone::Dim
     }
 }
 
@@ -1162,7 +1309,7 @@ impl Model {
                                 content_key,
                                 fit_px(&plain_record_summary(t, self.record_idx), 232),
                             )
-                            .tone(Tone::Ok),
+                            .tone(content_tone(t)),
                             Kv::new("Security", fit_px(&security, 232)).tone(Tone::Accent),
                             Kv::new(
                                 "Share",
@@ -1951,5 +2098,74 @@ mod tests {
 
         m.selected_tag.as_mut().unwrap().ndef.clear();
         assert_eq!(pushed(&mut m), (Kind::Serial, tag.uid_compact()));
+    }
+
+    #[test]
+    fn empty_and_non_ndef_tags_report_accurate_content_summaries() {
+        use cz_cap::st25::MfcBlock;
+
+        let mut blank_m1 = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "MIFARE Classic 1K".into(),
+            uid: vec![0x11, 0x22, 0x33, 0x44],
+            atqa: Some([0x04, 0x00]),
+            sak: Some(0x08),
+            mfc_blocks: vec![MfcBlock::known([0u8; 16]); 64],
+            sectors_read: 16,
+            sectors_total: 16,
+            ..Default::default()
+        };
+        blank_m1.mfc_blocks[0] = MfcBlock::known([0x11, 0x22, 0x33, 0x44, 0x00, 0x08, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for s in 0..16 {
+            blank_m1.mfc_blocks[s * 4 + 3] =
+                MfcBlock::known([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 0x80, 0x69, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        }
+        assert_eq!(plain_content_summary(&blank_m1), "No data");
+        assert!(!plain_content_summary(&blank_m1).contains("web link"));
+
+        let mut mad_empty_m1 = blank_m1.clone();
+        mad_empty_m1.mfc_blocks[1].data[2..4].copy_from_slice(&[0x03, 0xE1]);
+        mad_empty_m1.mfc_blocks[4].data[..3].copy_from_slice(&[0x03, 0x00, 0xFE]);
+        assert_eq!(plain_content_summary(&mad_empty_m1), "No data");
+
+        let mut data_m1 = blank_m1.clone();
+        data_m1.mfc_blocks[4].data[..4].copy_from_slice(b"DOOR");
+        assert_eq!(plain_content_summary(&data_m1), "Sector data (no NDEF)");
+
+        let locked_m1 = NfcTag {
+            mfc_blocks: vec![MfcBlock::UNKNOWN; 64],
+            sectors_read: 0,
+            sectors_total: 16,
+            ..blank_m1
+        };
+        assert_eq!(plain_content_summary(&locked_m1), "Locked (custom keys)");
+
+        let mut blank_ntag = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "NTAG215".into(),
+            uid: vec![0x04, 1, 2, 3, 4, 5, 6],
+            atqa: Some([0x44, 0x00]),
+            sak: Some(0x00),
+            pages: vec![[0u8; 4]; 135],
+            pages_total: 135,
+            ..Default::default()
+        };
+        blank_ntag.pages[4] = [0x01, 0x03, 0xA0, 0x0C];
+        blank_ntag.pages[5] = [0x34, 0x03, 0x00, 0xFE];
+        blank_ntag.pages[130] = [0x00, 0x00, 0x00, 0xBD];
+        assert_eq!(plain_content_summary(&blank_ntag), "No data");
+
+        let mut raw_ntag = blank_ntag;
+        raw_ntag.pages[6] = [0xCA, 0xFE, 0xBA, 0xBE];
+        assert_eq!(plain_content_summary(&raw_ntag), "Page data (no NDEF)");
+
+        let uid_only = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "ISO14443-3A (SAK 0x01)".into(),
+            uid: vec![1, 2, 3, 4],
+            sak: Some(0x01),
+            ..Default::default()
+        };
+        assert_eq!(plain_content_summary(&uid_only), "No data (UID only)");
     }
 }
