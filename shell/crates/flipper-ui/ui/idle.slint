@@ -55,47 +55,53 @@ export component CentredPair inherits Rectangle {
     }
 }
 
-// A temperature: the number, a superscript degree ring, then C. The ring hangs
-// 2px below the digit baseline so it reads as a true superscript.
 component Reading inherits Rectangle {
     in property <int> tenths;
-    // While the first read is in flight desktop.js draws no value but still lays
-    // the next block out as though the number were "55.5", so the power icon does
-    // not jump when the reading arrives. The children hide; the width stays.
+    in property <string> unit_label: "C";
     in property <bool> known: true;
+    property <int> abs_tenths: Math.abs(root.tenths);
+    property <length> cell_w: root.known && root.abs_tenths >= 1000
+        ? Math.max(ref_3.width - 1px, num.width - 1px)
+        : Math.max(ref.width - 1px, root.known ? num.width - 1px : 0px);
+    out property <length> extra: self.cell_w - (ref.width - 1px);
     background: transparent;
-    width: (ref.width - 1px) + 1px + 4px + 1px + (unit.width - 1px);
+    width: self.cell_w + 1px + 4px + 1px + (unit.width - 1px);
     height: 11px;
 
-    // The number is laid out in a fixed-width cell measured from a reference
-    // reading, so the degree ring and the C do not shift when a digit's advance
-    // changes. "55.5" is the reference because 5 has the common 6px advance.
     ref := Text {
         x: 0; y: 0;
         text: "55.5";
         visible: false;
     }
+    ref_3 := Text {
+        x: 0; y: 0;
+        text: "155.5";
+        visible: false;
+    }
     num := Text {
         x: 0; y: 0;
         text: root.known
-            ? Math.floor(root.tenths / 10) + "." + Math.mod(Math.abs(root.tenths), 10)
+            ? (root.tenths < 0 ? "-" : "")
+                + Math.floor(root.abs_tenths / 10)
+                + "."
+                + Math.mod(root.abs_tenths, 10)
             : "55.5";
         visible: root.known;
         color: FlipperTheme.black;
     }
     Image {
         visible: root.known;
-        x: (ref.width - 1px) + 1px;
+        x: root.cell_w + 1px;
         y: 2px;
         width: 4px; height: 4px;
         source: @image-url("../assets/icons/degree_symbol.png");
         colorize: FlipperTheme.black;
     }
     unit := Text {
-        x: (ref.width - 1px) + 1px + 4px + 1px;
+        x: root.cell_w + 1px + 4px + 1px;
         y: 0;
         visible: root.known;
-        text: "C";
+        text: root.unit_label;
         color: FlipperTheme.black;
     }
 }
@@ -183,9 +189,9 @@ export component IdleBody inherits Rectangle {
     in property <string> access_tech: PanelStatus.access_tech;
     in property <int> modem_quality: PanelStatus.modem_quality;
 
-    // Tenths of a degree (-32768 while unknown).
     in property <int> battery_temp: -32768;
     in property <int> cpu_temp: -32768;
+    in property <string> temp_unit: "C";
     in property <string> power_text;
     in property <string> hostname;
     in property <string> profile;
@@ -255,10 +261,11 @@ export component IdleBody inherits Rectangle {
     in property <bool> classic: true;
     property <bool> has_battery: root.battery >= 0;
     property <length> power_x: FlipperTheme.power_icon_x;
-    if root.classic: Rectangle {
+    if root.classic: classic_box := Rectangle {
         width: 100%;
         height: 100%;
         background: transparent;
+        property <length> cpu_x: FlipperTheme.cpu_icon_x + (root.has_battery ? bat.extra : 0px);
 
         // Three full-width rules: below the readouts, between the profile and
         // hostname rows, and below the hostname.
@@ -328,22 +335,25 @@ export component IdleBody inherits Rectangle {
         // numbers one pixel apart. The icons bottom-align, so the offset reads as a
         // misalignment rather than as intent. Both readings sit level here: +4 against
         // the battery icon and +3 against the CPU's puts both cap rows on 33..39.
-        if root.has_battery: Reading {
+        bat := Reading {
+            visible: root.has_battery;
             x: FlipperTheme.battery_icon_x + 9px + FlipperTheme.readout_gap;
             y: root.bar + 14px + 4px;
             tenths: root.battery_temp;
+            unit_label: root.temp_unit;
             known: root.battery_temp != -32768;
         }
 
         Image {
-            x: FlipperTheme.cpu_icon_x; y: root.bar + 15px; width: 15px; height: 15px;
+            x: classic_box.cpu_x; y: root.bar + 15px; width: 15px; height: 15px;
             source: @image-url("../assets/icons/cpu_15px.png");
             colorize: FlipperTheme.black;
         }
         cpu := Reading {
-            x: FlipperTheme.cpu_icon_x + 15px + FlipperTheme.readout_gap;
+            x: classic_box.cpu_x + 15px + FlipperTheme.readout_gap;
             y: root.bar + 15px + 3px;
             tenths: root.cpu_temp;
+            unit_label: root.temp_unit;
             known: root.cpu_temp != -32768;
         }
 
@@ -506,6 +516,7 @@ export component IdleBody inherits Rectangle {
                 x: FlipperTheme.widget_text_x;
                 y: 18px;
                 tenths: root.cpu_temp;
+                unit_label: root.temp_unit;
                 known: root.cpu_temp != -32768;
             }
         }

@@ -1993,7 +1993,12 @@ mod detail {
         out.push(row("Current", &b.current.map_or("--".into(), |v| format!("{v:.3} A"))));
         out.push(row("Power", &b.power.map_or("-- W".into(), |v| format!("{v:.3} W"))));
         if let Some(t) = b.temp {
-            out.push(row("Temp", &format!("{:.1} C", t as f32 / 10.0)));
+            let unit = if super::cz::render_demo::on() {
+                flipper_ui::status::TempUnit::Celsius
+            } else {
+                flipper_ui::status::temp_unit()
+            };
+            out.push(row("Temp", &unit.format_tenths(t as i32)));
         }
         if !b.health.is_empty() {
             let worn = match (b.charge_full, b.charge_design) {
@@ -4186,25 +4191,27 @@ fn apply_idle(
     idle: &flipper_ui::status::Idle,
     scroll: usize,
 ) -> usize {
-    let unit = if cz::render_demo::on() {
-        flipper_ui::status::PowerUnit::Watts
+    let (power_unit, temp_unit) = if cz::render_demo::on() {
+        (flipper_ui::status::PowerUnit::Watts, flipper_ui::status::TempUnit::Celsius)
     } else {
-        flipper_ui::status::power_unit()
+        (flipper_ui::status::power_unit(), flipper_ui::status::temp_unit())
     };
-    apply_idle_with_unit(screen, idle, scroll, unit)
+    apply_idle_with_units(screen, idle, scroll, power_unit, temp_unit)
 }
 
 #[cfg(feature = "slint")]
-fn apply_idle_with_unit(
+fn apply_idle_with_units(
     screen: &flipper_ui::ui::Root,
     idle: &flipper_ui::status::Idle,
     scroll: usize,
-    unit: flipper_ui::status::PowerUnit,
+    power_unit: flipper_ui::status::PowerUnit,
+    temp_unit: flipper_ui::status::TempUnit,
 ) -> usize {
     const UNKNOWN: i32 = -32768;
-    screen.set_battery_temp(idle.battery_temp.unwrap_or(UNKNOWN));
-    screen.set_cpu_temp(idle.cpu_temp.unwrap_or(UNKNOWN));
-    screen.set_power_text(idle.power_text(unit).as_str().into());
+    screen.set_battery_temp(idle.battery_temp.map_or(UNKNOWN, |t| temp_unit.tenths(t)));
+    screen.set_cpu_temp(idle.cpu_temp.map_or(UNKNOWN, |t| temp_unit.tenths(t)));
+    screen.set_temp_unit(temp_unit.label().into());
+    screen.set_power_text(idle.power_text(power_unit).as_str().into());
     let posture = flipper_ui::leds::cz::posture();
     let host_label = if posture == flipper_ui::leds::cz::Posture::Off {
         idle.hostname.clone()
@@ -8178,9 +8185,13 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
             flipper_ui::scale::load_mode();
             flipper_ui::leds::cz::reload_lcd_timeout();
-            let prev_unit = flipper_ui::status::power_unit();
-            if flipper_ui::status::load_power_unit() != prev_unit {
+            let prev_power = flipper_ui::status::power_unit();
+            let prev_temp = flipper_ui::status::temp_unit();
+            if flipper_ui::status::load_power_unit() != prev_power
+                || flipper_ui::status::load_temp_unit() != prev_temp
+            {
                 link_scroll = apply_idle(&screen, &idle, link_scroll);
+                detail_dirty = true;
                 if screen.get_screen() == Screen::Menu {
                     menus::apply_stack(&screen, &stack, &net_now);
                 }
@@ -10974,6 +10985,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::Sharing
                     | menus::Act::TunnelRow(cz::tunnel::TunnelRow::Storage)
                     | menus::Act::SearchEngine
+                    | menus::Act::TempUnit
                     | menus::Act::PowerUnit
                     | menus::Act::TimeFormat
             );
@@ -11138,6 +11150,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::TunnelRow(_) => step_tunnel_storage!(),
                         menus::Act::SearchEngine => cz::search_engine::step(right),
+                        menus::Act::TempUnit => {
+                            flipper_ui::status::toggle_temp_unit();
+                            link_scroll = apply_idle(&screen, &idle, link_scroll);
+                            detail_dirty = true;
+                            true
+                        }
                         menus::Act::PowerUnit => {
                             flipper_ui::status::toggle_power_unit();
                             link_scroll = apply_idle(&screen, &idle, link_scroll);
@@ -11216,6 +11234,12 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::TunnelRow(_) => step_tunnel_storage!(),
                         menus::Act::SearchEngine => cz::search_engine::step(true),
+                        menus::Act::TempUnit => {
+                            flipper_ui::status::toggle_temp_unit();
+                            link_scroll = apply_idle(&screen, &idle, link_scroll);
+                            detail_dirty = true;
+                            true
+                        }
                         menus::Act::PowerUnit => {
                             flipper_ui::status::toggle_power_unit();
                             link_scroll = apply_idle(&screen, &idle, link_scroll);
@@ -12954,6 +12978,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | menus::Act::Backlight
                         | menus::Act::LcdTimeout
                         | menus::Act::EscHold
+                        | menus::Act::TempUnit
                         | menus::Act::PowerUnit
                         | menus::Act::LowBattery
                         | menus::Act::LockMode

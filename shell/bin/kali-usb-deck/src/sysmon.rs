@@ -224,6 +224,7 @@ struct Monitor {
     loads: Vec<i32>,
     mem: Vec<(String, u64)>,
     temps: Vec<(String, i32)>,
+    temp_unit: flipctl_app::status::TempUnit,
     scanner: Scanner,
     scanned: Instant,
     procs: Vec<Proc>,
@@ -244,6 +245,7 @@ impl Monitor {
             loads: Vec::new(),
             mem: meminfo(),
             temps: temperatures(),
+            temp_unit: flipctl_app::status::load_temp_unit(),
             scanner: Scanner::default(),
             scanned: Instant::now(),
             procs: Vec::new(),
@@ -462,7 +464,10 @@ fn memory_rows(m: &Monitor) -> (String, Vec<Row>) {
     if !m.temps.is_empty() {
         rows.push(Row::Divider);
         for (name, celsius) in &m.temps {
-            rows.push(Row::Pair(name.clone(), format!("{celsius}C")));
+            rows.push(Row::Pair(
+                name.clone(),
+                format!("{}{}", m.temp_unit.whole(*celsius), m.temp_unit.label()),
+            ));
         }
     }
     ("Memory".into(), rows)
@@ -594,6 +599,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             flipctl_app::apply_slint_palette!(ui.global::<FlipperTheme>(), cur_theme.palette());
         }
         let mut m = watched.borrow_mut();
+        m.temp_unit = flipctl_app::status::load_temp_unit();
         m.tick();
         draw(&ui, &mut m);
         if let Some(now) = status.poll() {
@@ -761,5 +767,23 @@ mod tests {
         draw(&ui, &mut m);
         let graph_frame = flipctl_app::render::frame(&window);
         assert_eq!(graph_frame.len(), frame_bytes);
+    }
+
+    #[test]
+    fn memory_rows_follow_temperature_unit() {
+        use flipctl_app::status::TempUnit;
+        let mut m = Monitor::new();
+        m.temps = vec![("cpu-thermal".into(), 50)];
+        m.temp_unit = TempUnit::Celsius;
+        let (_, rows_c) = memory_rows(&m);
+        assert!(rows_c
+            .iter()
+            .any(|r| matches!(r, Row::Pair(k, v) if k == "cpu-thermal" && v == "50C")));
+
+        m.temp_unit = TempUnit::Fahrenheit;
+        let (_, rows_f) = memory_rows(&m);
+        assert!(rows_f
+            .iter()
+            .any(|r| matches!(r, Row::Pair(k, v) if k == "cpu-thermal" && v == "122F")));
     }
 }

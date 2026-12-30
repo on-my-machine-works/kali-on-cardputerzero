@@ -65,6 +65,7 @@ export component Root inherits Window {
     // Idle screen.
     in property <int> battery_temp: -32768;
     in property <int> cpu_temp: -32768;
+    in property <string> temp_unit: "C";
     in property <string> power_text;
     in property <string> hostname;
     in property <string> profile;
@@ -308,6 +309,7 @@ export component Root inherits Window {
         modem_quality: root.modem_quality;
         battery_temp: root.battery_temp;
         cpu_temp: root.cpu_temp;
+        temp_unit: root.temp_unit;
         power_text: root.power_text;
         hostname: root.hostname;
         profile: root.profile;

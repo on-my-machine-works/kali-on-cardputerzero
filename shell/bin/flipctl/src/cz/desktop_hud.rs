@@ -110,6 +110,16 @@ pub fn desktop_input_hud_rows(
     drag_lock: bool,
     mods: (bool, bool, bool),
 ) -> Vec<flipper_ui::ui::DetailRow> {
+    desktop_input_hud_rows_in(snap, trackpad, drag_lock, mods, flipper_ui::status::temp_unit())
+}
+
+fn desktop_input_hud_rows_in(
+    snap: &flipper_ui::desktop::DesktopSnap,
+    trackpad: bool,
+    drag_lock: bool,
+    mods: (bool, bool, bool),
+    temp_unit: flipper_ui::status::TempUnit,
+) -> Vec<flipper_ui::ui::DetailRow> {
     let mk_row = |label: &str, value: &str, dim: bool| DetailRow {
         kind: 0,
         label: label.into(),
@@ -155,7 +165,14 @@ pub fn desktop_input_hud_rows(
     };
 
     let vitals_left = match snap.cpu_temp_c {
-        Some(c) => format!("{}% {c}C | {}/{}M", snap.cpu_pct, snap.ram_used_mb, snap.ram_total_mb),
+        Some(c) => format!(
+            "{}% {}{} | {}/{}M",
+            snap.cpu_pct,
+            temp_unit.whole(c),
+            temp_unit.label(),
+            snap.ram_used_mb,
+            snap.ram_total_mb
+        ),
         None => format!("{}% | {}/{}M", snap.cpu_pct, snap.ram_used_mb, snap.ram_total_mb),
     };
     let net_str = if !snap.primary_ip.is_empty() {
@@ -597,10 +614,15 @@ mod tests {
 
     #[test]
     fn hud_rows_reflect_kbd_and_mouse_modes() {
-        let snap = flipper_ui::desktop::DesktopSnap::default();
-        let kbd_rows = desktop_input_hud_rows(&snap, false, false, (true, false, false));
+        use flipper_ui::status::TempUnit;
+        let snap = flipper_ui::desktop::DesktopSnap { cpu_temp_c: Some(41), ..Default::default() };
+        let kbd_rows =
+            desktop_input_hud_rows_in(&snap, false, false, (true, false, false), TempUnit::Celsius);
         assert_eq!(kbd_rows[0].label.as_str(), "KBD [SHF]");
-        let mouse_rows = desktop_input_hud_rows(&snap, true, true, (false, true, true));
+        assert!(kbd_rows[4].label.as_str().contains("41C"));
+        let mouse_rows =
+            desktop_input_hud_rows_in(&snap, true, true, (false, true, true), TempUnit::Fahrenheit);
         assert_eq!(mouse_rows[0].label.as_str(), "MOUSE DRAG [ALT] [CTL]");
+        assert!(mouse_rows[4].label.as_str().contains("106F"));
     }
 }

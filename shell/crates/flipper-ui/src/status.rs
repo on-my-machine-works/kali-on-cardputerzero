@@ -618,8 +618,124 @@ pub fn idle_scroll_max(lines: &[IdleLine], room: i32) -> usize {
 }
 
 const POWER_UNIT_PREF: &str = "power_unit";
-const POWER_UNIT_UNSET: u8 = 0xff;
-static POWER_UNIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(POWER_UNIT_UNSET);
+const TEMP_UNIT_PREF: &str = "temp_unit";
+const UNIT_UNSET: u8 = 0xff;
+static POWER_UNIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(UNIT_UNSET);
+static TEMP_UNIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(UNIT_UNSET);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum TempUnit {
+    #[default]
+    Celsius = 0,
+    Fahrenheit = 1,
+}
+
+impl TempUnit {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Fahrenheit,
+            _ => Self::Celsius,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "c" | "celsius" => Some(Self::Celsius),
+            "f" | "fahrenheit" => Some(Self::Fahrenheit),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Celsius => "C",
+            Self::Fahrenheit => "F",
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Celsius => Self::Fahrenheit,
+            Self::Fahrenheit => Self::Celsius,
+        }
+    }
+
+    pub fn status_text(self) -> String {
+        format!("< {} >", self.label())
+    }
+
+    pub const fn tenths(self, tenths_c: i32) -> i32 {
+        match self {
+            Self::Celsius => tenths_c,
+            Self::Fahrenheit => {
+                let scaled = tenths_c * 9;
+                let half = if scaled >= 0 { 2 } else { -2 };
+                (scaled + half) / 5 + 32 * 10
+            }
+        }
+    }
+
+    pub const fn whole(self, celsius: i32) -> i32 {
+        match self {
+            Self::Celsius => celsius,
+            Self::Fahrenheit => {
+                let scaled = celsius * 9;
+                let half = if scaled >= 0 { 2 } else { -2 };
+                (scaled + half) / 5 + 32
+            }
+        }
+    }
+
+    pub fn format_tenths(self, tenths_c: i32) -> String {
+        let v = self.tenths(tenths_c);
+        let sign = if v < 0 { "-" } else { "" };
+        let abs = v.unsigned_abs();
+        format!("{sign}{}.{} {}", abs / 10, abs % 10, self.label())
+    }
+}
+
+fn load_temp_unit_in(base: &Path) -> TempUnit {
+    crate::xdg::read_pref_in(base, TEMP_UNIT_PREF)
+        .as_deref()
+        .and_then(TempUnit::parse)
+        .unwrap_or(TempUnit::Celsius)
+}
+
+fn save_temp_unit_in(base: &Path, unit: TempUnit) -> std::io::Result<()> {
+    crate::xdg::write_pref_in(base, TEMP_UNIT_PREF, &format!("{}\n", unit.label()))
+}
+
+pub fn load_temp_unit() -> TempUnit {
+    use std::sync::atomic::Ordering;
+    let unit = load_temp_unit_in(&crate::xdg::config_dir());
+    TEMP_UNIT.store(unit as u8, Ordering::Relaxed);
+    unit
+}
+
+pub fn temp_unit() -> TempUnit {
+    use std::sync::atomic::Ordering;
+    let raw = TEMP_UNIT.load(Ordering::Relaxed);
+    if raw == UNIT_UNSET {
+        load_temp_unit()
+    } else {
+        TempUnit::from_u8(raw)
+    }
+}
+
+pub fn set_temp_unit(unit: TempUnit) {
+    use std::sync::atomic::Ordering;
+    TEMP_UNIT.store(unit as u8, Ordering::Relaxed);
+    if let Err(e) = save_temp_unit_in(&crate::xdg::config_dir(), unit) {
+        eprintln!("status         {TEMP_UNIT_PREF} not saved: {e}");
+    }
+}
+
+pub fn toggle_temp_unit() -> TempUnit {
+    let next = temp_unit().toggle();
+    set_temp_unit(next);
+    next
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -713,7 +829,7 @@ pub fn load_power_unit() -> PowerUnit {
 pub fn power_unit() -> PowerUnit {
     use std::sync::atomic::Ordering;
     let raw = POWER_UNIT.load(Ordering::Relaxed);
-    if raw == POWER_UNIT_UNSET {
+    if raw == UNIT_UNSET {
         load_power_unit()
     } else {
         PowerUnit::from_u8(raw)
@@ -1346,6 +1462,46 @@ mod idle_tests {
         assert_eq!(load_power_unit_in(&dir), PowerUnit::Milliamps);
         save_power_unit_in(&dir, PowerUnit::Watts).unwrap();
         assert_eq!(load_power_unit_in(&dir), PowerUnit::Watts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn temp_unit_parses_converts_and_persists() {
+        assert_eq!(TempUnit::parse("C"), Some(TempUnit::Celsius));
+        assert_eq!(TempUnit::parse(" celsius \n"), Some(TempUnit::Celsius));
+        assert_eq!(TempUnit::parse("F"), Some(TempUnit::Fahrenheit));
+        assert_eq!(TempUnit::parse(" FAHRENHEIT "), Some(TempUnit::Fahrenheit));
+        assert_eq!(TempUnit::parse("K"), None);
+
+        assert_eq!(TempUnit::Celsius.toggle(), TempUnit::Fahrenheit);
+        assert_eq!(TempUnit::Fahrenheit.toggle(), TempUnit::Celsius);
+        assert_eq!(TempUnit::Celsius.status_text(), "< C >");
+        assert_eq!(TempUnit::Fahrenheit.status_text(), "< F >");
+
+        assert_eq!(TempUnit::Celsius.tenths(314), 314);
+        assert_eq!(TempUnit::Fahrenheit.tenths(0), 32 * 10);
+        assert_eq!(TempUnit::Fahrenheit.tenths(314), 885);
+        assert_eq!(TempUnit::Fahrenheit.tenths(408), 1054);
+        assert_eq!(TempUnit::Fahrenheit.tenths(1000), 2120);
+        assert_eq!(TempUnit::Fahrenheit.tenths(-100), 140);
+        assert_eq!(TempUnit::Fahrenheit.tenths(-400), -400);
+
+        assert_eq!(TempUnit::Celsius.whole(41), 41);
+        assert_eq!(TempUnit::Fahrenheit.whole(41), 106);
+        assert_eq!(TempUnit::Fahrenheit.whole(52), 126);
+
+        assert_eq!(TempUnit::Celsius.format_tenths(314), "31.4 C");
+        assert_eq!(TempUnit::Celsius.format_tenths(-5), "-0.5 C");
+        assert_eq!(TempUnit::Fahrenheit.format_tenths(314), "88.5 F");
+        assert_eq!(TempUnit::Fahrenheit.format_tenths(408), "105.4 F");
+
+        let dir = std::env::temp_dir().join(format!("cz-temp-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load_temp_unit_in(&dir), TempUnit::Celsius);
+        save_temp_unit_in(&dir, TempUnit::Fahrenheit).unwrap();
+        assert_eq!(load_temp_unit_in(&dir), TempUnit::Fahrenheit);
+        save_temp_unit_in(&dir, TempUnit::Celsius).unwrap();
+        assert_eq!(load_temp_unit_in(&dir), TempUnit::Celsius);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -119,21 +119,48 @@ mod tests {
 
     #[cfg(feature = "slint")]
     #[test]
-    fn power_flow_switches_between_watts_and_milliamps_on_the_idle_screen() {
-        use flipper_ui::slint_render::FlipperSlintPlatform;
-        use flipper_ui::status::{Idle, PowerUnit};
+    fn power_flow_and_temperature_switch_units_on_the_idle_screen() {
+        use flipper_ui::slint_render::{render_frame, FlipperSlintPlatform};
+        use flipper_ui::status::{Idle, PowerUnit, TempUnit};
+        use slint::ComponentHandle;
 
-        let _window = FlipperSlintPlatform::install();
+        let window = FlipperSlintPlatform::install();
         let screen = crate::menus::build();
-        let idle = Idle { power_mw: Some(-610), power_ma: Some(-161), ..Default::default() };
+        screen.show().unwrap();
+        let idle = Idle {
+            battery_temp: Some(314),
+            cpu_temp: Some(408),
+            power_mw: Some(-610),
+            power_ma: Some(-161),
+            ..Default::default()
+        };
 
-        crate::apply_idle_with_unit(&screen, &idle, 0, PowerUnit::Watts);
+        crate::apply_idle_with_units(&screen, &idle, 0, PowerUnit::Watts, TempUnit::Celsius);
+        assert_eq!(screen.get_battery_temp(), 314);
+        assert_eq!(screen.get_cpu_temp(), 408);
+        assert_eq!(screen.get_temp_unit(), "C");
         assert_eq!(screen.get_power_text(), "-0.61 W");
 
-        crate::apply_idle_with_unit(&screen, &idle, 0, PowerUnit::Milliamps);
+        crate::apply_idle_with_units(&screen, &idle, 0, PowerUnit::Milliamps, TempUnit::Fahrenheit);
+        assert_eq!(screen.get_battery_temp(), 885);
+        assert_eq!(screen.get_cpu_temp(), 1054);
+        assert_eq!(screen.get_temp_unit(), "F");
         assert_eq!(screen.get_power_text(), "-161 mA");
 
-        crate::apply_idle_with_unit(&screen, &Idle::default(), 0, PowerUnit::Milliamps);
+        let hot = Idle { battery_temp: Some(400), cpu_temp: Some(580), ..idle };
+        crate::apply_idle_with_units(&screen, &hot, 0, PowerUnit::Milliamps, TempUnit::Fahrenheit);
+        assert_eq!((screen.get_battery_temp(), screen.get_cpu_temp()), (1040, 1364));
+        window.request_redraw();
+        assert!(render_frame(&window).is_some());
+
+        crate::apply_idle_with_units(
+            &screen,
+            &Idle::default(),
+            0,
+            PowerUnit::Milliamps,
+            TempUnit::Fahrenheit,
+        );
+        assert_eq!(screen.get_battery_temp(), -32768);
         assert_eq!(screen.get_power_text(), "");
     }
 

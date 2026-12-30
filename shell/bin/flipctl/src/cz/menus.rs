@@ -346,6 +346,7 @@ pub enum Act {
     Backlight,
     LcdTimeout,
     EscHold,
+    TempUnit,
     PowerUnit,
     LowBattery,
     LockScreen,
@@ -465,6 +466,7 @@ pub enum Stat {
     Backlight,
     LcdTimeout,
     EscHold,
+    TempUnit,
     PowerUnit,
     LowBattery,
     Update,
@@ -1050,11 +1052,11 @@ pub static SETTINGS_INFO: Menu = Menu {
     ],
 };
 
-/// `Settings -> Power`.
 #[rustfmt::skip]
 pub static SETTINGS_POWER: Menu = Menu {
     title: "Power",
     rows: &[
+        Row { label: "Temperature", icon: 15, frames: 1, stat: Stat::TempUnit, act: Act::TempUnit },
         Row { label: "Power Flow", icon: 20, frames: 1, stat: Stat::PowerUnit, act: Act::PowerUnit },
         Row { label: "Low Battery Warning", icon: 33, frames: 1, stat: Stat::LowBattery, act: Act::LowBattery },
         Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
@@ -1179,6 +1181,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Backlight => cz::backlight_status(),
         Stat::LcdTimeout => cz::lcd_timeout_status(),
         Stat::EscHold => super::esc_hold::status(),
+        Stat::TempUnit => flipper_ui::status::temp_unit().status_text(),
         Stat::PowerUnit => flipper_ui::status::power_unit().status_text(),
         Stat::LowBattery => super::dropdown::Choice::LowBattery.status(),
         Stat::Update => super::restart_notice::row_status().into(),
@@ -1340,6 +1343,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::KvmPinRotate
             | Act::Sharing
             | Act::SearchEngine
+            | Act::TempUnit
             | Act::PowerUnit
             | Act::TimeFormat => "Cycle",
             Act::TunnelRow(row) => super::tunnel::row_verb(row),
@@ -1766,9 +1770,12 @@ mod tests {
         assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
         assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System");
         assert_eq!(menu_trail(&SETTINGS_POWER), "> Settings > Power");
-        assert_eq!(SETTINGS_POWER.rows[0].label, "Power Flow");
-        assert_eq!(SETTINGS_POWER.rows[0].icon, 20);
+        assert_eq!(SETTINGS_POWER.rows[0].label, "Temperature");
+        assert_eq!(SETTINGS_POWER.rows[0].icon, 15);
         assert_eq!(menu_buttons(&SETTINGS_POWER, 0)[4], "Cycle");
+        assert_eq!(SETTINGS_POWER.rows[1].label, "Power Flow");
+        assert_eq!(SETTINGS_POWER.rows[1].icon, 20);
+        assert_eq!(menu_buttons(&SETTINGS_POWER, 1)[4], "Cycle");
         let mut power_icons: Vec<i32> = SETTINGS_POWER.rows.iter().map(|r| r.icon).collect();
         power_icons.sort_unstable();
         power_icons.dedup();

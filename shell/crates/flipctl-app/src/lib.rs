@@ -38,7 +38,7 @@ pub use flipper_ui::key::FlipperKey;
 #[cfg(feature = "device")]
 pub use flipper_ui::leds::cz::usb_gadget_mode;
 pub use flipper_ui::platform::Touch;
-pub use flipper_ui::status::{Status, StatusSource};
+pub use flipper_ui::status::{self, Status, StatusSource};
 pub use flipper_ui::{
     apply_slint_palette, clock, dropdown, font, keyboard, paint, pixel, theme, theme_choice, xdg,
     Ethernet, Rotate,

@@ -101,6 +101,7 @@ pub fn row_status(stat: &Stat) -> Option<String> {
         Stat::TextEditor if on() => Some("vim".into()),
         Stat::KbdLayout if on() => Some("< US >".into()),
         Stat::TimeZone if on() => Some("UTC".into()),
+        Stat::TempUnit if on() => Some("< C >".into()),
         Stat::PowerUnit if on() => Some("< W >".into()),
         Stat::TimeFormat if on() => Some("< 24h >".into()),
         Stat::AutoTime if on() => Some("< ON >".into()),

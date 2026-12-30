@@ -171,13 +171,24 @@ fn memory(meminfo: Option<&str>, swaps: &str) -> Pill {
     (text, level(percent, 75, 88))
 }
 
+#[cfg(test)]
 fn cpu_temp(millidegrees: Option<&str>) -> Pill {
+    cpu_temp_in(millidegrees, flipper_ui::status::TempUnit::Celsius)
+}
+
+fn cpu_temp_in(millidegrees: Option<&str>, unit: flipper_ui::status::TempUnit) -> Pill {
+    use flipper_ui::status::TempUnit;
+    let suffix = unit.label();
     match millidegrees.and_then(|t| t.parse::<i64>().ok()) {
         Some(t) => {
             let c = t.div_euclid(1000);
-            (format!("{c}\u{b0}C"), level(c, 65, 75))
+            let shown = match unit {
+                TempUnit::Celsius => c,
+                TempUnit::Fahrenheit => (t * 9).div_euclid(5000) + 32,
+            };
+            (format!("{shown}\u{b0}{suffix}"), level(c, 65, 75))
         }
-        None => ("--\u{b0}C".into(), KALI_DARK.status_dim),
+        None => (format!("--\u{b0}{suffix}"), KALI_DARK.status_dim),
     }
 }
 
@@ -544,7 +555,10 @@ fn bar(input: i32, out: &mut impl Write, mut audio: Audio) -> io::Result<()> {
                 tunnel: tunnel.badge.clone(),
                 net: network(cz_hub::posture::current()),
                 ram: memory(meminfo.as_deref(), &read("/proc/swaps").unwrap_or_default()),
-                temp: cpu_temp(read("/sys/class/thermal/thermal_zone0/temp").as_deref()),
+                temp: cpu_temp_in(
+                    read("/sys/class/thermal/thermal_zone0/temp").as_deref(),
+                    flipper_ui::status::load_temp_unit(),
+                ),
                 battery: battery(Path::new("/sys/class/power_supply")),
                 clock: clock::local().map_or_else(|| "--:--".into(), |time| time.to_string()),
             });
@@ -708,6 +722,24 @@ mod tests {
         for (golden, readings) in GOLDEN.lines().zip(&readings) {
             assert_eq!(line(readings), golden);
         }
+    }
+
+    #[test]
+    fn cpu_temp_formats_fahrenheit_and_keeps_celsius_warning_thresholds() {
+        use flipper_ui::status::TempUnit::Fahrenheit;
+        assert_eq!(
+            cpu_temp_in(Some("52615"), Fahrenheit),
+            ("126\u{b0}F".into(), KALI_DARK.status_dim)
+        );
+        assert_eq!(
+            cpu_temp_in(Some("65000"), Fahrenheit),
+            ("149\u{b0}F".into(), KALI_DARK.kali_yellow)
+        );
+        assert_eq!(
+            cpu_temp_in(Some("75000"), Fahrenheit),
+            ("167\u{b0}F".into(), KALI_DARK.kali_red)
+        );
+        assert_eq!(cpu_temp_in(None, Fahrenheit), ("--\u{b0}F".into(), KALI_DARK.status_dim));
     }
 
     #[test]
