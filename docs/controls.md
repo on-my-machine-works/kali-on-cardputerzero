@@ -88,7 +88,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
   - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
   - **`System`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, [`Date & Time`](#date-and-time), `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
-  - **`Power`**: `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`.
+  - **`Power`**: `Power Flow` (`W` or `mA` on the home screen), `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`.
 - **M5 Launcher (`Menu -> M5 Launcher`)**:
   - Opens the stock M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps). It uses no CPU or battery until you open it.
   - To go back to Kali, pick the **`Kali Cyberdeck`** card, or [hold **`Esc`**](#hold-esc-to-quit). You can also switch from a terminal:

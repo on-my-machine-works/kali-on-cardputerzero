@@ -617,14 +617,139 @@ pub fn idle_scroll_max(lines: &[IdleLine], room: i32) -> usize {
     lines.iter().position(|line| bottom - line.y <= room).unwrap_or(lines.len() - 1)
 }
 
+const POWER_UNIT_PREF: &str = "power_unit";
+const POWER_UNIT_UNSET: u8 = 0xff;
+static POWER_UNIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(POWER_UNIT_UNSET);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum PowerUnit {
+    #[default]
+    Watts = 0,
+    Milliamps = 1,
+}
+
+impl PowerUnit {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Milliamps,
+            _ => Self::Watts,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "w" | "watt" | "watts" => Some(Self::Watts),
+            "ma" | "milliamp" | "milliamps" => Some(Self::Milliamps),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Watts => "W",
+            Self::Milliamps => "mA",
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Watts => Self::Milliamps,
+            Self::Milliamps => Self::Watts,
+        }
+    }
+
+    pub fn status_text(self) -> String {
+        format!("< {} >", self.label())
+    }
+
+    pub fn format(self, power_mw: Option<i32>, power_ma: Option<i32>) -> String {
+        match self {
+            Self::Watts => {
+                let Some(mw) = power_mw else { return String::new() };
+                let hundredths = (mw.unsigned_abs() + 5) / 10;
+                let sign = if mw > 0 && hundredths > 0 {
+                    "+"
+                } else if mw < 0 && hundredths > 0 {
+                    "-"
+                } else {
+                    " "
+                };
+                format!("{sign}{}.{:02} W", hundredths / 100, hundredths % 100)
+            }
+            Self::Milliamps => {
+                let Some(ma) = power_ma else { return String::new() };
+                let sign = if ma > 0 {
+                    "+"
+                } else if ma < 0 {
+                    "-"
+                } else {
+                    " "
+                };
+                format!("{sign}{} mA", ma.unsigned_abs())
+            }
+        }
+    }
+}
+
+fn load_power_unit_in(base: &Path) -> PowerUnit {
+    crate::xdg::read_pref_in(base, POWER_UNIT_PREF)
+        .as_deref()
+        .and_then(PowerUnit::parse)
+        .unwrap_or(PowerUnit::Watts)
+}
+
+fn save_power_unit_in(base: &Path, unit: PowerUnit) -> std::io::Result<()> {
+    crate::xdg::write_pref_in(base, POWER_UNIT_PREF, &format!("{}\n", unit.label()))
+}
+
+pub fn load_power_unit() -> PowerUnit {
+    use std::sync::atomic::Ordering;
+    let unit = load_power_unit_in(&crate::xdg::config_dir());
+    POWER_UNIT.store(unit as u8, Ordering::Relaxed);
+    unit
+}
+
+pub fn power_unit() -> PowerUnit {
+    use std::sync::atomic::Ordering;
+    let raw = POWER_UNIT.load(Ordering::Relaxed);
+    if raw == POWER_UNIT_UNSET {
+        load_power_unit()
+    } else {
+        PowerUnit::from_u8(raw)
+    }
+}
+
+pub fn set_power_unit(unit: PowerUnit) {
+    use std::sync::atomic::Ordering;
+    POWER_UNIT.store(unit as u8, Ordering::Relaxed);
+    if let Err(e) = save_power_unit_in(&crate::xdg::config_dir(), unit) {
+        eprintln!("status         {POWER_UNIT_PREF} not saved: {e}");
+    }
+}
+
+pub fn toggle_power_unit() -> PowerUnit {
+    let next = power_unit().toggle();
+    set_power_unit(next);
+    next
+}
+
+/// Positive flows into the battery.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct PowerFlow {
+    pub mw: Option<i32>,
+    pub ma: Option<i32>,
+}
+
 /// Everything the idle screen shows beyond the status bar.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Idle {
     /// Tenths of a degree C, or None while unknown.
     pub battery_temp: Option<i32>,
     pub cpu_temp: Option<i32>,
-    /// Milliwatts. Positive is flowing into the battery.
+    /// Positive is flowing into the battery.
     pub power_mw: Option<i32>,
+    pub power_ma: Option<i32>,
     pub hostname: String,
     /// Booted btrfs subvolume with its leading `@` dropped, as the prototype
     /// displays it.
@@ -638,9 +763,22 @@ impl Idle {
         let mut idle = Self::default();
         idle.read_identity();
         idle.refresh_sensors();
-        idle.power_mw = power_soon();
+        idle.set_power(power_flow_soon());
         idle.refresh_links();
         idle
+    }
+
+    pub fn set_power(&mut self, flow: PowerFlow) {
+        self.power_mw = flow.mw;
+        self.power_ma = flow.ma;
+    }
+
+    pub fn power_flow(&self) -> PowerFlow {
+        PowerFlow { mw: self.power_mw, ma: self.power_ma }
+    }
+
+    pub fn power_text(&self, unit: PowerUnit) -> String {
+        unit.format(self.power_mw, self.power_ma)
     }
 
     /// The two temperatures on the idle screen: the pack's, as the gauge last
@@ -741,33 +879,48 @@ fn cpu_temp() -> Option<i32> {
     })
 }
 
-/// Power into or out of the battery, in milliwatts, from CardputerZero's BQ27220
-/// fuel gauge (or Flipper One's bq257xx charger), quantized to the Idle screen's
-/// 0.01 W (`10 mW`) display resolution so sub-digit noise never dirties the panel.
-pub fn charger_power_mw() -> Option<i32> {
-    let quantize_10mw = |mw: i32| {
-        let half = if mw >= 0 { 5 } else { -5 };
-        ((mw + half) / 10) * 10
-    };
-    let num = |field: &str| read(format!("{CHARGER}/{field}"))?.parse::<i64>().ok();
-    if let (Some(i), Some(v)) = (num("current_now"), num("voltage_now")) {
-        return Some(quantize_10mw(((i * v) / 1_000_000_000) as i32));
-    }
-    if let Some(mw) = crate::battery::live_power_mw() {
-        return Some(quantize_10mw(mw));
-    }
-    if let (Some(i), Some(v)) =
-        (crate::battery::num("current_now"), crate::battery::num("voltage_now"))
-    {
-        return Some(quantize_10mw(((i * v) / 1_000_000_000) as i32));
-    }
-    crate::battery::num("power_avg").map(|uw| quantize_10mw((uw / 1_000) as i32))
+fn quantize_10mw(mw: i32) -> i32 {
+    let half = if mw >= 0 { 5 } else { -5 };
+    ((mw + half) / 10) * 10
 }
 
-/// [`charger_power_mw`] for the render loop: two reads of the gauge take 2 ms, and on a
+fn round_ma(ua: i64) -> i32 {
+    let half = if ua >= 0 { 500 } else { -500 };
+    ((ua + half) / 1_000) as i32
+}
+
+/// Quantized to `10 mW` (`0.01 W`) and `1 mA` so sub-digit ADC noise never dirties
+/// the panel.
+pub fn charger_power() -> PowerFlow {
+    let num = |field: &str| read(format!("{CHARGER}/{field}"))?.parse::<i64>().ok();
+    if let (Some(i), Some(v)) = (num("current_now"), num("voltage_now")) {
+        return PowerFlow {
+            mw: Some(quantize_10mw(((i * v) / 1_000_000_000) as i32)),
+            ma: Some(round_ma(i)),
+        };
+    }
+    let (live_mw, live_ma) = crate::battery::live_power_flow();
+    if live_mw.is_some() || live_ma.is_some() {
+        return PowerFlow { mw: live_mw.map(quantize_10mw), ma: live_ma };
+    }
+    let cached_i = crate::battery::num("current_now");
+    let cached_v = crate::battery::num("voltage_now");
+    let cached_uw = crate::battery::num("power_avg");
+    let mw = match (cached_i, cached_v) {
+        (Some(i), Some(v)) => Some(quantize_10mw(((i * v) / 1_000_000_000) as i32)),
+        _ => cached_uw.map(|uw| quantize_10mw((uw / 1_000) as i32)),
+    };
+    let ma = cached_i.map(round_ma).or_else(|| match (cached_uw, cached_v) {
+        (Some(uw), Some(v)) if v > 0 => Some(round_ma(uw * 1_000_000 / v)),
+        _ => None,
+    });
+    PowerFlow { mw, ma }
+}
+
+/// [`charger_power`] for the render loop: two reads of the gauge take 2 ms, and on a
 /// blocked bus seconds. The idle screen's watch brings a value that comes later.
-pub fn power_soon() -> Option<i32> {
-    crate::watch::soon(Duration::from_millis(50), charger_power_mw).flatten()
+pub fn power_flow_soon() -> PowerFlow {
+    crate::watch::soon(Duration::from_millis(50), charger_power).unwrap_or_default()
 }
 
 /// The bq257xx driver's fixed supply name.
@@ -1159,5 +1312,40 @@ mod idle_tests {
         // Room for less than one line still leaves the last one reachable.
         assert_eq!(idle_scroll_max(&lines, 0), lines.len() - 1);
         assert_eq!(idle_scroll_max(&[], 50), 0);
+    }
+
+    #[test]
+    fn power_unit_parses_toggles_and_formats_signed_readouts() {
+        assert_eq!(PowerUnit::parse("W"), Some(PowerUnit::Watts));
+        assert_eq!(PowerUnit::parse(" watts \n"), Some(PowerUnit::Watts));
+        assert_eq!(PowerUnit::parse("mA"), Some(PowerUnit::Milliamps));
+        assert_eq!(PowerUnit::parse(" MILLIAMPS "), Some(PowerUnit::Milliamps));
+        assert_eq!(PowerUnit::parse("A"), None);
+
+        assert_eq!(PowerUnit::Watts.toggle(), PowerUnit::Milliamps);
+        assert_eq!(PowerUnit::Milliamps.toggle(), PowerUnit::Watts);
+        assert_eq!(PowerUnit::Watts.status_text(), "< W >");
+        assert_eq!(PowerUnit::Milliamps.status_text(), "< mA >");
+
+        assert_eq!(PowerUnit::Watts.format(None, Some(-177)), "");
+        assert_eq!(PowerUnit::Watts.format(Some(-610), Some(-177)), "-0.61 W");
+        assert_eq!(PowerUnit::Watts.format(Some(20), Some(5)), "+0.02 W");
+        assert_eq!(PowerUnit::Watts.format(Some(0), Some(0)), " 0.00 W");
+        assert_eq!(PowerUnit::Watts.format(Some(-3), Some(-1)), " 0.00 W");
+        assert_eq!(PowerUnit::Watts.format(Some(999), Some(260)), "+1.00 W");
+
+        assert_eq!(PowerUnit::Milliamps.format(Some(-610), None), "");
+        assert_eq!(PowerUnit::Milliamps.format(Some(-610), Some(-177)), "-177 mA");
+        assert_eq!(PowerUnit::Milliamps.format(Some(3230), Some(850)), "+850 mA");
+        assert_eq!(PowerUnit::Milliamps.format(Some(0), Some(0)), " 0 mA");
+
+        let dir = std::env::temp_dir().join(format!("cz-power-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load_power_unit_in(&dir), PowerUnit::Watts);
+        save_power_unit_in(&dir, PowerUnit::Milliamps).unwrap();
+        assert_eq!(load_power_unit_in(&dir), PowerUnit::Milliamps);
+        save_power_unit_in(&dir, PowerUnit::Watts).unwrap();
+        assert_eq!(load_power_unit_in(&dir), PowerUnit::Watts);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

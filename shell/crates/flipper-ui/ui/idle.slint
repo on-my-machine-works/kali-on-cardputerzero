@@ -183,11 +183,10 @@ export component IdleBody inherits Rectangle {
     in property <string> access_tech: PanelStatus.access_tech;
     in property <int> modem_quality: PanelStatus.modem_quality;
 
-    // Tenths of a degree, and milliwatts. -32768 means unknown, so the readout is
-    // omitted rather than showing a placeholder number.
+    // Tenths of a degree (-32768 while unknown).
     in property <int> battery_temp: -32768;
     in property <int> cpu_temp: -32768;
-    in property <int> power_mw: -32768;
+    in property <string> power_text;
     in property <string> hostname;
     in property <string> profile;
     in property <[IdleLine]> links;
@@ -362,21 +361,10 @@ export component IdleBody inherits Rectangle {
             source: @image-url("../assets/icons/power_usage.png");
             colorize: FlipperTheme.black;
         }
-        if root.power_mw != -32768: Text {
+        if root.power_text != "": Text {
             x: root.power_x + 14px + FlipperTheme.readout_gap;
             y: root.bar + 15px + 3px;
-            // Sign convention from drawPowerCard: + into the battery, - out of it,
-            // and a leading space at zero so the column does not jitter as it crosses.
-            // Two decimals, as drawPowerCard's toFixed(2) gives. The hundredths need
-            // a leading zero: 20mW is "0.02", not "0.2".
-            property <int> mw: Math.abs(root.power_mw);
-            property <int> hundredths: Math.round(Math.mod(self.mw, 1000) / 10);
-            text: (root.power_mw > 0 ? "+" : (root.power_mw < 0 ? "-" : " "))
-                + Math.floor(self.mw / 1000)
-                + "."
-                + (self.hundredths < 10 ? "0" : "")
-                + self.hundredths
-                + " W";
+            text: root.power_text;
             color: FlipperTheme.black;
         }
 
@@ -533,17 +521,10 @@ export component IdleBody inherits Rectangle {
                 source: @image-url("../assets/icons/power_usage.png");
                 colorize: FlipperTheme.black;
             }
-            if root.power_mw != -32768: Text {
+            if root.power_text != "": Text {
                 x: FlipperTheme.widget_text_x;
                 y: 17px;
-                property <int> mw: Math.abs(root.power_mw);
-                property <int> hundredths: Math.round(Math.mod(self.mw, 1000) / 10);
-                text: (root.power_mw > 0 ? "+" : (root.power_mw < 0 ? "-" : " "))
-                    + Math.floor(self.mw / 1000)
-                    + "."
-                    + (self.hundredths < 10 ? "0" : "")
-                    + self.hundredths
-                    + " W";
+                text: root.power_text;
                 color: FlipperTheme.black;
             }
         }

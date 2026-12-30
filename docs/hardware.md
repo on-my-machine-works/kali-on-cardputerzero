@@ -190,4 +190,4 @@ What to expect:
 - **Battery age**: A battery holds less charge as it gets older. The gauge reports the current full charge in `charge_full`.
 - **Low-battery warnings**: on battery, the LCD lights up and shows a warning at the level in `Settings -> Power -> Low Battery Warning` (the default is `15%`). If that level is higher than `5%`, a `Critical battery` warning also shows at `5%`. `OFF` turns both off. A locked device shows no warning.
 
-To read the draw on your device, run `cat /sys/class/power_supply/bq27220-0/current_now`. The value is in µA, and it is negative when the device runs on battery.
+The home screen shows the live flow under `Power flow` (`+` into the battery, `-` out of it). To switch it between `W` and `mA`, open `Settings -> Power -> Power Flow`. To read the raw draw in a terminal, run `cat /sys/class/power_supply/bq27220-0/current_now`. The value is in µA, and it is negative when the device runs on battery.

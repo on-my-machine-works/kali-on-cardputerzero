@@ -4186,10 +4186,25 @@ fn apply_idle(
     idle: &flipper_ui::status::Idle,
     scroll: usize,
 ) -> usize {
+    let unit = if cz::render_demo::on() {
+        flipper_ui::status::PowerUnit::Watts
+    } else {
+        flipper_ui::status::power_unit()
+    };
+    apply_idle_with_unit(screen, idle, scroll, unit)
+}
+
+#[cfg(feature = "slint")]
+fn apply_idle_with_unit(
+    screen: &flipper_ui::ui::Root,
+    idle: &flipper_ui::status::Idle,
+    scroll: usize,
+    unit: flipper_ui::status::PowerUnit,
+) -> usize {
     const UNKNOWN: i32 = -32768;
     screen.set_battery_temp(idle.battery_temp.unwrap_or(UNKNOWN));
     screen.set_cpu_temp(idle.cpu_temp.unwrap_or(UNKNOWN));
-    screen.set_power_mw(idle.power_mw.unwrap_or(UNKNOWN));
+    screen.set_power_text(idle.power_text(unit).as_str().into());
     let posture = flipper_ui::leds::cz::posture();
     let host_label = if posture == flipper_ui::leds::cz::Posture::Off {
         idle.hostname.clone()
@@ -5192,7 +5207,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     let mut hdmi = flipper_ui::ui::HdmiInfo::default();
     // The charger's power reading, polled only while the idle screen is up: every
     // read is I2C on the bus the Type-C controller shares.
-    let mut power_live: Option<flipper_ui::watch::Watch<Option<i32>>> = None;
+    let mut power_live: Option<flipper_ui::watch::Watch<flipper_ui::status::PowerFlow>> = None;
 
     // The socket a desktop hands a bundle to. Not fatal without it: the panel is the
     // product and the hand-off a convenience.
@@ -8116,7 +8131,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         if just_woke_lcd && screen.get_screen() == Screen::Idle {
             cz::idle_badges::refresh(&screen);
             idle.refresh_sensors();
-            idle.power_mw = flipper_ui::status::power_soon();
+            idle.set_power(flipper_ui::status::power_flow_soon());
             idle.refresh_links();
             link_scroll = apply_idle(&screen, &idle, link_scroll);
             sensor_poll = Instant::now();
@@ -8163,6 +8178,14 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
             }
             flipper_ui::scale::load_mode();
             flipper_ui::leds::cz::reload_lcd_timeout();
+            let prev_unit = flipper_ui::status::power_unit();
+            if flipper_ui::status::load_power_unit() != prev_unit {
+                link_scroll = apply_idle(&screen, &idle, link_scroll);
+                if screen.get_screen() == Screen::Menu {
+                    menus::apply_stack(&screen, &stack, &net_now);
+                }
+                window.request_redraw();
+            }
         }
         #[cfg(feature = "remote")]
         if remote.is_some() {
@@ -8877,7 +8900,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 if was_asleep && cur_screen == Screen::Idle {
                     cz::idle_badges::refresh(&screen);
                     idle.refresh_sensors();
-                    idle.power_mw = flipper_ui::status::power_soon();
+                    idle.set_power(flipper_ui::status::power_flow_soon());
                     idle.refresh_links();
                     link_scroll = apply_idle(&screen, &idle, link_scroll);
                     sensor_poll = Instant::now();
@@ -10951,6 +10974,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     | menus::Act::Sharing
                     | menus::Act::TunnelRow(cz::tunnel::TunnelRow::Storage)
                     | menus::Act::SearchEngine
+                    | menus::Act::PowerUnit
                     | menus::Act::TimeFormat
             );
 
@@ -11114,6 +11138,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::TunnelRow(_) => step_tunnel_storage!(),
                         menus::Act::SearchEngine => cz::search_engine::step(right),
+                        menus::Act::PowerUnit => {
+                            flipper_ui::status::toggle_power_unit();
+                            link_scroll = apply_idle(&screen, &idle, link_scroll);
+                            true
+                        }
                         menus::Act::TimeFormat => {
                             flipper_ui::clock::toggle_format();
                             true
@@ -11187,6 +11216,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         }
                         menus::Act::TunnelRow(_) => step_tunnel_storage!(),
                         menus::Act::SearchEngine => cz::search_engine::step(true),
+                        menus::Act::PowerUnit => {
+                            flipper_ui::status::toggle_power_unit();
+                            link_scroll = apply_idle(&screen, &idle, link_scroll);
+                            true
+                        }
                         menus::Act::TimeFormat => {
                             flipper_ui::clock::toggle_format();
                             true
@@ -12920,6 +12954,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         | menus::Act::Backlight
                         | menus::Act::LcdTimeout
                         | menus::Act::EscHold
+                        | menus::Act::PowerUnit
                         | menus::Act::LowBattery
                         | menus::Act::LockMode
                         | menus::Act::SshLogin
@@ -13801,16 +13836,20 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                     power_live = Some(flipper_ui::watch::Watch::spawn(
                         "watch-power",
                         Duration::from_secs(5),
-                        idle.power_mw,
-                        flipper_ui::status::charger_power_mw,
+                        idle.power_flow(),
+                        flipper_ui::status::charger_power,
                     ));
                 }
                 Screen::Idle | Screen::Switcher => {}
                 _ => power_live = None,
             }
             if let Some(power) = power_live.as_ref().filter(|w| w.take_dirty()) {
-                idle.power_mw = power.get();
-                link_scroll = apply_idle(&screen, &idle, link_scroll);
+                let unit = flipper_ui::status::power_unit();
+                let before = idle.power_text(unit);
+                idle.set_power(power.get());
+                if idle.power_text(unit) != before {
+                    link_scroll = apply_idle(&screen, &idle, link_scroll);
+                }
             }
             if link_poll.elapsed() >= Duration::from_secs(10) {
                 link_poll = Instant::now();

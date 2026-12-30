@@ -117,6 +117,26 @@ mod tests {
         assert_eq!(thumb(4, last + 9), Some(end));
     }
 
+    #[cfg(feature = "slint")]
+    #[test]
+    fn power_flow_switches_between_watts_and_milliamps_on_the_idle_screen() {
+        use flipper_ui::slint_render::FlipperSlintPlatform;
+        use flipper_ui::status::{Idle, PowerUnit};
+
+        let _window = FlipperSlintPlatform::install();
+        let screen = crate::menus::build();
+        let idle = Idle { power_mw: Some(-610), power_ma: Some(-161), ..Default::default() };
+
+        crate::apply_idle_with_unit(&screen, &idle, 0, PowerUnit::Watts);
+        assert_eq!(screen.get_power_text(), "-0.61 W");
+
+        crate::apply_idle_with_unit(&screen, &idle, 0, PowerUnit::Milliamps);
+        assert_eq!(screen.get_power_text(), "-161 mA");
+
+        crate::apply_idle_with_unit(&screen, &Idle::default(), 0, PowerUnit::Milliamps);
+        assert_eq!(screen.get_power_text(), "");
+    }
+
     #[test]
     fn a_page_of_addresses_skips_no_line() {
         use FlipperKey::{End, Home, PageDown, PageUp};

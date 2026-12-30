@@ -233,17 +233,33 @@ fn pack_dir() -> Option<PathBuf> {
     found
 }
 
-/// Live battery pack power flow in milliwatts (`current_now * voltage_now`), reading
-/// only those two registers rather than the full 16-property `uevent` file.
-pub fn live_power_mw() -> Option<i32> {
-    let dir = pack_dir()?;
+fn round_ma(ua: i64) -> i32 {
+    let half = if ua >= 0 { 500 } else { -500 };
+    ((ua + half) / 1_000) as i32
+}
+
+/// Reads only the two registers rather than the full 16-property `uevent` file.
+pub fn live_power_flow() -> (Option<i32>, Option<i32>) {
+    pack_dir().map_or((None, None), |dir| live_power_flow_in(&dir))
+}
+
+fn live_power_flow_in(dir: &Path) -> (Option<i32>, Option<i32>) {
     let read_i64 = |field: &str| -> Option<i64> {
         std::fs::read_to_string(dir.join(field)).ok()?.trim().parse().ok()
     };
-    if let (Some(i), Some(v)) = (read_i64("current_now"), read_i64("voltage_now")) {
-        return Some(((i * v) / 1_000_000_000) as i32);
+    let i = read_i64("current_now");
+    let v = read_i64("voltage_now");
+    let ma = i.map(round_ma);
+    if let (Some(i), Some(v)) = (i, v) {
+        return (Some(((i * v) / 1_000_000_000) as i32), ma);
     }
-    read_i64("power_avg").map(|uw| (uw / 1_000) as i32)
+    let uw = read_i64("power_avg");
+    let mw = uw.map(|uw| (uw / 1_000) as i32);
+    let ma = ma.or_else(|| match (uw, v) {
+        (Some(uw), Some(v)) if v > 0 => Some(round_ma(uw * 1_000_000 / v)),
+        _ => None,
+    });
+    (mw, ma)
 }
 
 fn read_pack() -> Option<Props> {
@@ -381,6 +397,26 @@ mod tests {
         .unwrap();
         let p = read_uevent_file(&dir).unwrap();
         assert_eq!((p["capacity"].as_str(), p["type"].as_str()), ("5", "Battery"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn live_power_flow_reads_mw_and_ma_with_fallbacks() {
+        let dir = std::env::temp_dir().join(format!("flipper-power-flow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(dir.join("current_now"), "-176800\n").unwrap();
+        std::fs::write(dir.join("voltage_now"), "3800000\n").unwrap();
+        assert_eq!(live_power_flow_in(&dir), (Some(-671), Some(-177)));
+
+        std::fs::write(dir.join("current_now"), "849600\n").unwrap();
+        assert_eq!(live_power_flow_in(&dir), (Some(3228), Some(850)));
+
+        std::fs::remove_file(dir.join("current_now")).unwrap();
+        std::fs::write(dir.join("power_avg"), "-760000\n").unwrap();
+        assert_eq!(live_power_flow_in(&dir), (Some(-760), Some(-200)));
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -346,6 +346,7 @@ pub enum Act {
     Backlight,
     LcdTimeout,
     EscHold,
+    PowerUnit,
     LowBattery,
     LockScreen,
     /// `Security -> Unlock With`: keys, or the login password.
@@ -464,6 +465,7 @@ pub enum Stat {
     Backlight,
     LcdTimeout,
     EscHold,
+    PowerUnit,
     LowBattery,
     Update,
     Audio,
@@ -1048,11 +1050,12 @@ pub static SETTINGS_INFO: Menu = Menu {
     ],
 };
 
-/// Immediate screen lock and power controls (`Settings -> Power`).
+/// `Settings -> Power`.
 #[rustfmt::skip]
 pub static SETTINGS_POWER: Menu = Menu {
     title: "Power",
     rows: &[
+        Row { label: "Power Flow", icon: 20, frames: 1, stat: Stat::PowerUnit, act: Act::PowerUnit },
         Row { label: "Low Battery Warning", icon: 33, frames: 1, stat: Stat::LowBattery, act: Act::LowBattery },
         Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
         Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
@@ -1176,6 +1179,7 @@ pub fn row_status(stat: &Stat, net: &flipper_ui::net::Net) -> String {
         Stat::Backlight => cz::backlight_status(),
         Stat::LcdTimeout => cz::lcd_timeout_status(),
         Stat::EscHold => super::esc_hold::status(),
+        Stat::PowerUnit => flipper_ui::status::power_unit().status_text(),
         Stat::LowBattery => super::dropdown::Choice::LowBattery.status(),
         Stat::Update => super::restart_notice::row_status().into(),
         Stat::Audio => flipper_ui::audio::status(),
@@ -1336,6 +1340,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             | Act::KvmPinRotate
             | Act::Sharing
             | Act::SearchEngine
+            | Act::PowerUnit
             | Act::TimeFormat => "Cycle",
             Act::TunnelRow(row) => super::tunnel::row_verb(row),
             Act::Vault(row) => row.verb(),
@@ -1761,6 +1766,13 @@ mod tests {
         assert_eq!(menu_trail(&SECURITY_HARDEN), "> Settings > Security > Hardening");
         assert_eq!(menu_trail(&SETTINGS_INFO), "> Settings > System");
         assert_eq!(menu_trail(&SETTINGS_POWER), "> Settings > Power");
+        assert_eq!(SETTINGS_POWER.rows[0].label, "Power Flow");
+        assert_eq!(SETTINGS_POWER.rows[0].icon, 20);
+        assert_eq!(menu_buttons(&SETTINGS_POWER, 0)[4], "Cycle");
+        let mut power_icons: Vec<i32> = SETTINGS_POWER.rows.iter().map(|r| r.icon).collect();
+        power_icons.sort_unstable();
+        power_icons.dedup();
+        assert_eq!(power_icons.len(), SETTINGS_POWER.rows.len());
         assert!(SETTINGS_INFO
             .rows
             .iter()
