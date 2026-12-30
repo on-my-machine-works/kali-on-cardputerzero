@@ -8,19 +8,28 @@
 #     locks core_freq=250 MHz so ATGM336H GPS NMEA baud timing never drifts.
 #
 # Usage:
-#   sudo cz-cap-uart on       # Enable /dev/ttyS0 in /boot/firmware/config.txt (takes effect on reboot)
+#   sudo cz-cap-uart on       # Enable /dev/ttyS0 in Kali boot config (takes effect on reboot)
 #   sudo cz-cap-uart off      # Disable /dev/ttyS0 for lowest idle power (takes effect on reboot)
 #   sudo cz-cap-uart toggle   # Flip configured mode
 #   cz-cap-uart status        # Show configured & live /dev/ttyS0 state
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/lib/boot-layout.sh" ]]; then
+    source "$SCRIPT_DIR/lib/boot-layout.sh"
+elif [[ -f /usr/lib/czctl/boot-layout.sh ]]; then
+    source /usr/lib/czctl/boot-layout.sh
+else
+    echo "cz-cap-uart: boot-layout.sh missing" >&2
+    exit 1
+fi
+
 ROOT="${CZ_CAP_UART_ROOT:-}"
 CONF_STATE="$ROOT/etc/default/cz-cap-uart"
-BOOT_CFG="$ROOT/boot/firmware/config.txt"
-[[ -f "$BOOT_CFG" ]] || BOOT_CFG="$ROOT/boot/config.txt"
 DEV_TTYS0="$ROOT/dev/ttyS0"
 BOOT_CONFIG="${CZ_BOOT_CONFIG:-/usr/bin/cz-boot-config}"
+export CZ_BOOT_CONFIG="$BOOT_CONFIG"
 STATE_HEADER="# CardputerZero 14-pin Cap UART (/dev/ttyS0 for LoRa/GNSS GPS): on | off"
 
 require_root() {
@@ -29,8 +38,17 @@ require_root() {
     fi
 }
 
+resolve_kali_boot() {
+    local err
+    if ! err="$(cz_resolve_boot_layout "$ROOT" 2>&1)"; then
+        echo "cz-cap-uart: ${err#cz-boot-config: }" >&2
+        exit 1
+    fi
+    cz_resolve_boot_layout "$ROOT" >/dev/null
+}
+
 is_configured_on() {
-    [[ -r "$BOOT_CFG" && "$("$BOOT_CONFIG" "$BOOT_CFG" uart-get)" == on ]]
+    [[ -r "$CZ_BOOT_PRIMARY_CONFIG" && "$("$BOOT_CONFIG" "$CZ_BOOT_PRIMARY_CONFIG" uart-get)" == on ]]
 }
 
 # scripts/tests/data/conf-values.tsv has the rules.
@@ -82,11 +100,15 @@ update_state_kv() {
 }
 
 write_uart_config() {
-    [[ -f "$BOOT_CFG" && -w "$BOOT_CFG" ]] || return 0
-    "$BOOT_CONFIG" "$BOOT_CFG" uart "$1"
+    local cfg
+    for cfg in "${CZ_BOOT_SYNC_CONFIGS[@]}"; do
+        [[ -f "$cfg" && -w "$cfg" ]] || continue
+        "$BOOT_CONFIG" "$cfg" uart "$1"
+    done
 }
 
 set_mode_on() {
+    resolve_kali_boot
     update_state_kv "$CONF_STATE" "CAP_UART_MODE" "on" "$STATE_HEADER"
     write_uart_config on
     if [[ -c "$DEV_TTYS0" ]]; then
@@ -97,6 +119,7 @@ set_mode_on() {
 }
 
 set_mode_off() {
+    resolve_kali_boot
     update_state_kv "$CONF_STATE" "CAP_UART_MODE" "off" "$STATE_HEADER"
     write_uart_config off
     if [[ ! -c "$DEV_TTYS0" ]]; then
@@ -106,14 +129,20 @@ set_mode_off() {
     fi
 }
 
-# For an update: config.txt is what the device boots with, so a value set there by hand wins
-# over the saved mode.
+# For an update: Kali's primary boot config wins over the saved mode when edited by hand,
+# and active config.txt on dual-boot is updated only when Kali currently owns the selector.
 sync_mode() {
-    local mode=off
+    resolve_kali_boot
+    local mode=off cfg
     [[ "$(conf_get "$CONF_STATE" CAP_UART_MODE)" == on ]] && mode=on
-    if [[ -f "$BOOT_CFG" && -w "$BOOT_CFG" ]]; then
-        mode="$("$BOOT_CONFIG" "$BOOT_CFG" uart-sync "$mode")"
+    if [[ -f "$CZ_BOOT_PRIMARY_CONFIG" && -w "$CZ_BOOT_PRIMARY_CONFIG" ]]; then
+        mode="$("$BOOT_CONFIG" "$CZ_BOOT_PRIMARY_CONFIG" uart-sync "$mode")"
     fi
+    for cfg in "${CZ_BOOT_SYNC_CONFIGS[@]}"; do
+        [[ "$cfg" == "$CZ_BOOT_PRIMARY_CONFIG" ]] && continue
+        [[ -f "$cfg" && -w "$cfg" ]] || continue
+        "$BOOT_CONFIG" "$cfg" uart "$mode"
+    done
     [[ "$(conf_get "$CONF_STATE" CAP_UART_MODE)" == "$mode" ]] ||
         update_state_kv "$CONF_STATE" "CAP_UART_MODE" "$mode" "$STATE_HEADER"
 }
@@ -130,6 +159,7 @@ case "$cmd" in
         ;;
     toggle)
         require_root "$@"
+        resolve_kali_boot
         if is_configured_on; then
             set_mode_off
         else
@@ -141,6 +171,7 @@ case "$cmd" in
         sync_mode
         ;;
     status)
+        resolve_kali_boot
         cfg="off"
         is_configured_on && cfg="on"
         live="absent"

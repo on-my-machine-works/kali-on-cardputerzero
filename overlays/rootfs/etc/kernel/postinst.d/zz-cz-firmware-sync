@@ -1,17 +1,100 @@
 #!/bin/sh
 set -e
+
 ver="${1:-}"
 img="${2:-}"
 [ -n "$ver" ] || exit 0
-if [ -n "$img" ] && [ -f "$img" ] && [ "$img" != "/boot/vmlinuz-$ver" ]; then
-    cmp -s "$img" "/boot/vmlinuz-$ver" 2>/dev/null || cp -f "$img" "/boot/vmlinuz-$ver"
-fi
-if [ -f "/boot/vmlinuz-$ver" ] && [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
-    if gzip -dc "/boot/vmlinuz-$ver" > /boot/firmware/kernel8.img.tmp 2>/dev/null; then
-        mv -f /boot/firmware/kernel8.img.tmp /boot/firmware/kernel8.img
-    else
-        rm -f /boot/firmware/kernel8.img.tmp
-        cmp -s "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img 2>/dev/null || cp -f "/boot/vmlinuz-$ver" /boot/firmware/kernel8.img
+
+root="${CZ_FIRMWARE_SYNC_ROOT:-}"
+root="${root%/}"
+fw="$root/boot/firmware"
+
+effective_prefix() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    awk '
+        BEGIN { active = 1; found = "" }
+        {
+            sub(/\r$/, "")
+            sub(/^[[:space:]]+/, "")
+            sub(/[[:space:]]+$/, "")
+            if ($0 == "" || substr($0, 1, 1) == "#") next
+            if (substr($0, 1, 1) == "[" && index($0, "]") > 1) {
+                sec = tolower(substr($0, 2, index($0, "]") - 2))
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+                active = (sec == "all" || sec == "cm0")
+                next
+            }
+            if (!active) next
+            if ($0 ~ /^os_prefix[[:space:]]*=/) {
+                val = $0
+                sub(/^os_prefix[[:space:]]*=[[:space:]]*/, "", val)
+                sub(/[[:space:]]*#.*$/, "", val)
+                sub(/[[:space:]]+$/, "", val)
+                found = val
+            }
+        }
+        END { if (found != "") print found }
+    ' "$1"
+}
+
+has_kali_prefix() {
+    pfx="$(effective_prefix "$1")"
+    [ "$pfx" = "kali/" ] || [ "$pfx" = "kali" ]
+}
+
+for p in "$root/boot" "$fw" "$fw/kali" "$fw/config.txt" "$fw/config.kali.txt" \
+         "$fw/config.stock.txt" "$fw/kali-dualboot.state" \
+         "$fw/kernel8.img" "$fw/kali/kernel8.img"; do
+    if [ -L "$p" ]; then
+        echo "zz-cz-firmware-sync: refusing symlink in boot tree: $p" >&2
+        exit 1
     fi
+done
+
+if [ -n "$img" ] && [ -f "$img" ] && [ "$img" != "$root/boot/vmlinuz-$ver" ]; then
+    cmp -s "$img" "$root/boot/vmlinuz-$ver" 2>/dev/null || cp -f "$img" "$root/boot/vmlinuz-$ver"
+fi
+[ -f "$root/boot/vmlinuz-$ver" ] || exit 0
+[ -d "$fw" ] || exit 0
+
+active_pfx="$(effective_prefix "$fw/config.txt")"
+any_dual=0
+if [ -e "$fw/kali" ] || [ -e "$fw/config.kali.txt" ] || [ -e "$fw/config.stock.txt" ] || \
+   [ -e "$fw/kali-dualboot.state" ] || [ -n "$active_pfx" ]; then
+    any_dual=1
+fi
+
+if [ "$any_dual" -eq 1 ]; then
+    if [ -n "$active_pfx" ] && [ "$active_pfx" != "kali/" ] && [ "$active_pfx" != "kali" ]; then
+        echo "zz-cz-firmware-sync: unexpected os_prefix=$active_pfx in $fw/config.txt" >&2
+        exit 1
+    fi
+    if [ ! -d "$fw/kali" ] || [ ! -f "$fw/config.kali.txt" ] || [ ! -f "$fw/config.txt" ] || \
+       ! has_kali_prefix "$fw/config.kali.txt"; then
+        echo "zz-cz-firmware-sync: ambiguous or incomplete dual-boot layout in $fw" >&2
+        exit 1
+    fi
+    if [ -f "$fw/config.stock.txt" ] && has_kali_prefix "$fw/config.stock.txt"; then
+        echo "zz-cz-firmware-sync: corrupt config.stock.txt in $fw" >&2
+        exit 1
+    fi
+    if [ -f "$fw/kali-dualboot.state" ] && ! grep -qE '^[[:space:]]*DUALBOOT=["'\'']?1["'\'']?[[:space:]]*(#.*)?$' "$fw/kali-dualboot.state"; then
+        echo "zz-cz-firmware-sync: corrupt kali-dualboot.state in $fw" >&2
+        exit 1
+    fi
+    target_boot="$fw/kali"
+else
+    [ -f "$fw/config.txt" ] || exit 0
+    target_boot="$fw"
+fi
+
+[ -w "$target_boot" ] || exit 0
+tmp="$target_boot/.kernel8.img.tmp.$$"
+if gzip -dc "$root/boot/vmlinuz-$ver" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    mv -f "$tmp" "$target_boot/kernel8.img"
+else
+    rm -f "$tmp"
+    cmp -s "$root/boot/vmlinuz-$ver" "$target_boot/kernel8.img" 2>/dev/null || \
+        cp -f "$root/boot/vmlinuz-$ver" "$target_boot/kernel8.img"
 fi
 exit 0

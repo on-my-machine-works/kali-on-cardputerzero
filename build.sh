@@ -492,8 +492,12 @@ cp -f /usr/lib/modules/"$KVER"/dtb/broadcom/*.dtb /boot/firmware/
 mkdir -p /boot/firmware/overlays
 cp -f /usr/lib/modules/"$KVER"/dtb/overlays/*.dtbo /boot/firmware/overlays/
 for extra_ovl in overlay_map.dtb README; do
-    [ -f "/usr/lib/modules/$KVER/dtb/overlays/$extra_ovl" ] && \
-        cp -f "/usr/lib/modules/$KVER/dtb/overlays/$extra_ovl" /boot/firmware/overlays/ || true
+    if [ -f "/usr/lib/modules/$KVER/dtb/overlays/$extra_ovl" ]; then
+        cp -f "/usr/lib/modules/$KVER/dtb/overlays/$extra_ovl" /boot/firmware/overlays/
+    elif [ -f "/usr/lib/raspi-firmware/overlays/$extra_ovl" ]; then
+        cp -f "/usr/lib/raspi-firmware/overlays/$extra_ovl" /boot/firmware/overlays/
+    fi
+    [ -f "/boot/firmware/overlays/$extra_ovl" ]
 done
 
 update-initramfs -c -k "$KVER" || update-initramfs -u -k "$KVER"
@@ -1439,7 +1443,7 @@ CZ_COMMIT="${git_rev}"
 CZ_CHANNEL="${rel_ch}"
 CZ_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 CZ_IMAGE_EPOCH="1"
-CZ_KERNEL_ABI="${LOCKED_KVER:-6.18.39+rpt-rpi-v8}"
+CZ_KERNEL_ABI="${KVER:-6.18.39+rpt-rpi-v8}"
 EOF
     install -d -m 755 "$MNT_ROOT/etc/systemd/system/sysinit.target.wants"
     rm -f "$MNT_ROOT/home/kali/.config/systemd/user/default.target.wants/APPLaunch.service" \
@@ -1553,6 +1557,7 @@ stage_configs() {
     rm -rf "$MNT_ROOT/etc/systemd/journald.conf.d/persist.conf" \
            "$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf"
     install_rootfs_overlay "$SCRIPT_DIR/overlays/rootfs" "$MNT_ROOT"
+    install -D -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/czctl/boot-layout.sh" "$MNT_ROOT/usr/lib/czctl/boot-layout.sh"
 
     install -d "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d"
     install -m 644 "$CACHE_DIR/pigen/50-cardputerzero-default-volume.conf" \
@@ -1834,6 +1839,7 @@ CHROOT
 
     # Bootloader, Kernel, DTBs & Overlays
     for f in bootcode.bin start.elf fixup.dat kernel8.img initramfs8 bcm2710-rpi-cm0.dtb splash.bmp \
+             overlays/README overlays/overlay_map.dtb \
              overlays/vc4-kms-v3d.dtbo overlays/imx219.dtbo overlays/dwc2.dtbo \
              overlays/gpio-ir.dtbo overlays/gpio-ir-tx.dtbo \
              overlays/cardputerzero-v5-overlay.dtbo overlays/cardputerzero-v3-overlay.dtbo \
@@ -1998,7 +2004,7 @@ CHROOT
     vcheck "grep -qxF 'deb https://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware' '$MNT_ROOT/etc/apt/sources.list' && ! grep -qE '^[[:space:]]*deb(-src)?[[:space:]]+http://' '$MNT_ROOT/etc/apt/sources.list' '$MNT_ROOT/etc/apt/sources.list.d/'* 2>/dev/null" "Unencrypted http:// APT mirror entry found"
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
-    vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -x '$MNT_ROOT/usr/lib/czctl/zcompdump-refresh' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, hev-socks5-tunnel, tmpfiles, APT hook, zcompdump-refresh, or USB/NM dispatcher"
+    vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/usr/lib/czctl/boot-layout.sh' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -x '$MNT_ROOT/usr/lib/czctl/zcompdump-refresh' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, boot-layout.sh, hev-socks5-tunnel, tmpfiles, APT hook, zcompdump-refresh, or USB/NM dispatcher"
     vcheck "[[ -f '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' ]] && grep -qx 'blacklist dvb_usb_rtl28xxu' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2832' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2830' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf'" "Missing RTL-SDR DVB module blacklist"
     vcheck "dpkg_installed rtl-sdr && dpkg_installed rtl-433 && dpkg_installed microsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/rtl*' >/dev/null" "Missing rtl-sdr, rtl-433, or microsocks package, or unexpected boot-enabled rtl* daemon"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed openssh-client && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"

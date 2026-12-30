@@ -285,6 +285,8 @@ etc/czctl/shell-integration.sh
 etc/environment.d/50-cz-m5-store.conf
 etc/initramfs-tools/conf.d/cz-slim.conf
 etc/initramfs-tools/hooks/zz-cz-slim
+etc/initramfs/post-update.d/zz-cz-firmware-sync
+etc/kernel/postinst.d/zz-cz-firmware-sync
 etc/modprobe.d/blacklist-rtlsdr.conf
 etc/modprobe.d/cz-battery.conf
 etc/nfc/devices.d/cardputerzero-cap.conf
@@ -330,6 +332,7 @@ usr/share/doc/ov/copyright
 usr/share/doc/zmx/copyright
 usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf
 ROOTFS
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/boot-layout.sh" "$FILES/usr/lib/czctl/boot-layout.sh"
 "$REPO_ROOT/scripts/install-notices.sh" "$FILES/usr/share/doc/czctl"
 install -D -m 644 -t "$FILES/usr/share/czctl/desktop" "$REPO_ROOT/overlays/desktop/"{sway-config,foot.ini,fuzzel.ini}
 install -D -m 644 -t "$FILES/usr/share/applications" "$REPO_ROOT/overlays/desktop/cz-tiling-tutorial.desktop"
@@ -423,7 +426,6 @@ done
 install -m 644 "$REPO_ROOT/overlays/desktop/earlyoom.default" "$TMP_BUNDLE/conffiles/etc/default/earlyoom"
 install -m 644 "$REPO_ROOT/overlays/etc/umtprd/umtprd.conf" "$TMP_BUNDLE/conffiles/etc/umtprd/umtprd.conf"
 cp -a "$REPO_ROOT/overlays/defaults" "$TMP_BUNDLE/defaults"
-cp -a "$REPO_ROOT/overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync" "$TMP_BUNDLE/"
 install -m 440 "$REPO_ROOT/overlays/etc/sudoers.d/czctl-helpers" "$TMP_BUNDLE/czctl-helpers"
 
 # The slow steps of the device script. Each one runs again when this script or one of its files is new.
@@ -840,6 +842,7 @@ sync_kali_user_configs() {
     fi
 }
 HELPERS
+cat "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/boot-layout.sh" >> "$TMP_BUNDLE/_deploy_helpers.sh"
 chmod 755 "$TMP_BUNDLE/_deploy_helpers.sh"
 
 cat > "$TMP_BUNDLE/_deploy_remote.sh" <<REMOTE
@@ -1024,6 +1027,12 @@ chown -R 0:0 /usr/share/czctl
 chmod -R go-w /usr/share/czctl
 
 # 5. The driver for the power switch. The kernel of the device decides whether it came with the files.
+cz_resolve_boot_layout ""
+_kali_boot="$CZ_BOOT_DIR"
+if [[ "$CZ_BOOT_MODE" == "dualboot" ]]; then
+    install -d -m 755 /etc/default
+    printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > /etc/default/raspi-firmware
+fi
 kver="$(uname -r)"
 pf_src=/usr/share/czctl/ota-tools/powerfail_suo.c
 pf_ko="usr/lib/modules/$kver/extra/powerfail_suo.ko"
@@ -1069,10 +1078,14 @@ if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
     if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]] && \
        grep -q 'debounce-ms = <500>;' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts; then
         sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts
-        if command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
-            (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
-             make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
-             install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
+        if command -v dtc >/dev/null 2>&1 && [[ -n "$CZ_BOOT_OVERLAYS_DIR" ]]; then
+            mkdir -p "$CZ_BOOT_OVERLAYS_DIR" 2>/dev/null || true
+            [[ "$CZ_BOOT_MODE" == "dualboot" ]] && cz_ensure_kali_overlay_metadata "" "$kver"
+            if [[ -w "$CZ_BOOT_OVERLAYS_DIR" ]]; then
+                (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
+                 make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
+                 install -m 644 cardputerzero-v5-overlay.dtbo "$CZ_BOOT_OVERLAYS_DIR/cardputerzero-v5-overlay.dtbo") || true
+            fi
         fi
     fi
 fi
@@ -1118,12 +1131,6 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /etc/initramfs-tools/scripts/local-top/flipper-boot-menu
 
 # Clean unused Pi 5 BCM2712 kernel only from Kali's own boot directory (never Stock OS root on dual-boot)
-_kali_boot="/boot/firmware"
-if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
-    _kali_boot="/boot/firmware/kali"
-    install -d -m 755 /etc/default
-    printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > /etc/default/raspi-firmware
-fi
 rm -f "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
 
 # Restore glycin SVG loader for Adwaita GTK3 icons & register netsurf-gtk default browser
@@ -1238,9 +1245,6 @@ if [[ -f "$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip
         rm -f "$_kali_boot/kernel8.img.raw"
     fi
 fi
-install -d -m 755 /etc/kernel/postinst.d
-sed "s|/boot/firmware/|${_kali_boot}/|g" zz-cz-firmware-sync > /etc/kernel/postinst.d/zz-cz-firmware-sync
-chmod 755 /etc/kernel/postinst.d/zz-cz-firmware-sync
 if [[ -f "$_kali_boot/initramfs8" ]] && command -v update-initramfs >/dev/null 2>&1; then
     _ird_sz="$(stat -c '%s' "$_kali_boot/initramfs8" 2>/dev/null || echo 0)"
     if (( _ird_sz > 12582912 )); then
@@ -1311,9 +1315,6 @@ if needs splash; then
     step_is_done splash "$splash.bmp" "$splash.rgb565"
 fi
 cmp -s "$splash.bmp" "$_kali_boot/splash.bmp" || install -m 644 "$splash.bmp" "$_kali_boot/splash.bmp" 2>/dev/null || true
-if [[ "$_kali_boot" != "/boot/firmware" && -f /boot/firmware/splash.bmp ]]; then
-    cmp -s "$splash.bmp" /boot/firmware/splash.bmp || install -m 644 "$splash.bmp" /boot/firmware/splash.bmp 2>/dev/null || true
-fi
 
 # 10. Isolated /opt/rpi-libcamera runtime, cz-rpi-libcamera shim, CameraApp & wrapper
 if needs camera_runtime; then
@@ -1424,12 +1425,12 @@ fi
 
 # Boot config.txt DVFS & ACT LED tuning (preserves user's cz-cap-uart ON/OFF choice!)
 install -d -m 755 /etc/default
-for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
+for _bcfg in "${CZ_BOOT_SYNC_CONFIGS[@]}"; do
     sync_boot_config_file "$_bcfg"
 done
 /usr/bin/cz-cap-uart sync || true
 /usr/bin/cz-board apply || true
-patch_deploy_cmdline "$_kali_boot/cmdline.txt"
+patch_deploy_cmdline "$CZ_BOOT_CMDLINE"
 [[ -w /sys/class/leds/ACT/trigger ]] && echo mmc0 > /sys/class/leds/ACT/trigger 2>/dev/null || true
 
 if changed 'etc/udev/|usr/lib/modules/'; then

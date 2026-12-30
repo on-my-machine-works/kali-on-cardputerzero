@@ -15,6 +15,16 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/lib/boot-layout.sh" ]]; then
+    source "$SCRIPT_DIR/lib/boot-layout.sh"
+elif [[ -f /usr/lib/czctl/boot-layout.sh ]]; then
+    source /usr/lib/czctl/boot-layout.sh
+else
+    echo "cz-board: boot-layout.sh missing" >&2
+    exit 1
+fi
+
 ROOT="${CZ_BOARD_ROOT:-}"
 STATE="$ROOT/etc/default/cz-board"
 SOUND_RESET="$ROOT/var/lib/cz-board/sound-reset"
@@ -26,6 +36,7 @@ SOUND_NODE="$ROOT/sys/firmware/devicetree/base/sound"
 KEYPAD=1-0034
 KEYPAD_DRIVER="$ROOT/sys/bus/i2c/drivers/tca8418_keypad"
 BOOT_CONFIG="${CZ_BOOT_CONFIG:-/usr/bin/cz-boot-config}"
+export CZ_BOOT_CONFIG="$BOOT_CONFIG"
 CARD=ES8389Audio
 
 die() { echo "cz-board: $*" >&2; exit 1; }
@@ -117,25 +128,16 @@ has_headphone_amp() {
     return 1
 }
 
-is_dual_boot() {
-    [[ -d "$BOOT/kali" ]] && grep -qsE $'^os_prefix=kali/\r?$' "$BOOT/config.txt" "$BOOT/config.kali.txt"
-}
-
-# On a dual-boot card, config.txt can be the one of the stock OS.
-kali_configs() {
-    local f
-    if is_dual_boot; then
-        for f in "$BOOT/config.txt" "$BOOT/config.kali.txt"; do
-            grep -qsE $'^os_prefix=kali/\r?$' "$f" && echo "$f"
-        done
-        [[ -f "$BOOT/kali/config.txt" ]] && echo "$BOOT/kali/config.txt"
-    elif [[ -f "$BOOT/config.txt" ]]; then
-        echo "$BOOT/config.txt"
+resolve_kali_boot() {
+    local err
+    if ! err="$(cz_resolve_boot_layout "$ROOT" 2>&1)"; then
+        die "${err#cz-boot-config: }"
     fi
-    return 0
+    cz_resolve_boot_layout "$ROOT" >/dev/null
 }
 
 configured_overlays() {
+    [[ -f "$1" ]] || return 0
     awk -F= '{ sub(/\r$/, "") } /^dtoverlay=cz-v3-(keys|board|headphones)$/ { printf "%s%s", sep, $2; sep = " " }' "$1"
 }
 
@@ -146,8 +148,9 @@ write_config() {
 }
 
 copy_overlays() {
-    local dir="$BOOT/overlays" name
-    is_dual_boot && dir="$BOOT/kali/overlays"
+    local dir="$CZ_BOOT_OVERLAYS_DIR" name
+    mkdir -p "$dir" || die "Cannot create overlay folder $dir. Nothing changed."
+    [[ "$CZ_BOOT_MODE" == "dualboot" ]] && cz_ensure_kali_overlay_metadata "$ROOT"
     for name in $1; do
         cmp -s "$OVERLAYS/$name.dtbo" "$dir/$name.dtbo" && continue
         cp -f "$OVERLAYS/$name.dtbo" "$dir/$name.dtbo" || die "Cannot copy $name.dtbo to $dir. Nothing changed."
@@ -232,8 +235,8 @@ apply() {
         echo "Board version not found. Nothing changed."
         return 0
     fi
-    local files=()
-    mapfile -t files < <(kali_configs)
+    resolve_kali_boot
+    local files=("${CZ_BOOT_SYNC_CONFIGS[@]}")
     if (( ${#files[@]} == 0 )); then
         [[ -z "$want" ]] && return 0
         die "No Kali boot config found in $BOOT."
@@ -241,7 +244,13 @@ apply() {
     if [[ "$want" == *cz-v3-board* ]] && has_headphone_amp "${files[@]}"; then
         want+=" cz-v3-headphones"
     fi
-    [[ -z "$want" ]] || copy_overlays "$want"
+    if [[ -n "$want" ]]; then
+        for file in "${files[@]}"; do
+            grep -qsE $'^dtoverlay=cardputerzero-v[35]-overlay\r?$' "$file" ||
+                die "$file does not load cardputerzero-v5-overlay. Nothing changed."
+        done
+        copy_overlays "$want"
+    fi
     for file in "${files[@]}"; do
         if [[ "$(configured_overlays "$file")" == "$want" ]] && "$BOOT_CONFIG" "$file" check; then
             continue
@@ -298,16 +307,17 @@ update_state_kv() {
 }
 
 set_mode() {
+    resolve_kali_boot
     update_state_kv "$STATE" "BOARD_MODE" "$1" "# CardputerZero board settings: auto | v3 | retail (see cz-board)"
     apply
     show_status
 }
 
 show_status() {
-    local board config="" files=()
+    local board config=""
+    resolve_kali_boot
     board="$(find_board)"
-    mapfile -t files < <(kali_configs)
-    (( ${#files[@]} )) && config="$(configured_overlays "${files[0]}")"
+    [[ -f "$CZ_BOOT_PRIMARY_CONFIG" ]] && config="$(configured_overlays "$CZ_BOOT_PRIMARY_CONFIG")"
     echo "Board          : $(board_name "$board")"
     echo "Setting        : $(saved_mode)"
     echo "Boot overlays  : ${config:-retail only}"

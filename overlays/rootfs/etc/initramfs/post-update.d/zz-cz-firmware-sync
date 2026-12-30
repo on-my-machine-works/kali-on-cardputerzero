@@ -1,9 +1,93 @@
 #!/bin/sh
 set -e
+
 ver="${1:-}"
-initrd="${2:-/boot/initrd.img-$ver}"
+root="${CZ_FIRMWARE_SYNC_ROOT:-}"
+root="${root%/}"
+initrd="${2:-$root/boot/initrd.img-$ver}"
 [ -n "$initrd" ] && [ -f "$initrd" ] || exit 0
-if [ -f /boot/firmware/config.txt ] && [ -w /boot/firmware ]; then
-    cmp -s "$initrd" /boot/firmware/initramfs8 2>/dev/null || cp -f "$initrd" /boot/firmware/initramfs8
+
+fw="$root/boot/firmware"
+
+effective_prefix() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    awk '
+        BEGIN { active = 1; found = "" }
+        {
+            sub(/\r$/, "")
+            sub(/^[[:space:]]+/, "")
+            sub(/[[:space:]]+$/, "")
+            if ($0 == "" || substr($0, 1, 1) == "#") next
+            if (substr($0, 1, 1) == "[" && index($0, "]") > 1) {
+                sec = tolower(substr($0, 2, index($0, "]") - 2))
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+                active = (sec == "all" || sec == "cm0")
+                next
+            }
+            if (!active) next
+            if ($0 ~ /^os_prefix[[:space:]]*=/) {
+                val = $0
+                sub(/^os_prefix[[:space:]]*=[[:space:]]*/, "", val)
+                sub(/[[:space:]]*#.*$/, "", val)
+                sub(/[[:space:]]+$/, "", val)
+                found = val
+            }
+        }
+        END { if (found != "") print found }
+    ' "$1"
+}
+
+has_kali_prefix() {
+    pfx="$(effective_prefix "$1")"
+    [ "$pfx" = "kali/" ] || [ "$pfx" = "kali" ]
+}
+
+for p in "$root/boot" "$fw" "$fw/kali" "$fw/config.txt" "$fw/config.kali.txt" \
+         "$fw/config.stock.txt" "$fw/kali-dualboot.state" \
+         "$fw/initramfs8" "$fw/kali/initramfs8"; do
+    if [ -L "$p" ]; then
+        echo "zz-cz-firmware-sync: refusing symlink in boot tree: $p" >&2
+        exit 1
+    fi
+done
+
+[ -d "$fw" ] || exit 0
+
+active_pfx="$(effective_prefix "$fw/config.txt")"
+any_dual=0
+if [ -e "$fw/kali" ] || [ -e "$fw/config.kali.txt" ] || [ -e "$fw/config.stock.txt" ] || \
+   [ -e "$fw/kali-dualboot.state" ] || [ -n "$active_pfx" ]; then
+    any_dual=1
+fi
+
+if [ "$any_dual" -eq 1 ]; then
+    if [ -n "$active_pfx" ] && [ "$active_pfx" != "kali/" ] && [ "$active_pfx" != "kali" ]; then
+        echo "zz-cz-firmware-sync: unexpected os_prefix=$active_pfx in $fw/config.txt" >&2
+        exit 1
+    fi
+    if [ ! -d "$fw/kali" ] || [ ! -f "$fw/config.kali.txt" ] || [ ! -f "$fw/config.txt" ] || \
+       ! has_kali_prefix "$fw/config.kali.txt"; then
+        echo "zz-cz-firmware-sync: ambiguous or incomplete dual-boot layout in $fw" >&2
+        exit 1
+    fi
+    if [ -f "$fw/config.stock.txt" ] && has_kali_prefix "$fw/config.stock.txt"; then
+        echo "zz-cz-firmware-sync: corrupt config.stock.txt in $fw" >&2
+        exit 1
+    fi
+    if [ -f "$fw/kali-dualboot.state" ] && ! grep -qE '^[[:space:]]*DUALBOOT=["'\'']?1["'\'']?[[:space:]]*(#.*)?$' "$fw/kali-dualboot.state"; then
+        echo "zz-cz-firmware-sync: corrupt kali-dualboot.state in $fw" >&2
+        exit 1
+    fi
+    target_boot="$fw/kali"
+else
+    [ -f "$fw/config.txt" ] || exit 0
+    target_boot="$fw"
+fi
+
+[ -w "$target_boot" ] || exit 0
+if ! cmp -s "$initrd" "$target_boot/initramfs8" 2>/dev/null; then
+    tmp="$target_boot/.initramfs8.tmp.$$"
+    cp -f "$initrd" "$tmp"
+    mv -f "$tmp" "$target_boot/initramfs8"
 fi
 exit 0
