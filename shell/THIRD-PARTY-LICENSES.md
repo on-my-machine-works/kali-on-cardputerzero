@@ -23,7 +23,7 @@ first-party (`MIT`) glyphs as listed in
 This file is generated from `Cargo.lock` by `scripts/gen-third-party-licenses.sh`.
 Do not edit it by hand.
 
-- **MIT License**: 365 crate(s)
+- **MIT License**: 366 crate(s)
 - **Unicode License v3**: 26 crate(s)
 - **ISC License**: 24 crate(s)
 - **BSD 3-Clause "New" or "Revised" License**: 13 crate(s)
@@ -5908,6 +5908,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
   * synstructure 0.13.2 (https://github.com/mystor/synstructure)
+  * synstructure 0.14.0 (https://github.com/mystor/synstructure)
 
 ```
 Copyright 2016 Nika Layzell
@@ -8513,31 +8514,31 @@ authorization of the copyright holder.
 ## Unicode License v3 (Unicode-3.0)
 
 Used by:
-  * fixed_decimal 0.7.2 (https://github.com/unicode-org/icu4x)
-  * icu_collections 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_decimal 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_decimal_data 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_locale_core 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_locale_fallback 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_locale_fallback_data 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_normalizer 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_normalizer_data 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_properties 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_properties_data 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_provider 2.3.1 (https://github.com/unicode-org/icu4x)
-  * icu_segmenter 2.3.0 (https://github.com/unicode-org/icu4x)
-  * icu_segmenter_data 2.3.0 (https://github.com/unicode-org/icu4x)
+  * fixed_decimal 0.7.3 (https://github.com/unicode-org/icu4x)
+  * icu_collections 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_decimal 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_decimal_data 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_locale_core 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_locale_fallback 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_locale_fallback_data 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_normalizer 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_normalizer_data 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_properties 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_properties_data 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_provider 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_segmenter 2.4.0 (https://github.com/unicode-org/icu4x)
+  * icu_segmenter_data 2.4.0 (https://github.com/unicode-org/icu4x)
   * litemap 0.8.3 (https://github.com/unicode-org/icu4x)
   * potential_utf 0.1.6 (https://github.com/unicode-org/icu4x)
-  * tinystr 0.8.4 (https://github.com/unicode-org/icu4x)
+  * tinystr 0.8.5 (https://github.com/unicode-org/icu4x)
   * writeable 0.6.4 (https://github.com/unicode-org/icu4x)
-  * yoke-derive 0.8.2 (https://github.com/unicode-org/icu4x)
-  * yoke 0.8.3 (https://github.com/unicode-org/icu4x)
+  * yoke-derive 0.8.4 (https://github.com/unicode-org/icu4x)
+  * yoke 0.8.4 (https://github.com/unicode-org/icu4x)
   * zerofrom-derive 0.1.7 (https://github.com/unicode-org/icu4x)
   * zerofrom 0.1.8 (https://github.com/unicode-org/icu4x)
   * zerotrie 0.2.5 (https://github.com/unicode-org/icu4x)
-  * zerovec-derive 0.11.6 (https://github.com/unicode-org/icu4x)
-  * zerovec 0.11.8 (https://github.com/unicode-org/icu4x)
+  * zerovec-derive 0.11.7 (https://github.com/unicode-org/icu4x)
+  * zerovec 0.11.9 (https://github.com/unicode-org/icu4x)
 
 ```
 UNICODE LICENSE V3
