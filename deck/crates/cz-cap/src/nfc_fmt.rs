@@ -15,6 +15,7 @@ use crate::st25::{
 };
 
 const MAX_NFC_FILE_BYTES: u64 = 65_536;
+const MAX_NFC_PAGES: usize = 1024;
 const MFD_MINI_BYTES: usize = 20 * 16;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -233,6 +234,14 @@ fn summarize_mfc_blocks(blocks: &[MfcBlock]) -> (usize, usize, Option<String>) {
     (sectors_read, sectors_total, Some(summary))
 }
 
+fn page_number(field: &str, value: &str, max: usize) -> Result<usize, String> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n <= max)
+        .ok_or_else(|| format!("invalid {field}: expected 0 to {max}"))
+}
+
 pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
     let mut is_flipper = false;
     let mut card_type = String::new();
@@ -338,17 +347,12 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
                     explicit_ndef = b;
                 }
             }
-            "pages total" => {
-                pages_total = val.parse().unwrap_or(0);
-            }
-            "pages read" => pages_read = val.parse::<usize>().ok(),
+            "pages total" => pages_total = page_number(k, val, MAX_NFC_PAGES)?,
+            "pages read" => pages_read = Some(page_number(k, val, MAX_NFC_PAGES)?),
             _ if key_lower.starts_with("page ") => {
-                if let Ok(idx) = key_lower[5..].trim().parse::<usize>() {
-                    if idx < 1024 {
-                        if let Ok(page) = <[u8; 4]>::try_from(parse_hex_bytes(val)) {
-                            pages_indexed.push((idx, page));
-                        }
-                    }
+                let idx = page_number("page index", key_lower[5..].trim(), MAX_NFC_PAGES - 1)?;
+                if let Ok(page) = <[u8; 4]>::try_from(parse_hex_bytes(val)) {
+                    pages_indexed.push((idx, page));
                 }
             }
             _ if key_lower.starts_with("block ") => {
@@ -1051,6 +1055,26 @@ mod tests {
         let loaded = load_saved_tags(&[tmp.as_path()]);
         assert_eq!(loaded.len(), 3);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn nfc_page_counts_and_indices_share_the_same_limit() {
+        let parse = |fields: &str| {
+            parse_flipper_nfc(&format!("Filetype: Flipper NFC device\n{fields}\n"))
+        };
+        let tag = parse("Pages total: 1024\nPages read: 1\nPage 1023: 01 02 03 04").unwrap();
+        assert_eq!(tag.pages_total, 1024);
+        assert_eq!(tag.pages[1023], [1, 2, 3, 4]);
+        assert_eq!(tag.pages_read(), 1);
+        for fields in [
+            "Pages total: 1025",
+            "Pages total: 18446744073709551616",
+            "Pages total: -1",
+            "Pages read: 1025",
+            "Page 1024: 01 02 03 04",
+        ] {
+            assert!(parse(fields).is_err(), "{fields}");
+        }
     }
 
     #[test]

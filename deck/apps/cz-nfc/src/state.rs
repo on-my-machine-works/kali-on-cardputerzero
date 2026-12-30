@@ -133,11 +133,12 @@ fn classify_type2_memory(tag: &NfcTag) -> UserMemory {
     }
     let mut read_user = 0usize;
     let mut has_payload = false;
-    let mut run = Vec::with_capacity(expected_user * 4);
-    for p in 4..user_end {
-        if p < tag.pages.len() && !tag.pages_missing.contains(&p) {
+    // The declared size determines coverage. Only captured pages need scanning.
+    let mut run = Vec::new();
+    for (p, page) in tag.pages.iter().enumerate().take(user_end).skip(4) {
+        if !tag.pages_missing.contains(&p) {
             read_user += 1;
-            run.extend_from_slice(&tag.pages[p]);
+            run.extend_from_slice(page);
         } else if !run.is_empty() {
             if !is_blank_tlv_or_zeros(&run) {
                 has_payload = true;
@@ -2265,6 +2266,17 @@ mod tests {
 
         m.selected_tag.as_mut().unwrap().ndef.clear();
         assert_eq!(pushed(&mut m), (Kind::Serial, tag.uid_compact()));
+    }
+
+    #[test]
+    fn type2_summary_only_scans_captured_pages() {
+        let tag = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            pages: vec![[0; 4]; 5],
+            pages_total: usize::MAX,
+            ..Default::default()
+        };
+        assert_eq!(plain_content_summary(&tag), "Partial / locked (no NDEF)");
     }
 
     #[test]
