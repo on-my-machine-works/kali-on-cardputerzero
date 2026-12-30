@@ -48,3 +48,7 @@ incremental = true
 lto = "off"
 codegen-units = 16
 panic = "abort"
+
+[profile.dev-opt.build-override]
+debug = 0
+strip = "symbols"

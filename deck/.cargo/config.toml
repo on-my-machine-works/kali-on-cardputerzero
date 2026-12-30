@@ -1,8 +1,6 @@
 [env]
 # Deterministic, offline test runs: every screen replays recorded CLI output.
 CZ_FIXTURE_DIR = { value = "fixtures", relative = true, force = false }
-# Pixel fonts are rasterised once, at the only size they are pixel-exact at.
-SLINT_FONT_SIZES = "11"
 
 [resolver]
 # Pick dependency versions that still build on the workspace's rust-version.
