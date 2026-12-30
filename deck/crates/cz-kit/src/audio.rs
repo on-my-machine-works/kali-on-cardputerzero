@@ -1,6 +1,7 @@
 //! Sound on the headphones or the speaker of the ES8389, for an app that must not be heard by
 //! surprise. Headphones always win. Without them, [`cz_hub::speaker`] decides.
 
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -8,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cz_hub::posture::Posture;
 use cz_hub::speaker;
@@ -19,6 +20,9 @@ pub const UNPLUGGED: &str = "Headphones came out";
 pub const HEADPHONES_UNPLUGGED_STOP: &str = "Headphones unplugged; audio stopped";
 pub const SINK: &str = "alsa_output.platform-sound.stereo-fallback";
 pub const CODEC_DRAIN_WAIT: Duration = Duration::from_millis(150);
+pub const DEFAULT_PW_LATENCY_MS: u32 = 120;
+pub const STREAM_PW_LATENCY_MS: u32 = 240;
+const POSTURE_CACHE_TTL: Duration = Duration::from_millis(200);
 
 pub const DEFAULT_HEADPHONES_VOL_PCT: u16 = 80;
 pub const DEFAULT_SPEAKER_VOL_PCT: u16 = 50;
@@ -370,28 +374,39 @@ pub fn probe_headphones_plugged() -> Option<bool> {
     mock_headphones().unwrap_or_else(speaker::plugged)
 }
 
+pub fn pw_cat_playback_args(rate_hz: u32, latency_ms: u32) -> Vec<String> {
+    vec![
+        "--playback".into(),
+        "--raw".into(),
+        "--format".into(),
+        "s16".into(),
+        "--channels".into(),
+        "1".into(),
+        "--rate".into(),
+        rate_hz.to_string(),
+        "--latency".into(),
+        format!("{latency_ms}ms"),
+        "--target".into(),
+        SINK.into(),
+        // Pin to ES8389 so WirePlumber never migrates the stream to HDMI or Bluetooth.
+        "-P".into(),
+        "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }".into(),
+        "-".into(),
+    ]
+}
+
 pub fn spawn_pw_cat_playback(rate_hz: u32, stdin: Stdio) -> io::Result<Child> {
-    let rate = rate_hz.to_string();
+    spawn_pw_cat_playback_with_latency(rate_hz, DEFAULT_PW_LATENCY_MS, stdin)
+}
+
+pub fn spawn_pw_cat_playback_with_latency(
+    rate_hz: u32,
+    latency_ms: u32,
+    stdin: Stdio,
+) -> io::Result<Child> {
     let mut cmd = Command::new("/usr/bin/pw-cat");
-    cmd.args([
-        "--playback",
-        "--raw",
-        "--format",
-        "s16",
-        "--channels",
-        "1",
-        "--rate",
-        &rate,
-        "--target",
-        SINK,
-    ])
-    // Pin to ES8389 so WirePlumber never migrates the stream to HDMI or Bluetooth.
-    .args([
-        "-P",
-        "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
-        "-",
-    ])
-    .env_remove("PIPEWIRE_NODE");
+    cmd.args(pw_cat_playback_args(rate_hz, latency_ms))
+        .env_remove("PIPEWIRE_NODE");
     if std::env::var_os("PIPEWIRE_RUNTIME_DIR").is_none() {
         let has_pw_in_xdg = std::env::var_os("XDG_RUNTIME_DIR")
             .is_some_and(|d| Path::new(&d).join("pipewire-0").exists());
@@ -414,6 +429,7 @@ pub fn spawn_pw_cat_playback(rate_hz: u32, stdin: Stdio) -> io::Result<Child> {
 pub struct Es8389Jack {
     jack: Option<File>,
     _lock_fallback: Option<File>,
+    posture_cache: Cell<Option<(Instant, Posture)>>,
 }
 
 impl Es8389Jack {
@@ -427,6 +443,7 @@ impl Es8389Jack {
                 Ok(Self {
                     jack: Some(jack),
                     _lock_fallback: None,
+                    posture_cache: Cell::new(None),
                 })
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -449,6 +466,7 @@ impl Es8389Jack {
                 Ok(Self {
                     jack: None,
                     _lock_fallback: Some(lock),
+                    posture_cache: Cell::new(None),
                 })
             }
             Err(e) => Err(e),
@@ -474,7 +492,17 @@ impl JackControl for Es8389Jack {
     }
 
     fn posture(&self) -> Posture {
-        current_posture()
+        if std::env::var_os("CZ_STEALTH").is_some() {
+            return current_posture();
+        }
+        if let Some((at, cached)) = self.posture_cache.get() {
+            if at.elapsed() < POSTURE_CACHE_TTL {
+                return cached;
+            }
+        }
+        let now = current_posture();
+        self.posture_cache.set(Some((Instant::now(), now)));
+        now
     }
 }
 
@@ -813,5 +841,13 @@ mod tests {
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(got, vec![5_000, -10_000, 16_384, -16_384]);
+    }
+
+    #[test]
+    fn pw_cat_args_pin_target_rate_and_explicit_latency() {
+        let args = pw_cat_playback_args(48_000, STREAM_PW_LATENCY_MS);
+        assert!(args.windows(2).any(|w| w == ["--rate", "48000"]));
+        assert!(args.windows(2).any(|w| w == ["--latency", "240ms"]));
+        assert!(args.windows(2).any(|w| w == ["--target", SINK]));
     }
 }
