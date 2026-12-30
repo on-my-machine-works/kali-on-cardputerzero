@@ -2,17 +2,20 @@
 
 use std::path::PathBuf;
 
-use cz_os::{files, run};
+use cz_os::{boot, files, run};
 
-use crate::{release, Updater};
+use crate::Updater;
 
 pub fn is_restart_needed(ota: &Updater) -> bool {
     has_new_gpu_mem(ota) || has_new_driver(ota) || has_new_board_setting()
 }
 
-/// The firmware reads `gpu_mem` from `config.txt` only when the device starts.
+/// The firmware reads `gpu_mem` from Kali's boot config only when the device starts.
 fn has_new_gpu_mem(ota: &Updater) -> bool {
-    let Some(wanted) = gpu_mem(&files::text(ota.at("boot/firmware/config.txt"))) else {
+    let Ok(layout) = boot::resolve(&ota.root) else {
+        return false;
+    };
+    let Some(wanted) = gpu_mem(&files::text(&layout.primary_config)) else {
         return false;
     };
     let now = run::output(&["vcgencmd", "get_mem", "gpu"]).unwrap_or_default();
@@ -26,6 +29,7 @@ fn gpu_mem(config: &str) -> Option<u32> {
     let mut is_ours = true;
     let mut found = None;
     for line in config.lines() {
+        let line = line.trim_end_matches('\r');
         if line.starts_with('[') {
             is_ours = line.starts_with("[all]");
         } else if let Some(value) = line.strip_prefix("gpu_mem=").filter(|_| is_ours) {
@@ -39,7 +43,7 @@ fn gpu_mem(config: &str) -> Option<u32> {
 
 /// A new driver file does nothing until the next restart loads it.
 fn has_new_driver(ota: &Updater) -> bool {
-    let folder = ota.at("usr/lib/modules").join(release::kernel());
+    let folder = ota.at("usr/lib/modules").join(ota.running_kernel());
     let mut running = Vec::new();
     let mut drivers: Vec<PathBuf> = files::names_in(&folder.join("extra"));
     drivers.retain(|path| {

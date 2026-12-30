@@ -354,13 +354,13 @@ class DeployConfigRespectTests(unittest.TestCase):
     def test_boot_values_of_the_user_stay(self):
         old = "[all]\ndisable_overscan=1\ninitial_turbo=15\nauto_initramfs=1\nboot_delay=2\ndisable_splash=0\n"
         ota = (SCRIPTS / "build-ota-bundle.sh").read_text()
-        loop = ota[ota.index("for _bcfg in /boot/firmware/config.txt"):]
-        loop = loop[:loop.index("\ndone\n") + 6]
+        start = ota.index("sync_ota_boot_config_file() {")
+        ota_fn = ota[start:ota.index("\n}\n", start) + 3]
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config.txt"
             for name, body in (
                 ("deploy", f'sync_boot_config_file "{config}"'),
-                ("ota", loop.replace("/boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt", str(config))),
+                ("ota", f'{ota_fn}\nsync_ota_boot_config_file "{config}"'),
             ):
                 with self.subTest(name):
                     config.write_text(old)

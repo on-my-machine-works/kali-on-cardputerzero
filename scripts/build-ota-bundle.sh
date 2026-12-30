@@ -321,7 +321,9 @@ ln -sfn czctl "$PAYLOAD/usr/share/flipctl"
 
 install -m 755 "$REPO_ROOT/scripts/configure-kali-launcher.py" "$PAYLOAD/usr/share/czctl/ota-tools/configure-kali-launcher.py"
 install -m 755 "$REPO_ROOT/scripts/gen-kali-splash.py" "$PAYLOAD/usr/share/czctl/ota-tools/gen-kali-splash.py"
-install -m 755 "$REPO_ROOT/overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync" "$PAYLOAD/usr/share/czctl/ota-tools/zz-cz-firmware-sync"
+install -D -m 644 "$REPO_ROOT/overlays/rootfs/usr/lib/czctl/boot-layout.sh" "$PAYLOAD/usr/lib/czctl/boot-layout.sh"
+install -D -m 755 "$REPO_ROOT/overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync" "$PAYLOAD/etc/kernel/postinst.d/zz-cz-firmware-sync"
+install -D -m 755 "$REPO_ROOT/overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync" "$PAYLOAD/etc/initramfs/post-update.d/zz-cz-firmware-sync"
 install -m 644 "$REPO_ROOT/src/powerfail_suo.c" "$PAYLOAD/usr/share/czctl/ota-tools/powerfail_suo.c"
 
 # The board drivers, as plain files: cz-ota backs up and restores them like any other.
@@ -819,14 +821,25 @@ rm -f /usr/bin/flipctl-sysmon /usr/bin/flipctl-recorder /usr/bin/flipctl-radio \
       /usr/share/czctl/apps/Tools/cz-*-aarch64.fap.AppImage \
       /usr/share/czctl/apps/SDR/cz-*-aarch64.fap.AppImage
 
-# Clean unused Pi 5 BCM2712 kernel only from Kali's own boot directory (never Stock OS root on dual-boot)
-_kali_boot="/boot/firmware"
-if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
-    _kali_boot="/boot/firmware/kali"
-    install -d -m 755 /etc/default
-    printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > /etc/default/raspi-firmware
+if [[ -f "${CZ_OTA_ROOT:-}/usr/lib/czctl/boot-layout.sh" ]]; then
+    # shellcheck disable=SC1091
+    source "${CZ_OTA_ROOT:-}/usr/lib/czctl/boot-layout.sh"
+elif [[ -f /usr/lib/czctl/boot-layout.sh ]]; then
+    # shellcheck disable=SC1091
+    source /usr/lib/czctl/boot-layout.sh
 fi
-rm -f "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
+BOOT_LAYOUT_OK=0
+if declare -F cz_resolve_boot_layout >/dev/null 2>&1 && cz_resolve_boot_layout "${CZ_OTA_ROOT:-/}"; then
+    BOOT_LAYOUT_OK=1
+fi
+if (( BOOT_LAYOUT_OK )); then
+    if [[ "$CZ_BOOT_MODE" == "dualboot" ]]; then
+        install -d -m 755 "${CZ_OTA_ROOT:-}/etc/default"
+        printf '# Dual-boot os_prefix=kali/ isolation (zz-cz-firmware-sync manages /boot/firmware/kali)\nKERNEL=no\nINITRAMFS=no\n' > "${CZ_OTA_ROOT:-}/etc/default/raspi-firmware"
+        cz_ensure_kali_overlay_metadata "${CZ_OTA_ROOT:-/}" "$(uname -r)"
+    fi
+    rm -f "$CZ_BOOT_DIR/kernel_2712.img" "$CZ_BOOT_DIR/initramfs_2712"
+fi
 
 # Restore glycin SVG loader for Adwaita GTK3 icons & register netsurf-gtk default browser
 for _gsvg in /usr/share/glycin-loaders/*/conf.d/glycin-svg.conf.disabled; do
@@ -1058,12 +1071,14 @@ if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
     /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
 fi
 
-for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firmware/kali/config.txt; do
-    [[ -f "$_bcfg" && -w "$_bcfg" ]] || continue
+sync_ota_boot_config_file() {
+    local _bcfg="$1"
+    [[ -f "$_bcfg" && ! -L "$_bcfg" && -w "$_bcfg" ]] || return 0
     if ! grep -qE '^gpu_mem=' "$_bcfg"; then
         sed -i '/^dtoverlay=vc4-kms-v3d/a gpu_mem=48' "$_bcfg"
     fi
     # A value that differs from ours and from an old default (after the colon) is the user's.
+    local _kv _k
     for _kv in "auto_initramfs=0:1" "display_auto_detect=0:1" "ignore_lcd=1" "force_eeprom_read=0" "disable_splash=1" "boot_delay=0" "disable_poe_fan=1" "initial_turbo=20:15"; do
         _k="${_kv%%=*}"
         if ! grep -qE "^${_k}=" "$_bcfg"; then
@@ -1072,7 +1087,12 @@ for _bcfg in /boot/firmware/config.txt /boot/firmware/config.kali.txt /boot/firm
             sed -i "s|^${_k}=${_kv#*:}\$|${_kv%:*}|" "$_bcfg"
         fi
     done
-done
+}
+if (( BOOT_LAYOUT_OK )); then
+    for _bcfg in "${CZ_BOOT_SYNC_CONFIGS[@]}"; do
+        sync_ota_boot_config_file "$_bcfg"
+    done
+fi
 # The updater of v0.14 checks the update after this script, and can undo it. It does not know the
 # nftables rules of the new tools.
 if iptables -S CZ_USB_GUARD >/dev/null 2>&1; then
@@ -1087,7 +1107,7 @@ if iptables -S CZ_SHARE >/dev/null 2>&1; then /usr/bin/cz-share _refresh || true
 [[ -x /usr/bin/cz-board ]] && { /usr/bin/cz-board apply || true; }
 patch_ota_cmdline() {
     local cmd_file="$1"
-    [[ -f "$cmd_file" && -w "$cmd_file" ]] || return 0
+    [[ -f "$cmd_file" && ! -L "$cmd_file" && -w "$cmd_file" ]] || return 0
     local line changed=0 tok
     line="$(tr -d '\r\n' < "$cmd_file")"
     if [[ ! " $line " =~ [[:space:]](loglevel=[^[:space:]]+|debug)[[:space:]] ]]; then
@@ -1103,30 +1123,34 @@ patch_ota_cmdline() {
     (( changed )) && printf '%s\n' "$line" > "$cmd_file"
     return 0
 }
-patch_ota_cmdline "$_kali_boot/cmdline.txt"
-if [[ -f "$_kali_boot/kernel8.img" ]] && command -v gzip >/dev/null 2>&1 && gzip -t "$_kali_boot/kernel8.img" 2>/dev/null; then
-    if gzip -dc "$_kali_boot/kernel8.img" > "$_kali_boot/kernel8.img.raw" 2>/dev/null && [[ -s "$_kali_boot/kernel8.img.raw" ]]; then
-        mv -f "$_kali_boot/kernel8.img.raw" "$_kali_boot/kernel8.img"
-    else
-        rm -f "$_kali_boot/kernel8.img.raw"
+if (( BOOT_LAYOUT_OK )); then
+    patch_ota_cmdline "$CZ_BOOT_CMDLINE"
+    if [[ -f "$CZ_BOOT_DIR/kernel8.img" && ! -L "$CZ_BOOT_DIR/kernel8.img" ]] && \
+       command -v gzip >/dev/null 2>&1 && gzip -t "$CZ_BOOT_DIR/kernel8.img" 2>/dev/null; then
+        if gzip -dc "$CZ_BOOT_DIR/kernel8.img" > "$CZ_BOOT_DIR/kernel8.img.raw" 2>/dev/null && [[ -s "$CZ_BOOT_DIR/kernel8.img.raw" ]]; then
+            mv -f "$CZ_BOOT_DIR/kernel8.img.raw" "$CZ_BOOT_DIR/kernel8.img"
+        else
+            rm -f "$CZ_BOOT_DIR/kernel8.img.raw"
+        fi
     fi
-fi
-if [[ -f /usr/share/czctl/ota-tools/zz-cz-firmware-sync ]]; then
-    install -d -m 755 /etc/kernel/postinst.d
-    sed "s|/boot/firmware/|${_kali_boot}/|g" /usr/share/czctl/ota-tools/zz-cz-firmware-sync > /etc/kernel/postinst.d/zz-cz-firmware-sync
-    chmod 755 /etc/kernel/postinst.d/zz-cz-firmware-sync
 fi
 
 # Asynchronously purge retired X11/Xfce/matplotlib/Pi5-2712 bloat (~380 MiB) & slim initramfs8 on upgraded installs
 cat > /run/cz-ota-slim.sh <<'SLIMEOF'
 #!/usr/bin/env bash
 set -euo pipefail
-_kali_boot="/boot/firmware"
-if [[ -d /boot/firmware/kali ]] && grep -q '^os_prefix=kali/' /boot/firmware/config.txt /boot/firmware/config.kali.txt 2>/dev/null; then
-    _kali_boot="/boot/firmware/kali"
+_slim_layout_ok=0
+if [[ -f /usr/lib/czctl/boot-layout.sh ]]; then
+    # shellcheck disable=SC1091
+    source /usr/lib/czctl/boot-layout.sh
+    if cz_resolve_boot_layout /; then
+        _slim_layout_ok=1
+    fi
 fi
-rm -f /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop \
-      "$_kali_boot/kernel_2712.img" "$_kali_boot/initramfs_2712"
+rm -f /usr/bin/fb-mirror.py /usr/share/applications/fb-mirror.desktop
+if (( _slim_layout_ok )); then
+    rm -f "$CZ_BOOT_DIR/kernel_2712.img" "$CZ_BOOT_DIR/initramfs_2712"
+fi
 if [[ ! -f /var/lib/cz-ota/migrations/purge-mousepad-bloat.done ]]; then
     keep_manual=()
     for kp in gpsd-tools python3-gps python3-pil python3-gi gir1.2-gtk-3.0; do
@@ -1157,11 +1181,11 @@ if [[ ! -f /var/lib/cz-ota/migrations/purge-mousepad-bloat.done ]]; then
         printf '1\n' > /var/lib/cz-ota/migrations/purge-mousepad-bloat.done
     fi
 fi
-if [[ -f "$_kali_boot/initramfs8" && -x /etc/initramfs-tools/hooks/zz-cz-slim ]] && command -v update-initramfs >/dev/null 2>&1; then
-    _ird_sz="$(stat -c '%s' "$_kali_boot/initramfs8" 2>/dev/null || echo 0)"
+if (( _slim_layout_ok )) && [[ -f "$CZ_BOOT_DIR/initramfs8" && ! -L "$CZ_BOOT_DIR/initramfs8" && -x /etc/initramfs-tools/hooks/zz-cz-slim ]] && command -v update-initramfs >/dev/null 2>&1; then
+    _ird_sz="$(stat -c '%s' "$CZ_BOOT_DIR/initramfs8" 2>/dev/null || echo 0)"
     if (( _ird_sz > 12582912 )); then
         update-initramfs -u -k "$(uname -r)" >/dev/null 2>&1 || true
-        [[ -f "/boot/initrd.img-$(uname -r)" ]] && cp -f "/boot/initrd.img-$(uname -r)" "$_kali_boot/initramfs8" 2>/dev/null || true
+        [[ -f "/boot/initrd.img-$(uname -r)" ]] && cp -f "/boot/initrd.img-$(uname -r)" "$CZ_BOOT_DIR/initramfs8" 2>/dev/null || true
     fi
 fi
 rm -f /run/cz-ota-slim.sh
