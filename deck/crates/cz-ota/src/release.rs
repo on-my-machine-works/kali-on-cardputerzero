@@ -1,5 +1,7 @@
 //! Which release is installed, and which one is kept for a rollback.
 
+use std::path::PathBuf;
+
 use cz_os::{conf, files};
 
 use crate::Updater;
@@ -58,12 +60,18 @@ pub fn installed(ota: &Updater) -> Release {
     release
 }
 
+pub fn rollback_folder(ota: &Updater) -> Option<PathBuf> {
+    [ota.state("rollback"), ota.state("")]
+        .into_iter()
+        .find(|candidate| candidate.join("prev.tar.gz").is_file())
+}
+
 /// `None` without a backup.
 pub fn kept(ota: &Updater) -> Option<Release> {
-    let folder = ota.state("rollback");
+    let folder = rollback_folder(ota)?;
     let text = files::text(folder.join("prev.cz-release"));
     let has_build = conf::get(&text, "CZ_BUILD_NUM").is_some_and(|build| !build.is_empty());
-    (has_build && folder.join("prev.tar.gz").is_file()).then(|| Release::parse(&text))
+    has_build.then(|| Release::parse(&text))
 }
 
 /// The text of `/etc/cz-release`, or what to put there when this device has none.
@@ -81,7 +89,7 @@ pub fn text(ota: &Updater) -> String {
         now.commit,
         now.channel,
         now.epoch,
-        kernel(),
+        ota.running_kernel(),
     )
 }
 

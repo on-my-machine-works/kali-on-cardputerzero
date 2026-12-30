@@ -3,7 +3,7 @@
 //! The work is done in a unit of systemd, because the shell that asked for the update restarts in
 //! the middle of it. The unit starts this program again, and the result is in `/run`.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,7 +13,7 @@ use std::time::Duration;
 use cz_os::{conf, files, out, run, users};
 use run::{output, quiet};
 
-use crate::plan::{self, Plan, BUNDLE_HASHES, BUNDLE_LIST};
+use crate::plan::{self, Plan, BUNDLE_HASHES, BUNDLE_LIST, PLAN_FILE};
 use crate::release::{self, Release};
 use crate::tree::{self, link, ADDED, NEW_DEFAULTS, OLD_RECORD, PRESENT};
 use crate::{at, configs, pending, remote, Result, Stop, Updater, PROGRAM};
@@ -60,6 +60,7 @@ impl Report {
     }
 }
 
+
 pub fn check_free_space(ota: &Updater) -> Result {
     let state = ota.state("");
     for folder in [ota.at("var/cache/cz-ota"), state.clone()] {
@@ -93,7 +94,9 @@ pub fn install(ota: &Updater, bundle: &Bundle, report: Report) -> Result {
     let staging = ota.state("staging");
     let made = unpack(ota, bundle.archive, &staging, report).and_then(|plan| {
         report.step(86, 4, "Saving rollback backup", "");
-        back_up(ota, &plan).map(|()| plan)
+        back_up(ota, &plan).map(|()| {
+            plan
+        })
     });
     let plan = made.inspect_err(|_| {
         let _ = fs::remove_dir_all(&staging);
@@ -236,9 +239,7 @@ fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Resu
     if staging.exists() {
         fs::remove_dir_all(staging).map_err(at(staging))?;
     }
-    for folder in [staging, &ota.state("rollback")] {
-        files::make_dir(folder, 0o755).map_err(at(folder))?;
-    }
+    files::make_dir(staging, 0o755).map_err(at(staging))?;
     // The two lists come first in the archive, so this does not read all of it.
     let lists = [BUNDLE_HASHES, BUNDLE_LIST].map(|name| format!("./{name}"));
     let mut tar = run::command(&["tar", "-xf", "-", "--occurrence=1", "-C"]);
@@ -275,6 +276,10 @@ fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Resu
         return Err(broken("the archive is damaged, or the disk is full"));
     }
 
+    // Write the authoritative plan after extraction so archive contents cannot spoof it.
+    let plan_file = staging.join(PLAN_FILE);
+    files::rewrite(&plan_file, plan.serialize().as_bytes(), 0o600).map_err(at(&plan_file))?;
+
     for name in ["usr/bin/czctl", "usr/lib/cz-kali/libcz_fb_lcd.so"] {
         let path = staging.join(name);
         let Some(path) = path.is_file().then(|| path.to_string_lossy()) else {
@@ -291,52 +296,76 @@ fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Resu
     Ok(plan)
 }
 
+fn sync_file_path(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+
 fn back_up(ota: &Updater, plan: &Plan) -> Result {
-    let lists = ota.state("rollback-stage");
+    let lists = ota.state("rollback-lists");
     let _ = fs::remove_dir_all(&lists);
     fs::create_dir(&lists).map_err(at(&lists))?;
-    let text = |list: &[String]| {
-        list.iter()
-            .map(|rel| format!("{rel}\n"))
-            .collect::<String>()
+
+    let stage_dir = ota.state("rollback.stage");
+    let _ = fs::remove_dir_all(&stage_dir);
+    files::make_dir(&stage_dir, 0o755).map_err(at(&stage_dir))?;
+
+    let build_stage = || -> Result {
+        let text = |list: &[String]| {
+            list.iter()
+                .map(|rel| format!("{rel}\n"))
+                .collect::<String>()
+        };
+        fs::write(lists.join(PRESENT), text(&plan.present)).map_err(at(&lists))?;
+        fs::write(lists.join(ADDED), text(&plan.added)).map_err(at(&lists))?;
+        fs::write(lists.join(tree::STOCK), &plan.added_hashes).map_err(at(&lists))?;
+
+        let mut tar = run::command(&["tar", "-cf", "-", "-C"]);
+        tar.arg(&lists).args([PRESENT, ADDED, tree::STOCK]);
+        let record = ota.state(plan::RECORD);
+        if record.is_file() {
+            fs::copy(&record, lists.join(OLD_RECORD)).map_err(at(&lists))?;
+            tar.arg(OLD_RECORD);
+        }
+        tar.arg("-C").arg(ota.at(""));
+        tar.args(["--no-recursion", "--verbatim-files-from", "-T"])
+            .arg(lists.join(PRESENT));
+
+        let archive_path = stage_dir.join("prev.tar.gz");
+        let file = File::create(&archive_path).map_err(at(&archive_path))?;
+        let mut gzip = run::command(&["gzip", "-1"]);
+        let is_packed = pipe(&mut tar, gzip.stdout(file));
+        let _ = fs::remove_dir_all(&lists);
+        if !is_packed.map_err(at(&archive_path))? {
+            return Err(Stop(1, "Cannot save the rollback backup".into()));
+        }
+        sync_file_path(&archive_path).map_err(at(&archive_path))?;
+
+        let list = files::text(ota.state(plan::LIST));
+        if !list.is_empty() {
+            let kept_list = stage_dir.join("prev.installed.list");
+            files::rewrite(&kept_list, list.as_bytes(), 0o644).map_err(at(&kept_list))?;
+        }
+
+        let release = release::text(ota);
+        let kept_release = stage_dir.join("prev.cz-release");
+        files::rewrite(&kept_release, release.as_bytes(), 0o644).map_err(at(&kept_release))?;
+
+        let plan_path = stage_dir.join(PLAN_FILE);
+        files::rewrite(&plan_path, plan.serialize().as_bytes(), 0o600).map_err(at(&plan_path))?;
+
+        tree::sync_checked(&stage_dir)?;
+
+        let target = ota.state("rollback");
+        files::publish_dir_atomic(&stage_dir, &target).map_err(at(&target))
     };
-    fs::write(lists.join(PRESENT), text(&plan.present)).map_err(at(&lists))?;
-    fs::write(lists.join(ADDED), text(&plan.added)).map_err(at(&lists))?;
-    let mut tar = run::command(&["tar", "-cf", "-", "-C"]);
-    fs::write(lists.join(tree::STOCK), &plan.added_hashes).map_err(at(&lists))?;
-    tar.arg(&lists).args([PRESENT, ADDED, tree::STOCK]);
-    let record = ota.state(plan::RECORD);
-    if record.is_file() {
-        fs::copy(&record, lists.join(OLD_RECORD)).map_err(at(&lists))?;
-        tar.arg(OLD_RECORD);
-    }
-    tar.arg("-C").arg(ota.at(""));
-    tar.args(["--no-recursion", "--verbatim-files-from", "-T"])
-        .arg(lists.join(PRESENT));
 
-    let folder = ota.state("rollback");
-    let new = folder.join("prev.tar.gz.tmp");
-    let file = fs::File::create(&new).map_err(at(&new))?;
-    let mut gzip = run::command(&["gzip", "-1"]);
-    let is_packed = pipe(&mut tar, gzip.stdout(file));
+    let res = build_stage();
     let _ = fs::remove_dir_all(&lists);
-    if !is_packed.map_err(at(&new))? {
-        let _ = fs::remove_file(&new);
-        return Err(Stop(1, "Cannot save the rollback backup".into()));
+    if res.is_err() {
+        let _ = fs::remove_dir_all(&stage_dir);
     }
-
-    let list = files::text(ota.state(plan::LIST));
-    let kept_list = folder.join("prev.installed.list");
-    match list.is_empty() {
-        true => files::remove(&kept_list),
-        false => files::rewrite(&kept_list, list.as_bytes(), 0o644),
-    }
-    .map_err(at(&kept_list))?;
-    let release = release::text(ota);
-    tree::sync(&folder);
-    fs::rename(&new, folder.join("prev.tar.gz")).map_err(at(&folder))?;
-    let kept_release = folder.join("prev.cz-release");
-    files::rewrite(&kept_release, release.as_bytes(), 0o644).map_err(at(&kept_release))
+    res
 }
 
 /// Another update or its health check can still run.
@@ -475,7 +504,7 @@ fn install_staged(ota: &Updater, staging: &Path) -> Result {
     let path = ota.state(plan::LIST);
     files::rewrite(&path, list.as_bytes(), 0o644).map_err(at(&path))?;
     plan::write_record(ota, staging)?;
-    tree::sync(&ota.state(""));
+    tree::sync_checked(&ota.state(""))?;
     // This step comes with the update, so it also knows what an old release needs.
     let setup = ota.at("usr/share/czctl/ota-tools/postinstall.sh");
     if files::is_program(&setup)
@@ -580,11 +609,10 @@ fn is_shell_healthy(ota: &Updater) -> bool {
 }
 
 fn restore(ota: &Updater) -> Result {
-    let folder = ota.state("rollback");
-    let archive = folder.join("prev.tar.gz");
-    if !archive.is_file() {
+    let Some(folder) = release::rollback_folder(ota) else {
         return Err(Stop(1, "No rollback archive found".into()));
-    }
+    };
+    let archive = folder.join("prev.tar.gz");
     let backup = ota.state("rollback-unpack");
     let _ = fs::remove_dir_all(&backup);
     fs::create_dir(&backup).map_err(at(&backup))?;
@@ -592,6 +620,7 @@ fn restore(ota: &Updater) -> Result {
         let _ = fs::remove_dir_all(&backup);
         return Err(Stop(1, format!("Cannot unpack {}", archive.display())));
     }
+
     let is_new = |unit: &str| {
         let added = plan::read_list(&backup.join(ADDED));
         added.contains(&format!("etc/systemd/system/{unit}"))
@@ -605,12 +634,22 @@ fn restore(ota: &Updater) -> Result {
         quiet(&["systemctl", "stop", units[0], units[1], units[2]]);
     }
     let listener = "cz-mesh-listen.service";
-    if is_new(listener) && quiet(&["systemctl", "is-active", "--quiet", listener])
+    if is_new(listener)
+        && quiet(&["systemctl", "is-active", "--quiet", listener])
         && !quiet(&["systemctl", "stop", listener])
     {
         return Err(Stop(1, "Cannot stop the Mesh listener".into()));
     }
-    tree::restore(ota, &backup)?;
+
+    let persisted_plan = {
+        let plan_path = folder.join(PLAN_FILE);
+        match plan_path.is_file() {
+            true => Some(plan::parse_mutations(&files::text(&plan_path))?),
+            false => None,
+        }
+    };
+
+    tree::restore(ota, &backup, persisted_plan.as_deref())?;
     put_back_backlight_init(ota)?;
 
     let put_back = |name: &str, to: PathBuf| {
@@ -632,11 +671,11 @@ fn restore(ota: &Updater) -> Result {
     let done = release.and(list);
     if done.is_ok() {
         let _ = fs::remove_dir_all(&backup);
-        for name in ["prev.tar.gz", "prev.cz-release", "prev.installed.list"] {
+        for name in ["prev.tar.gz", "prev.cz-release", "prev.installed.list", PLAN_FILE] {
             let _ = fs::remove_file(folder.join(name));
         }
     }
-    tree::sync(&folder);
+    tree::sync_checked(&folder)?;
     reload_system(ota);
     done
 }

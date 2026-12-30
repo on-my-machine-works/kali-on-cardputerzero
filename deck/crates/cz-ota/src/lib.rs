@@ -117,6 +117,32 @@ impl Updater {
         self.setting("CZ_OTA_REPO").unwrap_or(REPO.into())
     }
 
+    fn running_kernel(&self) -> String {
+        if self.is_test {
+            if let Some(kver) = self.setting("CZ_OTA_KERNEL_ABI") {
+                return kver;
+            }
+        }
+        release::kernel()
+    }
+
+    fn expected_owner(&self) -> (u32, u32) {
+        if !self.is_test {
+            return (0, 0);
+        }
+        // SAFETY: geteuid and getegid have no preconditions.
+        let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let uid = self
+            .setting("CZ_OTA_EXPECT_UID")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(euid);
+        let gid = self
+            .setting("CZ_OTA_EXPECT_GID")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(egid);
+        (uid, gid)
+    }
+
     fn pause(&self, seconds: u64) {
         let real = Duration::from_secs(seconds);
         std::thread::sleep(if self.is_test { real / 100 } else { real });

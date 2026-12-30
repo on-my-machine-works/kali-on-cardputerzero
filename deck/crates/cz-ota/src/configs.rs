@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use cz_os::{files, sha256::Sha256};
@@ -106,12 +106,18 @@ pub fn mtime(meta: &fs::Metadata) -> i64 {
     meta.mtime() * 1_000_000_000 + meta.mtime_nsec()
 }
 
-pub fn mode(meta: &fs::Metadata) -> String {
-    format!("{:04o}", meta.mode() & 0o7777)
+pub fn hash_file(path: &Path) -> io::Result<String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    hash_open_file(file)
 }
 
-pub fn hash_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+pub fn hash_open_file(mut file: File) -> io::Result<String> {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
     let mut hash = Sha256::default();
     let mut buf = vec![0; 128 << 10];
     loop {
@@ -122,14 +128,19 @@ pub fn hash_file(path: &Path) -> io::Result<String> {
     }
 }
 
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let mut hash = Sha256::default();
+    hash.update(bytes);
+    hex(hash)
+}
+
 /// The content of a file, or the target of a link.
 pub fn hash(path: &Path) -> io::Result<String> {
-    if !path.is_symlink() {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_symlink() {
         return hash_file(path);
     }
-    let mut hash = Sha256::default();
-    hash.update(fs::read_link(path)?.as_os_str().as_bytes());
-    Ok(hex(hash))
+    Ok(hash_bytes(fs::read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn hex(hash: Sha256) -> String {
