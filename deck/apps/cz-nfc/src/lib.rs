@@ -421,6 +421,7 @@ mod gui {
             post_for(no, move |i| {
                 i.bridge_timer.stop();
                 i.model.polling = false;
+                i.model.reading = None;
                 i.model.emulating = false;
                 i.model.bridging = false;
                 i.model.bridge_state.rf_state = cz_cap::pn532::BridgeRfState::Stopped;
@@ -457,12 +458,40 @@ mod gui {
                 };
                 // The UI also stops this worker in Passive, but the field must not wait for it.
                 while !stop.load(Ordering::Relaxed) && !passive_enabled() {
-                    let tags = st25.poll_all();
-                    if let Some(first) = tags.into_iter().next() {
+                    let mut saw_progress = false;
+                    let mut saw_lost = false;
+                    let mut last_post = std::time::Instant::now();
+                    let abort = || stop.load(Ordering::Relaxed);
+                    let found = st25.poll_first_with_progress(&abort, &mut |ev| match ev {
+                        cz_cap::nfc_deep::ReadEvent::Progress(prog) => {
+                            let immediate = !saw_progress
+                                || (prog.total > 0 && prog.done >= prog.total)
+                                || last_post.elapsed() >= Duration::from_millis(80);
+                            saw_progress = true;
+                            if immediate {
+                                last_post = std::time::Instant::now();
+                                post_for(no, move |i| {
+                                    i.model.set_reading(Some(prog));
+                                });
+                            }
+                        }
+                        cz_cap::nfc_deep::ReadEvent::CardLost => {
+                            saw_lost = true;
+                        }
+                    });
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Some(first) = found {
                         post_for(no, move |i| {
                             i.model.record_tag(first);
                         });
                         break;
+                    }
+                    if saw_lost {
+                        post_for(no, |i| i.model.note_card_lost());
+                    } else if saw_progress {
+                        post_for(no, |i| i.model.set_reading(None));
                     }
                     for _ in 0..5 {
                         if stop.load(Ordering::Relaxed) {

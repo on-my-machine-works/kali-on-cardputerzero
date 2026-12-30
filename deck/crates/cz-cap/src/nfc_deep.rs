@@ -13,6 +13,30 @@ use crate::st25::{
 pub const MAX_TYPE4_NDEF_BYTES: usize = 4096;
 const FAST_READ_CHUNK_PAGES: usize = 32;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadProgress {
+    pub card_type: String,
+    pub done: usize,
+    pub total: usize,
+    pub unit: &'static str,
+}
+
+impl ReadProgress {
+    pub fn summary(&self) -> String {
+        if self.total > 0 {
+            format!("{} ({}/{} {})", self.card_type, self.done, self.total, self.unit)
+        } else {
+            self.card_type.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadEvent {
+    Progress(ReadProgress),
+    CardLost,
+}
+
 pub const DEFAULT_MFC_KEYS: [[u8; 6]; 10] = [
     [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
     [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5],
@@ -218,7 +242,29 @@ fn reselect_a<B: NfcBackend>(backend: &mut B, uid: &[u8]) -> bool {
     backend.select_nfc_a(true, Some(&casc), false).is_some()
 }
 
-fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
+fn read_type2_tag<B, A, F>(
+    backend: &mut B,
+    sel: SelectedNfcA,
+    abort: &A,
+    on_event: &mut F,
+) -> Option<NfcTag>
+where
+    B: NfcBackend,
+    A: Fn() -> bool,
+    F: FnMut(ReadEvent),
+{
+    let stopped = || abort() || passive_enabled();
+    on_event(ReadEvent::Progress(ReadProgress {
+        card_type: classify_nfc_a(sel.atqa, sel.sak, None),
+        done: 0,
+        total: 0,
+        unit: "pages",
+    }));
+    if stopped() {
+        backend.set_field(false);
+        return None;
+    }
+
     let mut get_ver = None;
     match backend.type2_transceive(&[0x60]) {
         Ok(ver) if ver.len() >= 8 => {
@@ -235,14 +281,22 @@ fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
     } else {
         64
     };
+    let live_name = classify_nfc_a(sel.atqa, sel.sak, get_ver.as_deref());
+    on_event(ReadEvent::Progress(ReadProgress {
+        card_type: live_name.clone(),
+        done: 0,
+        total: pages_total,
+        unit: "pages",
+    }));
+
     let mut pages: Vec<[u8; 4]> = Vec::with_capacity(pages_total);
     let mut use_fast = get_ver.is_some();
     let mut page = 0usize;
 
     while page < pages_total {
-        if passive_enabled() {
+        if stopped() {
             backend.set_field(false);
-            break;
+            return None;
         }
         if use_fast {
             let end = (page + FAST_READ_CHUNK_PAGES - 1).min(pages_total - 1);
@@ -253,6 +307,12 @@ fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
                         pages.push(chunk);
                     }
                     page = end + 1;
+                    on_event(ReadEvent::Progress(ReadProgress {
+                        card_type: live_name.clone(),
+                        done: pages.len(),
+                        total: pages_total,
+                        unit: "pages",
+                    }));
                     continue;
                 }
                 _ => {
@@ -283,23 +343,36 @@ fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
             }
         }
         page += 4;
+        on_event(ReadEvent::Progress(ReadProgress {
+            card_type: live_name.clone(),
+            done: pages.len(),
+            total: pages_total,
+            unit: "pages",
+        }));
     }
 
-    if get_ver.is_none() && !pages.is_empty() && pages.len() < pages_total {
+    if pages.is_empty() {
+        backend.halt_nfc_a();
+        backend.set_field(false);
+        on_event(ReadEvent::CardLost);
+        return None;
+    }
+
+    if get_ver.is_none() && pages.len() < pages_total {
         pages_total = pages.len();
     }
 
     // Never PWD_AUTH (0x1B): a wrong password can lock the tag.
     let mut signature = None;
     let mut counter = None;
-    if get_ver.is_some() && !passive_enabled() {
+    if get_ver.is_some() && !stopped() {
         match backend.type2_transceive(&[0x3C, 0x00]) {
             Ok(sig) if sig.len() == 32 => signature = Some(sig),
             _ => {
                 let _ = reselect_a(backend, &sel.uid);
             }
         }
-        if !passive_enabled() {
+        if !stopped() {
             if let Ok(cnt) = backend.type2_transceive(&[0x39, 0x02]) {
                 if cnt.len() >= 3 {
                     counter = Some(u32::from_le_bytes([cnt[0], cnt[1], cnt[2], 0]));
@@ -310,17 +383,20 @@ fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
 
     backend.halt_nfc_a();
     backend.set_field(false);
+    if stopped() {
+        return None;
+    }
 
     let card_type = if get_ver.is_none() && pages_total == 16 {
         "MIFARE Ultralight".into()
     } else {
-        classify_nfc_a(sel.atqa, sel.sak, get_ver.as_deref())
+        live_name
     };
     let ndef_raw = extract_ndef_from_pages(&pages);
     let ndef = parse_ndef_from_pages(&pages);
     let security = Some(summarize_type2_security(&pages, pages_total));
 
-    NfcTag {
+    Some(NfcTag {
         protocol: NfcProtocol::NfcA,
         card_type,
         uid: sel.uid,
@@ -334,7 +410,7 @@ fn read_type2_tag<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
         signature,
         counter,
         ..Default::default()
-    }
+    })
 }
 
 pub fn mfc_geometry_for_sak(sak: u8) -> Option<(usize, usize)> {
@@ -546,7 +622,47 @@ fn push_unique_key(list: &mut Vec<[u8; 6]>, key: [u8; 6]) {
 }
 
 pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) -> NfcTag {
+    let (atqa, sak) = (sel.atqa, sel.sak);
+    let fallback_type = classify_nfc_a(atqa, sak, None);
+    let fallback_uid = sel.uid.clone();
+    let (sectors_total, blocks_total) = mfc_geometry_for_sak(sak).unwrap_or((16, 64));
+    triage_mifare_classic_with_progress(backend, sel, &|| false, &mut |_| {}).unwrap_or_else(|| {
+        NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: fallback_type,
+            uid: fallback_uid,
+            atqa: Some(atqa),
+            sak: Some(sak),
+            security: Some(format!("0/{sectors_total} sectors (custom keys)")),
+            mfc_blocks: vec![MfcBlock::UNKNOWN; blocks_total],
+            sectors_read: 0,
+            sectors_total,
+            ..Default::default()
+        }
+    })
+}
+
+pub fn triage_mifare_classic_with_progress<B, A, F>(
+    backend: &mut B,
+    sel: SelectedNfcA,
+    abort: &A,
+    on_event: &mut F,
+) -> Option<NfcTag>
+where
+    B: NfcBackend,
+    A: Fn() -> bool,
+    F: FnMut(ReadEvent),
+{
+    let stopped = || abort() || passive_enabled();
+    let card_type = classify_nfc_a(sel.atqa, sel.sak, None);
     let (sectors_total, blocks_total) = mfc_geometry_for_sak(sel.sak).unwrap_or((16, 64));
+    on_event(ReadEvent::Progress(ReadProgress {
+        card_type: card_type.clone(),
+        done: 0,
+        total: sectors_total,
+        unit: "sec",
+    }));
+
     let mut blocks = vec![MfcBlock::UNKNOWN; blocks_total];
     let mut sectors_read = 0usize;
     let mut active_cipher: Option<MfcCipher> = None;
@@ -557,7 +673,11 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
     let mut card_lost = false;
 
     for sec in 0..sectors_total {
-        if passive_enabled() || card_lost {
+        if stopped() {
+            backend.set_field(false);
+            return None;
+        }
+        if card_lost {
             backend.set_field(false);
             break;
         }
@@ -577,8 +697,9 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
 
         let mut matched: Option<(u8, [u8; 6], MfcCipher)> = None;
         for &key in &cand_a {
-            if passive_enabled() {
-                break;
+            if stopped() {
+                backend.set_field(false);
+                return None;
             }
             auth_seq = auth_seq.wrapping_add(1);
             if let Some(c) = mfc_try_auth(
@@ -603,7 +724,7 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
             }
         }
 
-        if matched.is_none() && !card_lost && !passive_enabled() {
+        if matched.is_none() && !card_lost {
             let mut cand_b = Vec::with_capacity(5);
             if let Some(k) = last_key_b {
                 push_unique_key(&mut cand_b, k);
@@ -616,8 +737,9 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
                 push_unique_key(&mut cand_b, k);
             }
             for &key in &cand_b {
-                if passive_enabled() {
-                    break;
+                if stopped() {
+                    backend.set_field(false);
+                    return None;
                 }
                 auth_seq = auth_seq.wrapping_add(1);
                 if let Some(c) = mfc_try_auth(
@@ -640,55 +762,73 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
             }
         }
 
-        let Some((cmd, key, mut cipher)) = matched else {
-            continue;
-        };
-
-        let mut sec_ok = false;
-        for off in 0..count {
-            let blk_idx = first_blk + off;
-            let Some(mut data) = mfc_read_block(backend, &mut cipher, blk_idx as u8) else {
-                active_cipher = None;
-                if !reselect_a(backend, &sel.uid) {
-                    card_lost = true;
+        if let Some((cmd, key, mut cipher)) = matched {
+            let mut sec_ok = false;
+            for off in 0..count {
+                if stopped() {
+                    backend.set_field(false);
+                    return None;
                 }
-                break;
-            };
-            sec_ok = true;
-            if off + 1 == count {
-                // Sector trailer: Key A reads back as 00..00 on hardware.
-                let mask = if cmd == 0x60 {
-                    data[..6].copy_from_slice(&key);
-                    if data[10..16] == [0u8; 6] && key == [0xFF; 6] {
-                        data[10..16].copy_from_slice(&[0xFF; 6]);
-                        0xFFFF
-                    } else if data[10..16] != [0u8; 6] {
-                        0xFFFF
-                    } else {
-                        0x03FF
+                let blk_idx = first_blk + off;
+                let Some(mut data) = mfc_read_block(backend, &mut cipher, blk_idx as u8) else {
+                    active_cipher = None;
+                    if !reselect_a(backend, &sel.uid) {
+                        card_lost = true;
                     }
+                    break;
+                };
+                sec_ok = true;
+                if off + 1 == count {
+                    // Sector trailer: Key A reads back as 00..00 on hardware.
+                    let mask = if cmd == 0x60 {
+                        data[..6].copy_from_slice(&key);
+                        if data[10..16] == [0u8; 6] && key == [0xFF; 6] {
+                            data[10..16].copy_from_slice(&[0xFF; 6]);
+                            0xFFFF
+                        } else if data[10..16] != [0u8; 6] {
+                            0xFFFF
+                        } else {
+                            0x03FF
+                        }
+                    } else {
+                        data[10..16].copy_from_slice(&key);
+                        0xFFC0
+                    };
+                    blocks[blk_idx] = MfcBlock {
+                        data,
+                        known_mask: mask,
+                    };
                 } else {
-                    data[10..16].copy_from_slice(&key);
-                    0xFFC0
-                };
-                blocks[blk_idx] = MfcBlock {
-                    data,
-                    known_mask: mask,
-                };
-            } else {
-                blocks[blk_idx] = MfcBlock::known(data);
+                    blocks[blk_idx] = MfcBlock::known(data);
+                }
+                if off + 1 == count {
+                    active_cipher = Some(cipher);
+                }
             }
-            if off + 1 == count {
-                active_cipher = Some(cipher);
+            if sec_ok {
+                sectors_read += 1;
             }
         }
-        if sec_ok {
-            sectors_read += 1;
+
+        if !card_lost {
+            on_event(ReadEvent::Progress(ReadProgress {
+                card_type: card_type.clone(),
+                done: sec + 1,
+                total: sectors_total,
+                unit: "sec",
+            }));
         }
     }
 
     backend.halt_nfc_a();
     backend.set_field(false);
+    if stopped() {
+        return None;
+    }
+    if card_lost && sectors_read == 0 {
+        on_event(ReadEvent::CardLost);
+        return None;
+    }
 
     let ndef_raw = extract_ndef_from_classic_blocks(&blocks);
     let ndef = parse_ndef_records(&ndef_raw);
@@ -703,9 +843,9 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
         )
     });
 
-    NfcTag {
+    Some(NfcTag {
         protocol: NfcProtocol::NfcA,
-        card_type: classify_nfc_a(sel.atqa, sel.sak, None),
+        card_type,
         uid: sel.uid,
         atqa: Some(sel.atqa),
         sak: Some(sel.sak),
@@ -716,7 +856,7 @@ pub fn triage_mifare_classic<B: NfcBackend>(backend: &mut B, sel: SelectedNfcA) 
         sectors_read,
         sectors_total,
         ..Default::default()
-    }
+    })
 }
 
 fn apdu_ok(resp: &[u8]) -> Option<&[u8]> {
@@ -732,9 +872,26 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
     proto: NfcProtocol,
     iso: &mut IsoDepState,
 ) -> Option<(Vec<u8>, bool)> {
-    if passive_enabled() {
+    read_type4_ndef_with_progress(backend, proto, iso, "Type 4", &|| false, &mut |_| {}).ok()?
+}
+
+fn read_type4_ndef_with_progress<B, A, F>(
+    backend: &mut B,
+    proto: NfcProtocol,
+    iso: &mut IsoDepState,
+    card_type: &str,
+    abort: &A,
+    on_event: &mut F,
+) -> Result<Option<(Vec<u8>, bool)>, ()>
+where
+    B: NfcBackend,
+    A: Fn() -> bool,
+    F: FnMut(ReadEvent),
+{
+    let stopped = || abort() || passive_enabled();
+    if stopped() {
         backend.set_field(false);
-        return None;
+        return Err(());
     }
 
     // Select NDEF Tag Application v2.0 (D2760000850101) or v1.0 (D2760000850100).
@@ -754,7 +911,13 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
                 .ok()
                 .filter(|r| apdu_ok(r).is_some())
         });
-    selected?;
+    if selected.is_none() {
+        return Ok(None);
+    }
+    if stopped() {
+        backend.set_field(false);
+        return Err(());
+    }
 
     let sel_cc_v2 = [0x00, 0xA4, 0x00, 0x0C, 0x02, 0xE1, 0x03];
     let sel_cc_v1 = [0x00, 0xA4, 0x00, 0x00, 0x02, 0xE1, 0x03];
@@ -768,12 +931,16 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
                 .ok()
                 .filter(|r| apdu_ok(r).is_some())
         });
-    cc_ok?;
+    if cc_ok.is_none() {
+        return Ok(None);
+    }
 
-    let cc_resp = backend
-        .isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, 0x0F])
-        .ok()?;
-    let cc = apdu_ok(&cc_resp).filter(|b| b.len() >= 15)?;
+    let Ok(cc_resp) = backend.isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, 0x0F]) else {
+        return Ok(None);
+    };
+    let Some(cc) = apdu_ok(&cc_resp).filter(|b| b.len() >= 15) else {
+        return Ok(None);
+    };
     let mle = usize::from(u16::from_be_bytes([cc[3], cc[4]])).clamp(16, 240);
 
     let (fid, max_ndef, write_acc, len_bytes) = match (cc[7], cc[8]) {
@@ -784,10 +951,14 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
             2usize,
         ),
         (0x06, 0x08) => {
-            let ext_resp = backend
-                .isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, 0x11])
-                .ok()?;
-            let ext = apdu_ok(&ext_resp).filter(|b| b.len() >= 17)?;
+            let Ok(ext_resp) =
+                backend.isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, 0x11])
+            else {
+                return Ok(None);
+            };
+            let Some(ext) = apdu_ok(&ext_resp).filter(|b| b.len() >= 17) else {
+                return Ok(None);
+            };
             (
                 [ext[9], ext[10]],
                 u32::from_be_bytes([ext[11], ext[12], ext[13], ext[14]]) as usize,
@@ -795,10 +966,10 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
                 4usize,
             )
         }
-        _ => return None,
+        _ => return Ok(None),
     };
     if fid == [0x00, 0x00] || fid == [0xFF, 0xFF] || max_ndef == 0 {
-        return None;
+        return Ok(None);
     }
 
     let sel_ndef_v2 = [0x00, 0xA4, 0x00, 0x0C, 0x02, fid[0], fid[1]];
@@ -813,12 +984,18 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
                 .ok()
                 .filter(|r| apdu_ok(r).is_some())
         });
-    ndef_sel?;
+    if ndef_sel.is_none() {
+        return Ok(None);
+    }
 
-    let hdr_resp = backend
-        .isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, len_bytes as u8])
-        .ok()?;
-    let hdr = apdu_ok(&hdr_resp).filter(|b| b.len() == len_bytes)?;
+    let Ok(hdr_resp) =
+        backend.isodep_transceive(proto, iso, &[0x00, 0xB0, 0x00, 0x00, len_bytes as u8])
+    else {
+        return Ok(None);
+    };
+    let Some(hdr) = apdu_ok(&hdr_resp).filter(|b| b.len() == len_bytes) else {
+        return Ok(None);
+    };
     let raw_nlen = if len_bytes == 2 {
         usize::from(u16::from_be_bytes([hdr[0], hdr[1]]))
     } else {
@@ -827,27 +1004,56 @@ pub fn read_type4_ndef_on<B: NfcBackend>(
     let nlen = raw_nlen.min(max_ndef).min(MAX_TYPE4_NDEF_BYTES);
     let mut ndef_bytes = Vec::with_capacity(nlen);
     let mut offset = len_bytes;
+    on_event(ReadEvent::Progress(ReadProgress {
+        card_type: card_type.to_string(),
+        done: 0,
+        total: nlen,
+        unit: "B",
+    }));
     while ndef_bytes.len() < nlen {
-        if passive_enabled() {
+        if stopped() {
             backend.set_field(false);
-            return None;
+            return Err(());
         }
         let ask = (nlen - ndef_bytes.len()).min(mle);
         let [off_hi, off_lo] = (offset as u16).to_be_bytes();
-        let chunk_resp = backend
-            .isodep_transceive(proto, iso, &[0x00, 0xB0, off_hi, off_lo, ask as u8])
-            .ok()?;
-        let chunk = apdu_ok(&chunk_resp).filter(|b| !b.is_empty())?;
+        let Ok(chunk_resp) =
+            backend.isodep_transceive(proto, iso, &[0x00, 0xB0, off_hi, off_lo, ask as u8])
+        else {
+            return Ok(None);
+        };
+        let Some(chunk) = apdu_ok(&chunk_resp).filter(|b| !b.is_empty()) else {
+            return Ok(None);
+        };
         let take = chunk.len().min(nlen - ndef_bytes.len());
         ndef_bytes.extend_from_slice(&chunk[..take]);
         offset += take;
+        on_event(ReadEvent::Progress(ReadProgress {
+            card_type: card_type.to_string(),
+            done: ndef_bytes.len(),
+            total: nlen,
+            unit: "B",
+        }));
     }
 
-    Some((ndef_bytes, write_acc != 0x00))
+    Ok(Some((ndef_bytes, write_acc != 0x00)))
 }
 
 pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
-    if passive_enabled() {
+    poll_nfc_a_with_progress(backend, &|| false, &mut |_| {})
+}
+
+pub fn poll_nfc_a_with_progress<B, A, F>(
+    backend: &mut B,
+    abort: &A,
+    on_event: &mut F,
+) -> Option<NfcTag>
+where
+    B: NfcBackend,
+    A: Fn() -> bool,
+    F: FnMut(ReadEvent),
+{
+    if abort() || passive_enabled() {
         backend.set_field(false);
         return None;
     }
@@ -857,37 +1063,56 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
     };
 
     if sel.sak == 0x00 {
-        return Some(read_type2_tag(backend, sel));
+        return read_type2_tag(backend, sel, abort, on_event);
     }
 
     if (sel.sak & 0x20) != 0 {
+        let card_type = classify_nfc_a(sel.atqa, sel.sak, None);
+        on_event(ReadEvent::Progress(ReadProgress {
+            card_type: card_type.clone(),
+            done: 0,
+            total: 0,
+            unit: "B",
+        }));
         if let Ok((ats, mut iso)) = backend.rats() {
-            if let Some((ndef_raw, ro)) = read_type4_ndef_on(backend, NfcProtocol::NfcA, &mut iso) {
-                backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
-                backend.halt_nfc_a();
-                backend.set_field(false);
-                let ndef = parse_ndef_records(&ndef_raw);
-                let security = Some(if ro {
-                    "Type 4 Read-Only".into()
-                } else {
-                    "Type 4 R/W".into()
-                });
-                return Some(NfcTag {
-                    protocol: NfcProtocol::NfcA,
-                    card_type: classify_nfc_a(sel.atqa, sel.sak, None),
-                    uid: sel.uid,
-                    atqa: Some(sel.atqa),
-                    sak: Some(sel.sak),
-                    ndef,
-                    ndef_raw,
-                    ats: Some(ats),
-                    security,
-                    ..Default::default()
-                });
+            match read_type4_ndef_with_progress(
+                backend,
+                NfcProtocol::NfcA,
+                &mut iso,
+                &card_type,
+                abort,
+                on_event,
+            ) {
+                Err(()) => return None,
+                Ok(Some((ndef_raw, ro))) => {
+                    backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
+                    backend.halt_nfc_a();
+                    backend.set_field(false);
+                    let ndef = parse_ndef_records(&ndef_raw);
+                    let security = Some(if ro {
+                        "Type 4 Read-Only".into()
+                    } else {
+                        "Type 4 R/W".into()
+                    });
+                    return Some(NfcTag {
+                        protocol: NfcProtocol::NfcA,
+                        card_type,
+                        uid: sel.uid,
+                        atqa: Some(sel.atqa),
+                        sak: Some(sel.sak),
+                        ndef,
+                        ndef_raw,
+                        ats: Some(ats),
+                        security,
+                        ..Default::default()
+                    });
+                }
+                Ok(None) => {}
             }
             backend.isodep_deselect_cid(NfcProtocol::NfcA, iso.cid);
             if matches!(sel.sak, 0x28 | 0x38) && reselect_a(backend, &sel.uid) {
-                let mut mfc_tag = triage_mifare_classic(backend, sel);
+                let mut mfc_tag =
+                    triage_mifare_classic_with_progress(backend, sel, abort, on_event)?;
                 mfc_tag.ats = Some(ats);
                 return Some(mfc_tag);
             }
@@ -895,7 +1120,7 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
             backend.set_field(false);
             return Some(NfcTag {
                 protocol: NfcProtocol::NfcA,
-                card_type: classify_nfc_a(sel.atqa, sel.sak, None),
+                card_type,
                 uid: sel.uid,
                 atqa: Some(sel.atqa),
                 sak: Some(sel.sak),
@@ -907,7 +1132,7 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
     }
 
     if mfc_geometry_for_sak(sel.sak).is_some() {
-        return Some(triage_mifare_classic(backend, sel));
+        return triage_mifare_classic_with_progress(backend, sel, abort, on_event);
     }
 
     backend.halt_nfc_a();
@@ -924,7 +1149,20 @@ pub fn poll_nfc_a_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
 }
 
 pub fn poll_nfc_b_isodep_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
-    if passive_enabled() {
+    poll_nfc_b_isodep_with_progress(backend, &|| false, &mut |_| {})
+}
+
+pub fn poll_nfc_b_isodep_with_progress<B, A, F>(
+    backend: &mut B,
+    abort: &A,
+    on_event: &mut F,
+) -> Option<NfcTag>
+where
+    B: NfcBackend,
+    A: Fn() -> bool,
+    F: FnMut(ReadEvent),
+{
+    if abort() || passive_enabled() {
         backend.set_field(false);
         return None;
     }
@@ -932,23 +1170,35 @@ pub fn poll_nfc_b_isodep_on<B: NfcBackend>(backend: &mut B) -> Option<NfcTag> {
         backend.set_field(false);
         return None;
     };
+    on_event(ReadEvent::Progress(ReadProgress {
+        card_type: "ISO14443-4B".into(),
+        done: 0,
+        total: 0,
+        unit: "B",
+    }));
     let pupi = [sel_b.atqb[1], sel_b.atqb[2], sel_b.atqb[3], sel_b.atqb[4]];
     let app_data = [sel_b.atqb[5], sel_b.atqb[6], sel_b.atqb[7], sel_b.atqb[8]];
     let prot_info = [sel_b.atqb[9], sel_b.atqb[10], sel_b.atqb[11]];
 
-    let (ndef_raw, security) =
-        if let Some((raw, ro)) = read_type4_ndef_on(backend, NfcProtocol::NfcB, &mut sel_b.isodep) {
-            (
-                raw,
-                Some(if ro {
-                    "Type 4B Read-Only".into()
-                } else {
-                    "Type 4B R/W".into()
-                }),
-            )
-        } else {
-            (Vec::new(), Some("ISO-DEP 4B (no NDEF app)".into()))
-        };
+    let (ndef_raw, security) = match read_type4_ndef_with_progress(
+        backend,
+        NfcProtocol::NfcB,
+        &mut sel_b.isodep,
+        "ISO14443-4B",
+        abort,
+        on_event,
+    ) {
+        Err(()) => return None,
+        Ok(Some((raw, ro))) => (
+            raw,
+            Some(if ro {
+                "Type 4B Read-Only".into()
+            } else {
+                "Type 4B R/W".into()
+            }),
+        ),
+        Ok(None) => (Vec::new(), Some("ISO-DEP 4B (no NDEF app)".into())),
+    };
     backend.isodep_deselect_cid(NfcProtocol::NfcB, sel_b.isodep.cid);
     backend.set_field(false);
     let ndef = parse_ndef_records(&ndef_raw);
@@ -1339,5 +1589,67 @@ mod tests {
             smartcard.ats.as_deref(),
             Some(&[0x06, 0x75, 0x77, 0x81, 0x02, 0x80][..])
         );
+    }
+
+    #[test]
+    fn mifare_classic_progress_counts_sectors_and_aborts_or_detects_lost_card() {
+        use std::cell::Cell;
+
+        let _g = crate::ENV_LOCK.lock().unwrap();
+        std::env::remove_var("CZ_STEALTH");
+
+        let uid = vec![0xDE, 0xAD, 0xBE, 0xEF];
+        let vcard = VirtualMfcCard::new_1k(&uid);
+        let mut backend = MockNfcBackend {
+            nfc_a: Some(SelectedNfcA {
+                atqa: [0x04, 0x00],
+                sak: 0x08,
+                uid: uid.clone(),
+            }),
+            mfc: Some(vcard.clone()),
+            ..Default::default()
+        };
+
+        let mut events = Vec::new();
+        let tag =
+            poll_nfc_a_with_progress(&mut backend, &|| false, &mut |ev| events.push(ev)).unwrap();
+        assert_eq!(tag.sectors_read, 16);
+        assert_eq!(
+            events.first(),
+            Some(&ReadEvent::Progress(ReadProgress {
+                card_type: "MIFARE Classic 1K".into(),
+                done: 0,
+                total: 16,
+                unit: "sec",
+            }))
+        );
+        assert_eq!(
+            events.last(),
+            Some(&ReadEvent::Progress(ReadProgress {
+                card_type: "MIFARE Classic 1K".into(),
+                done: 16,
+                total: 16,
+                unit: "sec",
+            }))
+        );
+
+        let steps = Cell::new(0usize);
+        let mut backend_abort = MockNfcBackend {
+            nfc_a: Some(SelectedNfcA {
+                atqa: [0x04, 0x00],
+                sak: 0x08,
+                uid,
+            }),
+            mfc: Some(vcard),
+            ..Default::default()
+        };
+        let aborted = poll_nfc_a_with_progress(
+            &mut backend_abort,
+            &|| steps.get() >= 4,
+            &mut |_| steps.set(steps.get() + 1),
+        );
+        assert!(aborted.is_none());
+        assert!(!backend_abort.field_active());
+        assert_eq!(steps.get(), 4);
     }
 }

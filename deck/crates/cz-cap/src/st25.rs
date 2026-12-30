@@ -1773,8 +1773,20 @@ impl St25 {
     }
 
     pub fn poll_nfc_b(&mut self) -> Option<NfcTag> {
-        if let Some(tag) = crate::nfc_deep::poll_nfc_b_isodep_on(self) {
+        self.poll_nfc_b_with_progress(&|| false, &mut |_| {})
+    }
+
+    fn poll_nfc_b_with_progress<A, F>(&mut self, abort: &A, on_event: &mut F) -> Option<NfcTag>
+    where
+        A: Fn() -> bool,
+        F: FnMut(crate::nfc_deep::ReadEvent),
+    {
+        if let Some(tag) = crate::nfc_deep::poll_nfc_b_isodep_with_progress(self, abort, on_event) {
             return Some(tag);
+        }
+        if abort() || passive_enabled() {
+            self.field_off();
+            return None;
         }
         self.configure_nfc_b();
         if !self.field_on() {
@@ -1871,6 +1883,43 @@ impl St25 {
             found.push(t);
         }
         found
+    }
+
+    pub fn poll_first_with_progress<A, F>(
+        &mut self,
+        abort: &A,
+        on_event: &mut F,
+    ) -> Option<NfcTag>
+    where
+        A: Fn() -> bool,
+        F: FnMut(crate::nfc_deep::ReadEvent),
+    {
+        if abort() || passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        if let Some(t) = crate::nfc_deep::poll_nfc_a_with_progress(self, abort, on_event) {
+            return Some(t);
+        }
+        if abort() || passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        if let Some(t) = self.poll_nfc_b_with_progress(abort, on_event) {
+            return Some(t);
+        }
+        if abort() || passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        if let Some(t) = self.poll_nfc_f() {
+            return Some(t);
+        }
+        if abort() || passive_enabled() {
+            self.field_off();
+            return None;
+        }
+        self.poll_nfc_v()
     }
 
     pub fn listen_start_a(&mut self, id7: bool, pt: &[u8; 15]) -> bool {

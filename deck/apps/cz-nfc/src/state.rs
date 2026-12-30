@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use cz_cap::emulate::{as_type4, memory_text, padded, Mode, Stats};
 use cz_cap::loot::{LootDir, StorageMode};
+use cz_cap::nfc_deep::ReadProgress;
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
 };
@@ -317,6 +318,7 @@ pub struct Model {
     pub passive: bool,
     pub preflight: PreflightCheck,
     pub polling: bool,
+    pub reading: Option<ReadProgress>,
     pub emulating: bool,
     pub bridging: bool,
     pub bridge_pty: String,
@@ -337,6 +339,7 @@ pub struct Model {
     pub toast: String,
     pub logs: VecDeque<String>,
     pub home_nav: ListNav,
+    pub read_nav: ListNav,
     pub saved_nav: ListNav,
     pub summary_nav: ListNav,
     pub emul_nav: ListNav,
@@ -350,6 +353,8 @@ impl Model {
     pub fn new(demo: bool, preflight: PreflightCheck, loot: Option<LootDir>) -> Self {
         let mut home_nav = ListNav::table();
         home_nav.set_len(4);
+        let mut read_nav = ListNav::detail();
+        read_nav.set_len(3);
         let mut pre_nav = ListNav::detail();
         pre_nav.set_len(3);
         let mut help_nav = ListNav::detail();
@@ -368,6 +373,7 @@ impl Model {
             passive: false,
             preflight,
             polling: false,
+            reading: None,
             emulating: false,
             bridging: false,
             bridge_pty: cz_cap::pn532::DEFAULT_PTY_PATH.into(),
@@ -387,6 +393,7 @@ impl Model {
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             home_nav,
+            read_nav,
             saved_nav: ListNav::table(),
             summary_nav: ListNav::detail(),
             emul_nav: ListNav::detail(),
@@ -450,6 +457,7 @@ impl Model {
         self.toast = "Stopped: Passive ON".into();
         let mut eff = Vec::new();
         if std::mem::take(&mut self.polling) {
+            self.reading = None;
             eff.push(Effect::StopPoll);
         }
         if std::mem::take(&mut self.emulating) {
@@ -478,6 +486,7 @@ impl Model {
             return Vec::new();
         }
         self.polling = true;
+        self.reading = None;
         if self.stack.current() == View::TagSummary {
             self.stack
                 .replace_in_place(View::TagSummary, View::ReadWait);
@@ -487,7 +496,23 @@ impl Model {
         vec![Effect::StartPoll]
     }
 
+    pub fn set_reading(&mut self, progress: Option<ReadProgress>) {
+        if self.polling {
+            self.reading = progress;
+        } else {
+            self.reading = None;
+        }
+    }
+
+    pub fn note_card_lost(&mut self) {
+        self.reading = None;
+        if self.polling && self.stack.current() == View::ReadWait {
+            self.toast = "Card moved, hold still".into();
+        }
+    }
+
     pub fn record_tag(&mut self, tag: NfcTag) {
+        self.reading = None;
         let uid = plain_uid(&tag);
         self.push_log(format!("{} {uid}", tag.card_type));
         if let Some(pos) = self
@@ -672,6 +697,7 @@ impl Model {
             return Vec::new();
         }
         self.polling = false;
+        self.reading = None;
         self.emul_target = Some(tag.clone());
         self.emulating = true;
         self.emul_type4 = false;
@@ -825,6 +851,7 @@ impl Model {
             return Vec::new();
         }
         self.polling = false;
+        self.reading = None;
         self.emulating = false;
         self.bridging = true;
         let next = if self.demo {
@@ -876,6 +903,7 @@ impl Model {
             match leaving {
                 View::ReadWait if self.polling => {
                     self.polling = false;
+                    self.reading = None;
                     vec![Effect::StopPoll]
                 }
                 View::Emulate if self.emulating => {
@@ -940,6 +968,7 @@ impl Model {
                 DeckKey::Enter | DeckKey::Soft(4) => {
                     if self.polling {
                         self.polling = false;
+                        self.reading = None;
                         vec![Effect::StopPoll]
                     } else {
                         self.start_read()
@@ -1243,31 +1272,45 @@ impl Model {
                 }
             }
             View::ReadWait => {
-                let items = vec![
-                    Kv::new(
-                        "Prompt",
-                        if self.polling {
-                            "Hold tag against top of Cap..."
+                let reading = self.reading.as_ref().filter(|_| self.polling);
+                let heading = if reading.is_some() {
+                    "Reading Card"
+                } else {
+                    "Waiting for Tag"
+                };
+                let items = if let Some(prog) = reading {
+                    vec![
+                        Kv::new("Prompt", "Keep card still, reading...").tone(Tone::Warn),
+                        Kv::new("Card", fit_px(&prog.summary(), 232)).tone(Tone::Ok),
+                        Kv::new("Field", "Active pulse (13.56 MHz)").tone(Tone::Ok),
+                    ]
+                } else {
+                    vec![
+                        Kv::new(
+                            "Prompt",
+                            if self.polling {
+                                "Hold tag against top of Cap..."
+                            } else {
+                                "Scanner paused"
+                            },
+                        )
+                        .tone(if self.polling {
+                            Tone::Accent
                         } else {
-                            "Scanner paused"
-                        },
-                    )
-                    .tone(if self.polling {
-                        Tone::Accent
-                    } else {
-                        Tone::Dim
-                    }),
-                    Kv::new(
-                        "Field",
-                        if self.polling {
-                            "Active pulse (13.56 MHz)"
-                        } else {
-                            "Off"
-                        },
-                    )
-                    .tone(if self.polling { Tone::Ok } else { Tone::Dim }),
-                    Kv::new("Supports", "NTAG, MIFARE, FeliCa, ISO tags"),
-                ];
+                            Tone::Dim
+                        }),
+                        Kv::new(
+                            "Field",
+                            if self.polling {
+                                "Active pulse (13.56 MHz)"
+                            } else {
+                                "Off"
+                            },
+                        )
+                        .tone(if self.polling { Tone::Ok } else { Tone::Dim }),
+                        Kv::new("Supports", "NTAG, MIFARE, FeliCa, ISO tags"),
+                    ]
+                };
                 Screen {
                     title: "Read Tag".into(),
                     chips,
@@ -1285,7 +1328,7 @@ impl Model {
                     busy: self.polling,
                     toast: self.toast.clone(),
                     body: Body::Detail(
-                        Detail::windowed("Waiting for Tag", &self.summary_nav, &items).key_w(60),
+                        Detail::windowed(heading, &self.read_nav, &items).key_w(60),
                     ),
                     ..Default::default()
                 }
@@ -2167,5 +2210,45 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(plain_content_summary(&uid_only), "No data (UID only)");
+    }
+
+    #[test]
+    fn read_wait_shows_keep_still_progress_without_dashes_and_resets_when_paused() {
+        let mut m = ready_model();
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StartPoll]);
+        assert_eq!(m.view(), View::ReadWait);
+        assert!(m.render().text().contains("Waiting for Tag"));
+
+        m.set_reading(Some(ReadProgress {
+            card_type: "MIFARE Classic 1K".into(),
+            done: 6,
+            total: 16,
+            unit: "sec",
+        }));
+        let reading_txt = m.render().text();
+        assert!(reading_txt.contains("Reading Card"), "{reading_txt}");
+        assert!(
+            reading_txt.contains("Keep card still, reading..."),
+            "{reading_txt}"
+        );
+        assert!(
+            reading_txt.contains("MIFARE Classic 1K (6/16 sec)"),
+            "{reading_txt}"
+        );
+
+        m.note_card_lost();
+        assert!(m.reading.is_none());
+        assert_eq!(m.toast, "Card moved, hold still");
+        assert!(m.render().text().contains("Waiting for Tag"));
+
+        m.set_reading(Some(ReadProgress {
+            card_type: "NTAG216".into(),
+            done: 64,
+            total: 231,
+            unit: "pages",
+        }));
+        assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StopPoll]);
+        assert!(m.reading.is_none());
+        assert!(m.render().text().contains("Scanner paused"));
     }
 }
