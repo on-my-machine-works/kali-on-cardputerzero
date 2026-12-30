@@ -24,3 +24,27 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.dev.build-override]
+debug = 0
+strip = "symbols"
+
+[profile.release.build-override]
+debug = 0
+
+[profile.dev-opt]
+inherits = "dev"
+opt-level = 1
+debug = 0
+incremental = true
+lto = "off"
+codegen-units = 16
+panic = "abort"

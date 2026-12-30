@@ -27,3 +27,18 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.dev.build-override]
+debug = 0
+strip = "symbols"
+
+[profile.release.build-override]
+debug = 0

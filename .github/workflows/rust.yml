@@ -11,6 +11,7 @@ on:
     branches: ['**']
     tags-ignore: ['**']
     paths:
+      - '.cargo/**'
       - 'shell/**'
       - 'deck/**'
       - 'emulation/**'
@@ -20,11 +21,12 @@ on:
       - 'scripts/ci/check_crate_notices.py'
       - 'scripts/tests/data/cz-tunnel/**'
       - 'scripts/tests/test_cz_tunnel*.py'
-      - 'scripts/tests/tunnel_program.py'
+      - 'scripts/tests/sys_program.py'
       - 'src/**'
       - '.github/workflows/rust.yml'
   pull_request:
     paths:
+      - '.cargo/**'
       - 'shell/**'
       - 'deck/**'
       - 'emulation/**'
@@ -34,7 +36,7 @@ on:
       - 'scripts/ci/check_crate_notices.py'
       - 'scripts/tests/data/cz-tunnel/**'
       - 'scripts/tests/test_cz_tunnel*.py'
-      - 'scripts/tests/tunnel_program.py'
+      - 'scripts/tests/sys_program.py'
       - 'src/**'
       - '.github/workflows/rust.yml'
   workflow_dispatch:
@@ -146,8 +148,6 @@ jobs:
       - name: License notices list every crate
         run: python3 -I scripts/ci/check_crate_notices.py deck
 
-      # Run from the repo root, as the release build does: deck/.cargo/config.toml
-      # sets a cross linker meant for x86_64 hosts, which a native arm64 runner lacks.
       - name: Tests (recorded fixtures)
         run: CZ_FIXTURE_DIR="$PWD/deck/fixtures" cargo test --manifest-path deck/Cargo.toml --workspace --locked
 

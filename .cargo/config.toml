@@ -1,3 +1,5 @@
+# Shared by native ARM64 checks from the repository root and all three workspaces.
+# Cross builds select their linker in scripts/build-cz-shell.sh.
 [target.aarch64-unknown-linux-gnu]
 # Broadcom RP3A0 (BCM2710A1 Cortex-A53) exposes ONLY: fp asimd evtstrm crc32 cpuid.
 # LLVM's generic cortex-a53 target enables optional ARMv8 Crypto (+aes/+pmull/+sha2) by
