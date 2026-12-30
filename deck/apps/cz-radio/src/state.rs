@@ -1682,18 +1682,22 @@ impl Model {
                 )
             }
             View::Audio => {
+                let native = self.hw.tools.librtlsdr;
                 let items = self.audio_cfg.detail_items(
                     self.can_play_audio(),
                     self.running == Some(Preset::Audio),
                     self.hw.tools.rtl_fm,
+                    native,
                     self.last_error.as_deref(),
                 );
                 let mut nav = self.audio_nav;
                 nav.set_len(items.len());
-                let heading = match self.audio_cfg.output {
-                    AudioOutput::Headphones => "RTL-SDR 48 kHz -> pw-cat | Out: Headphones",
-                    AudioOutput::Speaker => "RTL-SDR 48 kHz -> pw-cat | Out: SPEAKER",
+                let rate_khz = self.audio_cfg.demod.active_pcm_rate_hz(native) / 1_000;
+                let out_label = match self.audio_cfg.output {
+                    AudioOutput::Headphones => "Headphones",
+                    AudioOutput::Speaker => "SPEAKER",
                 };
+                let heading = format!("RTL-SDR {rate_khz} kHz -> pw-cat | Out: {out_label}");
                 (
                     "Audio RX".into(),
                     Body::Detail(Detail::windowed(heading, &nav, &items).key_w(58)),
@@ -1789,6 +1793,7 @@ mod tests {
                 rtl_power: true,
                 rtl_fm: true,
                 rtl_tcp: true,
+                librtlsdr: true,
             },
         }
     }
@@ -2280,5 +2285,39 @@ mod tests {
         let rendered = m.render().text();
         assert!(rendered.contains("RTL-SDR 48 kHz -> pw-cat"), "{rendered}");
         assert!(rendered.contains("9.0 dB"), "{rendered}");
+    }
+
+    #[test]
+    fn fallback_am_and_nbfm_report_24000_hz_while_wbfm_and_native_report_48000_hz() {
+        let mut m = ready_model();
+        m.view = View::Audio;
+        m.headphones = Some(true);
+        m.hw.tools.librtlsdr = false;
+        let mut out = Vec::new();
+
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Audio));
+        let wbfm_txt = m.render().text();
+        assert!(wbfm_txt.contains("RTL-SDR 48 kHz -> pw-cat"), "{wbfm_txt}");
+        assert!(wbfm_txt.contains("LIVE 48000 Hz s16le"), "{wbfm_txt}");
+
+        for demod in [
+            AudioDemod::AirbandAm,
+            AudioDemod::VhfNbfm,
+            AudioDemod::UhfNbfm,
+        ] {
+            m.audio_cfg = m.audio_cfg.with_demod(demod);
+            let txt = m.render().text();
+            assert!(txt.contains("RTL-SDR 24 kHz -> pw-cat"), "{demod:?}: {txt}");
+            assert!(txt.contains("LIVE 24000 Hz s16le"), "{demod:?}: {txt}");
+        }
+
+        m.hw.tools.librtlsdr = true;
+        for demod in AudioDemod::ALL {
+            m.audio_cfg = m.audio_cfg.with_demod(demod);
+            let txt = m.render().text();
+            assert!(txt.contains("RTL-SDR 48 kHz -> pw-cat"), "{demod:?}: {txt}");
+            assert!(txt.contains("LIVE 48000 Hz s16le"), "{demod:?}: {txt}");
+        }
     }
 }

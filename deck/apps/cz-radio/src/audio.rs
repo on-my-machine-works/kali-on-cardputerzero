@@ -180,6 +180,14 @@ impl AudioDemod {
         }
     }
 
+    pub fn active_pcm_rate_hz(self, native_librtlsdr: bool) -> u32 {
+        if native_librtlsdr {
+            AUDIO_RATE_HZ
+        } else {
+            self.fallback_pcm_rate_hz()
+        }
+    }
+
     pub fn rtl_fm_mod_flag(self) -> &'static str {
         match self {
             Self::Wbfm => "wbfm",
@@ -362,6 +370,7 @@ impl AudioConfig {
         ready: Result<(), &str>,
         running: bool,
         audio_backend_ok: bool,
+        native_librtlsdr: bool,
         last_err: Option<&str>,
     ) -> Vec<Kv> {
         let step_khz = self.demod.step_hz() as f64 / 1_000.0;
@@ -381,6 +390,7 @@ impl AudioConfig {
                 (format!("{} ({state})", self.output.label()), tone)
             }
         };
+        let rate_hz = self.demod.active_pcm_rate_hz(native_librtlsdr);
         let status = if let Some(err) = last_err {
             (err.to_string(), Tone::Bad)
         } else if !audio_backend_ok {
@@ -388,7 +398,7 @@ impl AudioConfig {
         } else if running {
             (
                 format!(
-                    "LIVE {AUDIO_RATE_HZ} Hz s16le @ {vol}% ({})",
+                    "LIVE {rate_hz} Hz s16le @ {vol}% ({})",
                     self.output.short_tag()
                 ),
                 Tone::Ok,

@@ -54,6 +54,8 @@ pub struct ToolBins {
     pub rtl_power: bool,
     pub rtl_fm: bool,
     pub rtl_tcp: bool,
+    #[serde(default)]
+    pub librtlsdr: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +336,16 @@ pub fn discover_tools() -> ToolBins {
                     rtl_power: true,
                     rtl_fm: true,
                     rtl_tcp: true,
+                    librtlsdr: true,
+                };
+            }
+            "fallback" | "rtl_fm" => {
+                return ToolBins {
+                    rtl_433: true,
+                    rtl_power: true,
+                    rtl_fm: true,
+                    rtl_tcp: true,
+                    librtlsdr: false,
                 };
             }
             "none" | "0" | "off" | "false" => {
@@ -348,13 +360,16 @@ pub fn discover_tools() -> ToolBins {
             rtl_power: true,
             rtl_fm: true,
             rtl_tcp: true,
+            librtlsdr: true,
         };
     }
+    let librtlsdr = crate::rtlsdr::is_available();
     ToolBins {
         rtl_433: bin_in_path("rtl_433"),
         rtl_power: bin_in_path("rtl_power"),
-        rtl_fm: bin_in_path("rtl_fm") || crate::rtlsdr::is_available(),
+        rtl_fm: bin_in_path("rtl_fm") || librtlsdr,
         rtl_tcp: bin_in_path("rtl_tcp"),
+        librtlsdr,
     }
 }
 
