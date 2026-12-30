@@ -965,6 +965,43 @@ fn desktop_never_serves_the_native_vnc_password() {
     assert!(status.contains("404"), "{status}");
 }
 
+#[test]
+fn serves_licensed_xterm_scripts_and_handles_missing_assets_cleanly() {
+    let view = view();
+    for path in ["/terminal/xterm.js", "/terminal/addon-fit.js"] {
+        let (st, body) = request(view.addr(), &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        assert!(st.contains("200"), "{path}: {st}");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with("/* ") && text.contains("MIT"), "{path} missing license header");
+    }
+    let (novnc_st, novnc_body) =
+        request(view.addr(), "GET /novnc-1.6.0/core/rfb.js HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(novnc_st.contains("200") && !novnc_body.is_empty(), "{novnc_st}");
+
+    let empty = std::env::temp_dir().join(format!("cz-missing-kvm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&empty);
+    std::fs::create_dir_all(&empty).unwrap();
+    let missing_view = RemoteView::bind("127.0.0.1:0", empty.clone()).expect("bind empty assets");
+    for page in ["/", "/apps", "/desktop", "/terminal"] {
+        let (st, _) =
+            request(missing_view.addr(), &format!("GET {page} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        assert!(st.contains("503"), "{page} should 503 when asset is missing: {st}");
+    }
+    for sub in [
+        "/remote.js",
+        "/terminal/xterm.js",
+        "/terminal/addon-fit.js",
+        "/terminal/xterm.css",
+        "/novnc-1.6.0/core/rfb.js",
+    ] {
+        let (st, _) =
+            request(missing_view.addr(), &format!("GET {sub} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        assert!(st.contains("404"), "{sub} should 404 when asset is missing: {st}");
+    }
+    drop(missing_view);
+    let _ = std::fs::remove_dir_all(&empty);
+}
+
 fn request_with_headers(addr: std::net::SocketAddr, req: &str) -> (String, String, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream.write_all(req.as_bytes()).expect("write");

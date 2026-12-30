@@ -5165,7 +5165,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
     #[cfg(feature = "remote")]
     let assets_dir: std::path::PathBuf = assets
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "crates/flipper-ui/assets/remote".into());
+        .unwrap_or_else(|| "/usr/share/czctl/assets/remote".into());
     #[cfg(feature = "remote")]
     let mut web = match remote.clone() {
         Some(addr) => {

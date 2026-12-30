@@ -624,14 +624,66 @@ fn accept_loop(
     }
 }
 
-/// The Terminal page. In LAN mode it says how to connect, as the shell is USB only.
-fn terminal_page(usb_only: bool) -> std::borrow::Cow<'static, str> {
-    let page = include_str!("terminal.html");
-    if usb_only {
-        page.into()
-    } else {
-        page.replacen("data-mode=\"usb\"", "data-mode=\"lan\"", 1).into()
+const SYSTEM_ASSETS_DIR: &str = "/usr/share/czctl/assets/remote";
+const ASSETS_ENV: &str = "CZ_REMOTE_ASSETS_DIR";
+
+pub(super) fn resolve_assets_dir(assets: &std::path::Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os(ASSETS_ENV).filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
     }
+    if !assets.as_os_str().is_empty() && assets.is_dir() {
+        return assets.to_path_buf();
+    }
+    let system = std::path::Path::new(SYSTEM_ASSETS_DIR);
+    if system.is_dir() {
+        return system.to_path_buf();
+    }
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote")
+}
+
+fn read_remote_asset(assets: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
+    let safe = !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.split('/').any(|part| part.is_empty() || part == "." || part == "..");
+    if !safe {
+        return None;
+    }
+    std::fs::read(resolve_assets_dir(assets).join(rel)).ok()
+}
+
+fn read_remote_text(assets: &std::path::Path, rel: &str) -> Option<String> {
+    String::from_utf8(read_remote_asset(assets, rel)?).ok()
+}
+
+fn read_licensed_js(assets: &std::path::Path, license_rel: &str, js_rel: &str) -> Option<Vec<u8>> {
+    let js = read_remote_asset(assets, js_rel)?;
+    let Some(license) = read_remote_text(assets, license_rel) else {
+        return Some(js);
+    };
+    let mut out = Vec::with_capacity(license.len() + js.len() + 8);
+    out.extend_from_slice(b"/* ");
+    out.extend_from_slice(license.as_bytes());
+    out.extend_from_slice(b" */\n");
+    out.extend_from_slice(&js);
+    Some(out)
+}
+
+fn write_asset_page(stream: &mut Wire, assets: &std::path::Path, rel: &str) -> std::io::Result<()> {
+    match read_remote_asset(assets, rel) {
+        Some(html) => write_response(stream, "200 OK", "text/html; charset=utf-8", &html),
+        None => write_response(
+            stream,
+            "503 Service Unavailable",
+            "text/plain; charset=utf-8",
+            b"Web KVM static assets unavailable",
+        ),
+    }
+}
+
+/// The Terminal page. In LAN mode it says how to connect, as the shell is USB only.
+fn terminal_page(assets: &std::path::Path, usb_only: bool) -> Option<String> {
+    let page = read_remote_text(assets, "terminal.html")?;
+    Some(if usb_only { page } else { page.replacen("data-mode=\"usb\"", "data-mode=\"lan\"", 1) })
 }
 
 fn is_usb_or_loopback_peer(addr: std::net::SocketAddr) -> bool {
@@ -871,7 +923,6 @@ fn serve(
         }
 
         if !pac_usb_bypass && !has_valid_cookie(&cookie_hdr, cookie_name, &cfg.session_token) {
-            let login_page = include_str!("login.html");
             if method == "GET"
                 && matches!(
                     path,
@@ -883,12 +934,7 @@ fn serve(
                         | "/terminal"
                 )
             {
-                return write_response(
-                    &mut stream,
-                    "200 OK",
-                    "text/html; charset=utf-8",
-                    login_page.as_bytes(),
-                );
+                return write_asset_page(&mut stream, assets, "login.html");
             }
             return write_response(
                 &mut stream,
@@ -931,20 +977,12 @@ fn serve(
     // on load and nothing renders at all, which looks like the stream being broken
     // rather than a caching problem. A versioned URL cannot be answered from a
     // cache entry for a different version.
-    let shared_js = include_str!("remote.js");
-    let device_page = include_str!("page.html");
-    let apps_page = include_str!("apps.html");
-    let desktop_page = include_str!("desktop.html");
-
     match (method.as_str(), path) {
         // The screen in the device picture is the default view. /device is kept as
         // an alias so older links do not break.
-        ("GET", "/") | ("GET", "/index.html") | ("GET", "/device") => write_response(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            device_page.as_bytes(),
-        ),
+        ("GET", "/") | ("GET", "/index.html") | ("GET", "/device") => {
+            write_asset_page(&mut stream, assets, "page.html")
+        }
         // Shared browser code, so a fix cannot land in one page and not the other.
         //
         // Revalidated, never held: a day-long cache meant a browser kept running
@@ -952,17 +990,19 @@ fn serve(
         // called a function that was not there yet, which reads as a view that
         // never connects. The file is 7KB, so a conditional request costs nothing
         // worth saving. A query string is accepted so an old page still resolves.
-        ("GET", path) if path == "/remote.js" || path.starts_with("/remote.js?") => write_cached(
-            &mut stream,
-            "application/javascript; charset=utf-8",
-            shared_js.as_bytes(),
-            0,
-        ),
+        ("GET", path) if path == "/remote.js" || path.starts_with("/remote.js?") => {
+            match read_remote_asset(assets, "remote.js") {
+                Some(js) => {
+                    write_cached(&mut stream, "application/javascript; charset=utf-8", &js, 0)
+                }
+                None => write_response(&mut stream, "404 Not Found", "text/plain", b"not found"),
+            }
+        }
         // The app manager, as a page: what the device has installed beside what the
         // catalogue offers it. A reader, not a second set of controls; installing is
         // still the panel's business.
         ("GET", "/apps") | ("GET", "/apps.html") => {
-            write_response(&mut stream, "200 OK", "text/html; charset=utf-8", apps_page.as_bytes())
+            write_asset_page(&mut stream, assets, "apps.html")
         }
         // The lists, answered from the same code the panel reads them with, and each on
         // its own: what is installed must not wait for a server.
@@ -1058,12 +1098,17 @@ fn serve(
             }
         }
         ("GET", "/stream") => stream_frames(stream, shared, viewer_id(&target)),
-        ("GET", "/terminal") => write_response(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            terminal_page(auth.is_some_and(|cfg| cfg.usb_only)).as_bytes(),
-        ),
+        ("GET", "/terminal") => match terminal_page(assets, auth.is_some_and(|cfg| cfg.usb_only)) {
+            Some(html) => {
+                write_response(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes())
+            }
+            None => write_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain; charset=utf-8",
+                b"Web KVM static assets unavailable",
+            ),
+        },
         ("GET", "/terminal/ws") => {
             // Require the managed USB listener, which is bound to lo or usb0
             // before listen(). Never trust a source address on the LAN listener.
@@ -1083,41 +1128,25 @@ fn serve(
             let session = target.strip_prefix("/terminal/ws?session=").unwrap_or_default();
             terminal::bridge(stream, reader, &ws_key, session)
         }
-        ("GET", "/terminal/xterm.js") => write_cached(
-            &mut stream,
-            "application/javascript",
-            concat!(
-                "/* ",
-                include_str!("xterm/LICENSE-xterm"),
-                " */\n",
-                include_str!("xterm/xterm.js")
-            )
-            .as_bytes(),
-            0,
-        ),
-        ("GET", "/terminal/addon-fit.js") => write_cached(
-            &mut stream,
-            "application/javascript",
-            concat!(
-                "/* ",
-                include_str!("xterm/LICENSE-addon-fit"),
-                " */\n",
-                include_str!("xterm/addon-fit.js")
-            )
-            .as_bytes(),
-            0,
-        ),
-        ("GET", "/terminal/xterm.css") => {
-            write_cached(&mut stream, "text/css", include_bytes!("xterm/xterm.css"), 0)
+        ("GET", "/terminal/xterm.js") => {
+            match read_licensed_js(assets, "xterm/LICENSE-xterm", "xterm/xterm.js") {
+                Some(js) => write_cached(&mut stream, "application/javascript", &js, 0),
+                None => write_response(&mut stream, "404 Not Found", "text/plain", b"not found"),
+            }
         }
+        ("GET", "/terminal/addon-fit.js") => {
+            match read_licensed_js(assets, "xterm/LICENSE-addon-fit", "xterm/addon-fit.js") {
+                Some(js) => write_cached(&mut stream, "application/javascript", &js, 0),
+                None => write_response(&mut stream, "404 Not Found", "text/plain", b"not found"),
+            }
+        }
+        ("GET", "/terminal/xterm.css") => match read_remote_asset(assets, "xterm/xterm.css") {
+            Some(css) => write_cached(&mut stream, "text/css", &css, 0),
+            None => write_response(&mut stream, "404 Not Found", "text/plain", b"not found"),
+        },
         // The Kali desktop in the browser: the page, noVNC, and the
         // WebSocket that carries noVNC to wayvnc.
-        ("GET", "/desktop") => write_response(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            desktop_page.as_bytes(),
-        ),
+        ("GET", "/desktop") => write_asset_page(&mut stream, assets, "desktop.html"),
         ("GET", "/vnc") if !ws_key.is_empty() => {
             let keyboard =
                 target.split_once('?').is_some_and(|(_, q)| q.split('&').any(|p| p == "kbd=1"));
@@ -1938,10 +1967,29 @@ fn pump(stream: &mut Wire, viewer: &Arc<ViewerQueue>, shared: &Arc<Shared>) -> s
 mod tests {
     #[test]
     fn the_terminal_page_explains_itself_in_lan_mode() {
-        let (usb, lan) = (super::terminal_page(true), super::terminal_page(false));
+        let empty = std::path::Path::new("");
+        let (usb, lan) = (
+            super::terminal_page(empty, true).unwrap(),
+            super::terminal_page(empty, false).unwrap(),
+        );
         assert!(usb.contains("<html lang=\"en\" data-mode=\"usb\">"));
         assert!(lan.contains("<html lang=\"en\" data-mode=\"lan\">"));
         assert!(lan.contains("Terminal works only over USB-C"));
+    }
+
+    #[test]
+    fn missing_static_assets_return_none_without_panicking() {
+        let empty_dir =
+            std::env::temp_dir().join(format!("cz-empty-remote-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty_dir);
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        assert!(super::read_remote_asset(&empty_dir, "page.html").is_none());
+        assert!(
+            super::read_licensed_js(&empty_dir, "xterm/LICENSE-xterm", "xterm/xterm.js").is_none()
+        );
+        assert!(super::terminal_page(&empty_dir, true).is_none());
+        assert!(super::read_remote_asset(std::path::Path::new(""), "../mod.rs").is_none());
+        let _ = std::fs::remove_dir_all(&empty_dir);
     }
 
     #[test]

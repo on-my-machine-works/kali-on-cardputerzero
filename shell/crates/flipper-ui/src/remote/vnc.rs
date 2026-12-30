@@ -98,7 +98,8 @@ pub fn novnc_file(assets: &Path, rel: &str) -> Option<Vec<u8>> {
     if !safe {
         return None;
     }
-    std::fs::read(assets.join(NOVNC_DIR).join(rel)).ok()
+    let root = super::resolve_assets_dir(assets);
+    std::fs::read(root.join(NOVNC_DIR).join(rel)).ok()
 }
 
 /// Ask for the desktop, or say it is no longer wanted. The script runs the
