@@ -62,6 +62,9 @@ pub trait JackControl {
     /// `Speaker` in the settings.
     fn setting(&self) -> bool;
     fn posture(&self) -> Posture;
+    fn fresh_posture(&self) -> Posture {
+        self.posture()
+    }
 
     fn rest(&mut self) {
         self.set_speaker(false);
@@ -151,8 +154,12 @@ pub struct AudioRouteGuard<J: JackControl> {
 
 impl<J: JackControl> AudioRouteGuard<J> {
     pub fn acquire(mut jack: J) -> Result<Self, StreamOutcome> {
-        let output = choose_output(jack.plugged(), jack.setting(), jack.posture())?;
+        let output = choose_output(jack.plugged(), jack.setting(), jack.fresh_posture())?;
         let on = output == AudioOutput::Speaker;
+        if on && jack.fresh_posture() != Posture::Off {
+            jack.rest();
+            return Err(StreamOutcome::RefusedPosture);
+        }
         let set = jack.set_speaker(on) && jack.speaker() == Some(on);
         // From here on, `drop` puts the speaker back.
         let mut guard = Self {
@@ -162,9 +169,12 @@ impl<J: JackControl> AudioRouteGuard<J> {
             drained: true,
         };
         if !set {
+            if on && guard.jack.fresh_posture() != Posture::Off {
+                return Err(StreamOutcome::RefusedPosture);
+            }
             return Err(StreamOutcome::RefusedHardware);
         }
-        if let Some(why) = guard.poll_cutoff() {
+        if let Some(why) = guard.poll_cutoff_with(true) {
             return Err(why);
         }
         guard.drained = false;
@@ -175,24 +185,31 @@ impl<J: JackControl> AudioRouteGuard<J> {
         self.output
     }
 
-    /// Why the sound has to end now, if it does. The speaker is off then: when headphones come
-    /// out, the driver turns it on.
-    pub fn poll_cutoff(&mut self) -> Option<StreamOutcome> {
+    fn poll_cutoff_with(&mut self, fresh: bool) -> Option<StreamOutcome> {
         let plugged = self.jack.plugged() == Some(true);
         let why = if plugged {
             self.was_plugged = true;
             None
         } else if self.was_plugged {
             Some(StreamOutcome::Unplugged)
-        } else if self.jack.posture() != Posture::Off {
-            Some(StreamOutcome::PostureBlocked)
         } else {
-            None
+            let posture = if fresh {
+                self.jack.fresh_posture()
+            } else {
+                self.jack.posture()
+            };
+            (posture != Posture::Off).then_some(StreamOutcome::PostureBlocked)
         };
         if why.is_some() {
             self.jack.set_speaker(false);
         }
         why
+    }
+
+    /// Why the sound has to end now, if it does. The speaker is off then: when headphones come
+    /// out, the driver turns it on.
+    pub fn poll_cutoff(&mut self) -> Option<StreamOutcome> {
+        self.poll_cutoff_with(false)
     }
 
     /// For a caller that already waited `CODEC_DRAIN_WAIT` after the end of the player.
@@ -322,6 +339,10 @@ pub fn play_pcm(
     let chunk_bytes = (2 * rate_hz as usize / 20).max(2);
     let outcome = if player.start().is_err() {
         Outcome::Failed
+    } else if guard.output() == AudioOutput::Speaker && guard.jack.fresh_posture() != Posture::Off {
+        guard.jack.set_speaker(false);
+        player.stop();
+        Outcome::Blocked
     } else {
         started(guard.output());
         let outcome = stream_chunks(&mut guard, player, sound, chunk_bytes, stop);
@@ -424,12 +445,42 @@ pub fn spawn_pw_cat_playback_with_latency(
         .spawn()
 }
 
+#[derive(Default)]
+struct PostureCache {
+    permitted_at: Cell<Option<Instant>>,
+}
+
+impl PostureCache {
+    fn read_fresh(&self) -> Posture {
+        let now = current_posture();
+        if now == Posture::Off && std::env::var_os("CZ_STEALTH").is_none() {
+            self.permitted_at.set(Some(Instant::now()));
+        } else {
+            self.permitted_at.set(None);
+        }
+        now
+    }
+
+    fn read_cached(&self) -> Posture {
+        if std::env::var_os("CZ_STEALTH").is_some() {
+            self.permitted_at.set(None);
+            return current_posture();
+        }
+        if let Some(at) = self.permitted_at.get() {
+            if at.elapsed() < POSTURE_CACHE_TTL {
+                return Posture::Off;
+            }
+        }
+        self.read_fresh()
+    }
+}
+
 /// Only one app at a time. V0.3 has no sensor in the jack, so a file in the runtime folder is
 /// the lock there.
 pub struct Es8389Jack {
     jack: Option<File>,
     _lock_fallback: Option<File>,
-    posture_cache: Cell<Option<(Instant, Posture)>>,
+    posture_cache: PostureCache,
 }
 
 impl Es8389Jack {
@@ -443,7 +494,7 @@ impl Es8389Jack {
                 Ok(Self {
                     jack: Some(jack),
                     _lock_fallback: None,
-                    posture_cache: Cell::new(None),
+                    posture_cache: PostureCache::default(),
                 })
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -466,7 +517,7 @@ impl Es8389Jack {
                 Ok(Self {
                     jack: None,
                     _lock_fallback: Some(lock),
-                    posture_cache: Cell::new(None),
+                    posture_cache: PostureCache::default(),
                 })
             }
             Err(e) => Err(e),
@@ -484,6 +535,10 @@ impl JackControl for Es8389Jack {
     }
 
     fn set_speaker(&mut self, on: bool) -> bool {
+        if on && self.posture_cache.read_fresh() != Posture::Off {
+            let _ = speaker::set_switch(false);
+            return false;
+        }
         speaker::set_switch(on)
     }
 
@@ -492,17 +547,11 @@ impl JackControl for Es8389Jack {
     }
 
     fn posture(&self) -> Posture {
-        if std::env::var_os("CZ_STEALTH").is_some() {
-            return current_posture();
-        }
-        if let Some((at, cached)) = self.posture_cache.get() {
-            if at.elapsed() < POSTURE_CACHE_TTL {
-                return cached;
-            }
-        }
-        let now = current_posture();
-        self.posture_cache.set(Some((Instant::now(), now)));
-        now
+        self.posture_cache.read_cached()
+    }
+
+    fn fresh_posture(&self) -> Posture {
+        self.posture_cache.read_fresh()
     }
 }
 
@@ -849,5 +898,100 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--rate", "48000"]));
         assert!(args.windows(2).any(|w| w == ["--latency", "240ms"]));
         assert!(args.windows(2).any(|w| w == ["--target", SINK]));
+    }
+
+    #[test]
+    fn fresh_posture_read_denies_speaker_immediately_after_sub_20ms_passive_toggle() {
+        struct CachedFileJack {
+            speaker: Option<bool>,
+            switched_on: bool,
+            cache: PostureCache,
+        }
+
+        impl JackControl for CachedFileJack {
+            fn plugged(&mut self) -> Option<bool> {
+                OUT
+            }
+
+            fn speaker(&mut self) -> Option<bool> {
+                self.speaker
+            }
+
+            fn set_speaker(&mut self, on: bool) -> bool {
+                if on && self.cache.read_fresh() != Posture::Off {
+                    self.speaker = Some(false);
+                    return false;
+                }
+                if on {
+                    self.switched_on = true;
+                }
+                self.speaker = Some(on);
+                true
+            }
+
+            fn setting(&self) -> bool {
+                true
+            }
+
+            fn posture(&self) -> Posture {
+                self.cache.read_cached()
+            }
+
+            fn fresh_posture(&self) -> Posture {
+                self.cache.read_fresh()
+            }
+        }
+
+        let prev_stealth = std::env::var_os("CZ_STEALTH");
+        let prev_file = std::env::var_os("CZ_STEALTH_FILE");
+        let posture_path =
+            std::env::temp_dir().join(format!("cz-audio-posture-{}", std::process::id()));
+        std::fs::write(&posture_path, "STEALTH_MODE=off\nPASSIVE_MODE=off\n").unwrap();
+        std::env::remove_var("CZ_STEALTH");
+        std::env::set_var("CZ_STEALTH_FILE", &posture_path);
+
+        let mut jack = CachedFileJack {
+            speaker: Some(false),
+            switched_on: false,
+            cache: PostureCache::default(),
+        };
+
+        let t0 = Instant::now();
+        assert_eq!(jack.posture(), Posture::Off);
+
+        std::fs::write(&posture_path, "STEALTH_MODE=on\nPASSIVE_MODE=on\n").unwrap();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(20),
+            "posture toggle took {elapsed:?}"
+        );
+        // Steady-state polling still uses the 200 ms permission cache until invalidated.
+        assert_eq!(jack.posture(), Posture::Off);
+
+        // Speaker acquisition performs an uncached fresh read and invalidates the cache.
+        assert!(!jack.set_speaker(true));
+        assert!(!jack.switched_on);
+        assert_eq!(jack.posture(), Posture::Passive);
+
+        // Re-prime cache with Off, toggle to Passive in < 20 ms, and test AudioRouteGuard::acquire.
+        std::fs::write(&posture_path, "STEALTH_MODE=off\nPASSIVE_MODE=off\n").unwrap();
+        let t1 = Instant::now();
+        assert_eq!(jack.fresh_posture(), Posture::Off);
+        std::fs::write(&posture_path, "STEALTH_MODE=on\nPASSIVE_MODE=on\n").unwrap();
+        assert!(t1.elapsed() < Duration::from_millis(20));
+        assert_eq!(jack.posture(), Posture::Off);
+
+        let res = AudioRouteGuard::acquire(jack);
+        assert!(matches!(res, Err(StreamOutcome::RefusedPosture)));
+
+        match prev_stealth {
+            Some(v) => std::env::set_var("CZ_STEALTH", v),
+            None => std::env::remove_var("CZ_STEALTH"),
+        }
+        match prev_file {
+            Some(v) => std::env::set_var("CZ_STEALTH_FILE", v),
+            None => std::env::remove_var("CZ_STEALTH_FILE"),
+        }
+        let _ = std::fs::remove_file(&posture_path);
     }
 }

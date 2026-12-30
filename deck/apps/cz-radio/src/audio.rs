@@ -646,19 +646,38 @@ const HIDDEN_POLL: Duration = Duration::from_millis(15);
 
 /// Nobody can see or stop the sound of a hidden app, so it ends there. The speaker goes off
 /// before the programs end, which can take a while.
+#[cfg(test)]
 fn stop_when_hidden(
     stop: &AtomicBool,
     hidden: impl Fn() -> bool,
     speaker_off: impl Fn(),
     end: impl Fn(),
 ) {
+    let done = (Mutex::new(false), Condvar::new());
+    stop_when_hidden_until(stop, &done, hidden, speaker_off, end);
+}
+
+fn stop_when_hidden_until(
+    stop: &AtomicBool,
+    done: &(Mutex<bool>, Condvar),
+    hidden: impl Fn() -> bool,
+    speaker_off: impl Fn(),
+    end: impl Fn(),
+) {
+    let (lock, cv) = done;
     while !stop.load(Ordering::Acquire) {
         if hidden() {
             speaker_off();
             end();
             return;
         }
-        thread::sleep(HIDDEN_POLL);
+        let Ok(finished) = lock.lock() else {
+            return;
+        };
+        if *finished || stop.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = cv.wait_timeout(finished, HIDDEN_POLL);
     }
 }
 
@@ -992,12 +1011,30 @@ impl AudioWorker {
         after: Option<Ending>,
         on_done: impl FnOnce(StreamOutcome, Option<String>) + Send + 'static,
     ) -> Self {
+        Self::start_inner(
+            dev_idx,
+            cfg,
+            volume_pct,
+            after,
+            cz_runner::fixture_mode(),
+            on_done,
+        )
+    }
+
+    fn start_inner(
+        dev_idx: usize,
+        cfg: AudioConfig,
+        volume_pct: Arc<AtomicU16>,
+        after: Option<Ending>,
+        fixture_mode: bool,
+        on_done: impl FnOnce(StreamOutcome, Option<String>) + Send + 'static,
+    ) -> Self {
         volume_pct.store(cfg.volume_pct(), Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
         let tune_slot = Arc::new(Mutex::new(None));
         let worker_tune = tune_slot.clone();
-        let native_live_tune = cz_runner::fixture_mode() || rtlsdr::is_available();
+        let native_live_tune = fixture_mode || rtlsdr::is_available();
         let done_pair = Arc::new((Mutex::new(false), Condvar::new()));
         if let Ok(mut slot) = ACTIVE_ABORT.lock() {
             *slot = Some(ActiveAbort {
@@ -1009,27 +1046,48 @@ impl AudioWorker {
             });
         }
         let watched = stop.clone();
-        thread::spawn(move || {
+        let watcher_done = done_pair.clone();
+        let watcher_join = thread::spawn(move || {
             let off = || {
                 speaker::set_switch(false);
             };
-            stop_when_hidden(&watched, cz_cap::app_hidden, off, emergency_stop);
+            stop_when_hidden_until(
+                &watched,
+                &watcher_done,
+                cz_cap::app_hidden,
+                off,
+                emergency_stop,
+            );
         });
         let join = thread::spawn(move || {
-            struct DoneNotify(Arc<(Mutex<bool>, Condvar)>);
+            struct DoneNotify {
+                stop: Arc<AtomicBool>,
+                done: Arc<(Mutex<bool>, Condvar)>,
+                watcher: Option<JoinHandle<()>>,
+            }
             impl Drop for DoneNotify {
                 fn drop(&mut self) {
+                    self.stop.store(true, Ordering::Release);
                     if let Ok(mut slot) = ACTIVE_ABORT.lock() {
-                        *slot = None;
+                        if slot.as_ref().is_some_and(|a| Arc::ptr_eq(&a.stop, &self.stop)) {
+                            *slot = None;
+                        }
                     }
-                    let (lock, cv) = &*self.0;
+                    let (lock, cv) = &*self.done;
                     if let Ok(mut finished) = lock.lock() {
                         *finished = true;
                         cv.notify_all();
                     }
+                    if let Some(h) = self.watcher.take() {
+                        let _ = h.join();
+                    }
                 }
             }
-            let _notify = DoneNotify(done_pair);
+            let _notify = DoneNotify {
+                stop: stop_flag.clone(),
+                done: done_pair,
+                watcher: Some(watcher_join),
+            };
 
             if let Some(ending) = after {
                 ending.wait();
@@ -1038,7 +1096,7 @@ impl AudioWorker {
                 on_done(StreamOutcome::Stopped, None);
                 return;
             }
-            if cz_runner::fixture_mode() {
+            if fixture_mode {
                 on_done(pretend(&stop_flag), None);
                 return;
             }
@@ -1048,7 +1106,9 @@ impl AudioWorker {
                 return;
             };
             use cz_kit::audio::JackControl as _;
-            if let Err(reason) = choose_output(jack.plugged(), jack.setting(), jack.posture()) {
+            if let Err(reason) =
+                choose_output(jack.plugged(), jack.setting(), jack.fresh_posture())
+            {
                 jack.rest();
                 on_done(reason, None);
                 return;
@@ -1288,5 +1348,29 @@ mod tests {
             let script = handoff::launcher_script(term, &job).expect("valid launcher script");
             assert!(script.contains("/usr/bin/rtl_"), "{script}");
         }
+    }
+
+    #[test]
+    fn early_startup_failure_terminates_hidden_watcher_without_manual_stop() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let vol = Arc::new(AtomicU16::new(80));
+        // Device index 9999 fails initialization before streaming starts on any host.
+        let cfg = AudioConfig::default();
+
+        let mut worker =
+            AudioWorker::start_inner(9999, cfg, vol, None, false, move |outcome, _err| {
+                let _ = tx.send(outcome);
+            });
+        let outcome = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker failed promptly");
+        assert_ne!(outcome, StreamOutcome::Done);
+
+        // Wait directly for the worker thread handle (without calling stop_and_wait, which
+        // would set `stop = true` externally); DoneNotify::drop must set `stop` and join the
+        // hidden-app watcher thread on its own.
+        worker.join.take().unwrap().join().unwrap();
+        assert!(worker.stop.load(Ordering::Acquire));
+        assert!(ACTIVE_ABORT.lock().unwrap().is_none());
     }
 }
