@@ -3,14 +3,15 @@
 //! The work is done in a unit of systemd, because the shell that asked for the update restarts in
 //! the middle of it. The unit starts this program again, and the result is in `/run`.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io;
+use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use cz_os::{conf, files, out, run, users};
+use cz_os::{boot, conf, files, out, run, users};
 use run::{output, quiet};
 
 use crate::plan::{self, Plan, BUNDLE_HASHES, BUNDLE_LIST, PLAN_FILE};
@@ -25,6 +26,9 @@ const MIN_FREE_MB: u64 = 150;
 const SHELL: &str = "czctl.service";
 const UNITS: &str = "/etc/systemd/system";
 const BACKLIGHT: &str = "sys/class/backlight/backlight";
+const POWERFAIL_DIR: &str = "powerfail";
+const POWERFAIL_MANIFEST: &str = "powerfail/manifest.tsv";
+const POWERFAIL_HEADER: &str = "# cz-ota-powerfail v1";
 pub const SETUP_FAILED: &str = "postinstall.failed";
 
 #[derive(Clone, Copy)]
@@ -94,7 +98,7 @@ pub fn install(ota: &Updater, bundle: &Bundle, report: Report) -> Result {
     let staging = ota.state("staging");
     let made = unpack(ota, bundle.archive, &staging, report).and_then(|plan| {
         report.step(86, 4, "Saving rollback backup", "");
-        back_up(ota, &plan).map(|()| {
+        back_up(ota, &staging, &plan).map(|()| {
             plan
         })
     });
@@ -301,7 +305,104 @@ fn sync_file_path(path: &Path) -> io::Result<()> {
 }
 
 
-fn back_up(ota: &Updater, plan: &Plan) -> Result {
+fn detect_bundle_kver(ota: &Updater, staging: &Path, plan: &Plan) -> Option<String> {
+    let staged_rel = files::text(staging.join(release::FILE));
+    if let Some(kver) = conf::get(&staged_rel, "CZ_KERNEL_ABI").filter(|k| !k.is_empty()) {
+        return Some(kver.to_string());
+    }
+    for rel in &plan.bundle_list {
+        if let Some(rest) = rel.strip_prefix("usr/share/czctl/ota-tools/kmod/") {
+            if let Some(kver) = rest.strip_suffix("/powerfail_suo.ko") {
+                if !kver.is_empty() {
+                    return Some(kver.to_string());
+                }
+            }
+        }
+    }
+    let live_rel = files::text(ota.at(release::FILE));
+    conf::get(&live_rel, "CZ_KERNEL_ABI")
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+}
+
+fn bundle_manages_powerfail(plan: &Plan) -> bool {
+    plan.bundle_list.iter().any(|rel| {
+        rel == "usr/share/czctl/ota-tools/powerfail_suo.c"
+            || rel == "usr/share/czctl/ota-tools/update-powerfail-kmod.sh"
+            || rel.starts_with("usr/share/czctl/ota-tools/kmod/")
+    })
+}
+
+fn snapshot_powerfail(ota: &Updater, staging: &Path, plan: &Plan, stage_dir: &Path) -> Result {
+    if !bundle_manages_powerfail(plan) {
+        return Ok(());
+    }
+    let running_kver = ota.running_kernel();
+    let bundle_kver = detect_bundle_kver(ota, staging, plan);
+    let same_abi = !running_kver.is_empty()
+        && bundle_kver
+            .as_deref()
+            .is_none_or(|bk| bk == running_kver.as_str());
+
+    let mut targets = Vec::new();
+    let tracked_abi = if same_abi {
+        targets.push(format!(
+            "usr/lib/modules/{running_kver}/extra/powerfail_suo.ko"
+        ));
+        targets.push("var/lib/cz-ota/powerfail_suo.sha256".to_string());
+        Some(running_kver)
+    } else if let Some(bk) = bundle_kver {
+        // Cross-ABI updates never touch running_kver's powerfail_suo.ko; track the target ABI slot
+        // in case postinstall stages prebuilt kmod/<bk>/powerfail_suo.ko for the next reboot.
+        targets.push(format!("usr/lib/modules/{bk}/extra/powerfail_suo.ko"));
+        Some(bk)
+    } else {
+        None
+    };
+
+    targets.push("usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c".into());
+    targets.push(
+        "usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts"
+            .into(),
+    );
+    if let Ok(layout) = boot::resolve(&ota.root) {
+        if let Ok(overlays_rel) = layout.overlays_dir.strip_prefix(&ota.root) {
+            let rel = overlays_rel.join("cardputerzero-v5-overlay.dtbo");
+            let rel = rel.to_string_lossy().trim_start_matches('/').to_string();
+            if !rel.is_empty() {
+                targets.push(rel);
+            }
+        }
+    }
+
+    let pf_dir = stage_dir.join(POWERFAIL_DIR);
+    files::make_dir(&pf_dir, 0o755).map_err(at(&pf_dir))?;
+    let mut manifest = format!("{POWERFAIL_HEADER}\n");
+    if let Some(abi) = tracked_abi {
+        manifest += &format!("abi\t{abi}\n");
+    }
+    for (idx, rel) in targets.iter().enumerate() {
+        let src = ota.at(rel);
+        match fs::symlink_metadata(&src) {
+            Ok(meta) if meta.is_file() => {
+                let slot = format!("slot-{idx}");
+                let dst = pf_dir.join(&slot);
+                let data = fs::read(&src).map_err(at(&src))?;
+                let mode = meta.mode() & 0o7777;
+                files::rewrite(&dst, &data, mode).map_err(at(&dst))?;
+                manifest += &format!("present\t{mode:04o}\t{slot}\t{rel}\n");
+            }
+            _ => {
+                manifest += &format!("absent\t0000\t-\t{rel}\n");
+            }
+        }
+    }
+    let manifest_path = stage_dir.join(POWERFAIL_MANIFEST);
+    files::rewrite(&manifest_path, manifest.as_bytes(), 0o644).map_err(at(&manifest_path))?;
+    files::sync_dir_checked(&pf_dir).map_err(at(&pf_dir))
+}
+
+fn back_up(ota: &Updater, staging: &Path, plan: &Plan) -> Result {
     let lists = ota.state("rollback-lists");
     let _ = fs::remove_dir_all(&lists);
     fs::create_dir(&lists).map_err(at(&lists))?;
@@ -354,6 +455,7 @@ fn back_up(ota: &Updater, plan: &Plan) -> Result {
         let plan_path = stage_dir.join(PLAN_FILE);
         files::rewrite(&plan_path, plan.serialize().as_bytes(), 0o600).map_err(at(&plan_path))?;
 
+        snapshot_powerfail(ota, staging, plan, &stage_dir)?;
         tree::sync_checked(&stage_dir)?;
 
         let target = ota.state("rollback");
@@ -608,6 +710,95 @@ fn is_shell_healthy(ota: &Updater) -> bool {
     })
 }
 
+fn restore_powerfail_snapshot(
+    ota: &Updater,
+    folder: &Path,
+    changed_paths: &mut Vec<String>,
+) -> Result {
+    let manifest_path = folder.join(POWERFAIL_MANIFEST);
+    if !manifest_path.is_file() {
+        return Ok(());
+    }
+    let text = files::text(&manifest_path);
+    let pf_dir = folder.join(POWERFAIL_DIR);
+    let (uid, gid) = ota.expected_owner();
+    let mut tracked_abi = None;
+
+    for (idx, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<_> = line.split('\t').collect();
+        if cols.len() == 2 && cols[0] == "abi" {
+            tracked_abi = Some(cols[1].to_string());
+            continue;
+        }
+        if cols.len() != 4 {
+            return Err(Stop(
+                1,
+                format!("Corrupt powerfail rollback manifest at line {}", idx + 1),
+            ));
+        }
+        let (state, mode_str, slot, rel) = (cols[0], cols[1], cols[2], cols[3]);
+        if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|p| p == "..") {
+            return Err(Stop(
+                1,
+                format!("Invalid path in powerfail rollback manifest: {rel}"),
+            ));
+        }
+        let dest = ota.at(rel);
+        match state {
+            "present" => {
+                let mode = u32::from_str_radix(mode_str, 8).map_err(|_| {
+                    Stop(
+                        1,
+                        format!("Invalid mode in powerfail rollback manifest: {mode_str}"),
+                    )
+                })?;
+                let src = pf_dir.join(slot);
+                let data = fs::read(&src).map_err(at(&src))?;
+                if let Some(parent) = dest.parent() {
+                    files::make_dir(parent, 0o755).map_err(at(parent))?;
+                }
+                files::replace(&dest, &data, |file| {
+                    let _ = fchown(file, Some(uid), Some(gid));
+                    file.set_permissions(Permissions::from_mode(mode))
+                })
+                .map_err(at(&dest))?;
+                changed_paths.push(rel.to_string());
+            }
+            "absent" => {
+                if dest.symlink_metadata().is_ok() {
+                    files::remove(&dest).map_err(at(&dest))?;
+                    changed_paths.push(rel.to_string());
+                }
+            }
+            _ => {
+                return Err(Stop(
+                    1,
+                    format!("Unknown powerfail rollback state: {state}"),
+                ));
+            }
+        }
+    }
+
+    if let Some(abi) = tracked_abi {
+        let ko_rel = format!("usr/lib/modules/{abi}/extra/powerfail_suo.ko");
+        if changed_paths.iter().any(|p| p == &ko_rel) && ota.at(&format!("usr/lib/modules/{abi}")).is_dir() {
+            quiet(&["depmod", "-a", &abi]);
+        }
+        if changed_paths.iter().any(|p| p == &ko_rel) && !ota.is_test && abi == ota.running_kernel()
+        {
+            quiet(&["modprobe", "-r", "powerfail_suo"]);
+            if ota.at(&ko_rel).is_file() {
+                quiet(&["modprobe", "powerfail_suo"]);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn restore(ota: &Updater) -> Result {
     let Some(folder) = release::rollback_folder(ota) else {
         return Err(Stop(1, "No rollback archive found".into()));
@@ -618,7 +809,13 @@ fn restore(ota: &Updater) -> Result {
     fs::create_dir(&backup).map_err(at(&backup))?;
     if !extract(&archive, &backup, &[]).map_err(at(&archive))? {
         let _ = fs::remove_dir_all(&backup);
+        let _ = fs::remove_dir_all(folder.join(POWERFAIL_DIR));
         return Err(Stop(1, format!("Cannot unpack {}", archive.display())));
+    }
+
+    if quiet(&["systemctl", "is-active", "--quiet", "cz-powerfail-kmod.service"]) {
+        quiet(&["systemctl", "stop", "cz-powerfail-kmod.service"]);
+        quiet(&["systemctl", "reset-failed", "cz-powerfail-kmod.service"]);
     }
 
     let is_new = |unit: &str| {
@@ -650,6 +847,8 @@ fn restore(ota: &Updater) -> Result {
     };
 
     tree::restore(ota, &backup, persisted_plan.as_deref())?;
+    let mut pf_changes = Vec::new();
+    restore_powerfail_snapshot(ota, &folder, &mut pf_changes)?;
     put_back_backlight_init(ota)?;
 
     let put_back = |name: &str, to: PathBuf| {
@@ -671,6 +870,7 @@ fn restore(ota: &Updater) -> Result {
     let done = release.and(list);
     if done.is_ok() {
         let _ = fs::remove_dir_all(&backup);
+        let _ = fs::remove_dir_all(folder.join(POWERFAIL_DIR));
         for name in ["prev.tar.gz", "prev.cz-release", "prev.installed.list", PLAN_FILE] {
             let _ = fs::remove_file(folder.join(name));
         }

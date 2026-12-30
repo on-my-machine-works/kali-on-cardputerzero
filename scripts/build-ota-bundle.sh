@@ -357,88 +357,243 @@ fi
 cat > "$PAYLOAD/usr/share/czctl/ota-tools/update-powerfail-kmod.sh" <<'PFSCRIPT'
 #!/usr/bin/env bash
 # Installs & hot-loads the synchronous powerfail_suo.ko driver + 150 ms DT overlay:
-#   --fast-or-bg : Applies prebuilt .ko synchronously in <0.5 s when matching $(uname -r),
-#                  or launches a non-blocking background compile so cz-ota UI never stalls.
-#   --compile    : Compiles powerfail_suo.ko from source against /usr/lib/modules/$(uname -r)/build.
+#   --fast-or-bg : Applies prebuilt .ko synchronously in <0.5 s when matching running ABI,
+#                  or launches a non-blocking background compile for same-ABI updates.
+#   --compile    : Compiles powerfail_suo.ko from source against /usr/lib/modules/$KVER/build,
+#                  verifying under cz-ota.lock that no rollback happened while compiling.
 set -euo pipefail
 umask 022
 
 MODE="${1:---fast-or-bg}"
-KVER="$(uname -r)"
-SRC="/usr/share/czctl/ota-tools/powerfail_suo.c"
-PREBUILT_KO="/usr/share/czctl/ota-tools/kmod/${KVER}/powerfail_suo.ko"
-PREBUILT_DTBO="/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo"
-STAMP_FILE="/var/lib/cz-ota/powerfail_suo.sha256"
+ROOT="${CZ_OTA_ROOT:-}"
+ROOT="${ROOT%/}"
+if [[ -n "$ROOT" && -n "${CZ_OTA_KERNEL_ABI:-}" ]]; then
+    KVER="$CZ_OTA_KERNEL_ABI"
+else
+    KVER="$(uname -r)"
+fi
+SRC="${ROOT}/usr/share/czctl/ota-tools/powerfail_suo.c"
+PREBUILT_DTBO="${ROOT}/usr/share/czctl/ota-tools/kmod/cardputerzero-v5-overlay.dtbo"
+STAMP_FILE="${ROOT}/var/lib/cz-ota/powerfail_suo.sha256"
+RELOAD_NOTES="${ROOT}/var/lib/cz-ota/postinstall.reloads"
 
 [[ -f "$SRC" ]] || exit 0
-install -d -m 755 /var/lib/cz-ota "/usr/lib/modules/${KVER}/extra"
 
-if [[ -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]]; then
-    install -m 644 "$SRC" /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c
-    if [[ -f /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts ]]; then
-        sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' \
-            /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts 2>/dev/null || true
+BUNDLE_KVER=""
+if [[ -f "${ROOT}/etc/cz-release" ]]; then
+    BUNDLE_KVER="$(sed -nE 's/^CZ_KERNEL_ABI="?([^"]*)"?$/\1/p' "${ROOT}/etc/cz-release" | tail -n1)"
+fi
+if [[ -z "$BUNDLE_KVER" ]]; then
+    for _ko in "${ROOT}/usr/share/czctl/ota-tools/kmod/"*/powerfail_suo.ko; do
+        [[ -f "$_ko" ]] || continue
+        BUNDLE_KVER="$(basename "$(dirname "$_ko")")"
+        break
+    done
+fi
+[[ -n "$BUNDLE_KVER" ]] || BUNDLE_KVER="$KVER"
+SAME_ABI=0
+[[ "$BUNDLE_KVER" == "$KVER" ]] && SAME_ABI=1
+
+if [[ -f "${ROOT}/usr/lib/czctl/boot-layout.sh" ]]; then
+    # shellcheck disable=SC1091
+    source "${ROOT}/usr/lib/czctl/boot-layout.sh"
+elif [[ -f /usr/lib/czctl/boot-layout.sh ]]; then
+    # shellcheck disable=SC1091
+    source /usr/lib/czctl/boot-layout.sh
+fi
+BOOT_LAYOUT_OK=0
+if declare -F cz_resolve_boot_layout >/dev/null 2>&1 && cz_resolve_boot_layout "${ROOT:-/}"; then
+    BOOT_LAYOUT_OK=1
+fi
+
+note_depmod_abi() {
+    install -d -m 755 "${ROOT}/var/lib/cz-ota"
+    printf 'DEPMOD_ABI=%s\n' "$1" >> "$RELOAD_NOTES"
+}
+
+# Fallback rollback snapshot when invoked by v0.15.0 host cz-ota before powerfail/manifest.tsv existed.
+snapshot_powerfail_if_needed() {
+    local rb_dir="${ROOT}/var/lib/cz-ota/rollback"
+    [[ -f "$rb_dir/prev.tar.gz" && ! -f "$rb_dir/powerfail/manifest.tsv" ]] || return 0
+    local pf_dir="$rb_dir/powerfail"
+    install -d -m 755 "$pf_dir"
+    local tracked_abi="$BUNDLE_KVER"
+    local -a targets=()
+    if (( SAME_ABI )); then
+        tracked_abi="$KVER"
+        targets+=("usr/lib/modules/${KVER}/extra/powerfail_suo.ko" "var/lib/cz-ota/powerfail_suo.sha256")
+    else
+        targets+=("usr/lib/modules/${BUNDLE_KVER}/extra/powerfail_suo.ko")
     fi
+    targets+=(
+        "usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/powerfail_suo.c"
+        "usr/src/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts"
+    )
+    if (( BOOT_LAYOUT_OK )); then
+        local ov_rel="${CZ_BOOT_OVERLAYS_DIR#"$ROOT"}"
+        ov_rel="${ov_rel#/}"
+        [[ -n "$ov_rel" ]] && targets+=("${ov_rel}/cardputerzero-v5-overlay.dtbo")
+    fi
+    local tmp_manifest="$pf_dir/.manifest.tsv.$$"
+    {
+        printf '# cz-ota-powerfail v1\n'
+        printf 'abi\t%s\n' "$tracked_abi"
+        local idx=0 rel full mode slot
+        for rel in "${targets[@]}"; do
+            full="${ROOT}/${rel}"
+            if [[ -f "$full" && ! -L "$full" ]]; then
+                mode="$(stat -c '%04a' "$full")"
+                slot="slot-${idx}"
+                cp -f "$full" "$pf_dir/$slot"
+                chmod "$mode" "$pf_dir/$slot"
+                printf 'present\t%s\t%s\t%s\n' "$mode" "$slot" "$rel"
+            else
+                printf 'absent\t0000\t-\t%s\n' "$rel"
+            fi
+            idx=$((idx + 1))
+        done
+    } > "$tmp_manifest"
+    mv -f "$tmp_manifest" "$pf_dir/manifest.tsv"
+}
+
+stage_prebuilt_dtbo() {
+    if (( BOOT_LAYOUT_OK )) && [[ -f "$PREBUILT_DTBO" && -d "$CZ_BOOT_OVERLAYS_DIR" && -w "$CZ_BOOT_OVERLAYS_DIR" ]]; then
+        install -m 644 "$PREBUILT_DTBO" "$CZ_BOOT_OVERLAYS_DIR/cardputerzero-v5-overlay.dtbo" 2>/dev/null || true
+        if [[ "${CZ_BOOT_MODE:-}" == "dualboot" ]]; then
+            cz_ensure_kali_overlay_metadata "${ROOT:-/}" "$BUNDLE_KVER"
+        fi
+    fi
+}
+
+stage_dtoverlay_sources() {
+    local dto_dir="${ROOT}/usr/src/m5stack-linux-dtoverlays/modules/CardputerZero"
+    if [[ -d "$dto_dir" ]]; then
+        install -m 644 "$SRC" "$dto_dir/powerfail_suo.c"
+        if [[ -f "$dto_dir/cardputerzero-v5-overlay.dts" ]]; then
+            sed -i 's/debounce-ms = <500>;/debounce-ms = <150>;/' \
+                "$dto_dir/cardputerzero-v5-overlay.dts" 2>/dev/null || true
+        fi
+    fi
+}
+
+if [[ "$MODE" != "--compile" ]]; then
+    snapshot_powerfail_if_needed
+    install -d -m 755 "${ROOT}/var/lib/cz-ota"
+    stage_dtoverlay_sources
+    stage_prebuilt_dtbo
 fi
 
-if [[ -f "$PREBUILT_DTBO" && -w /boot/firmware/overlays ]]; then
-    install -m 644 "$PREBUILT_DTBO" /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo 2>/dev/null || true
-fi
-
-want_sha="$(sha256sum "$SRC" | awk '{print $1}'):${KVER}"
-prev_sha="$(cat "$STAMP_FILE" 2>/dev/null || true)"
-if [[ "$want_sha" == "$prev_sha" && -e /sys/module/powerfail_suo/parameters/off_time_ms ]]; then
+if (( ! SAME_ABI )); then
+    BUNDLE_PREBUILT_KO="${ROOT}/usr/share/czctl/ota-tools/kmod/${BUNDLE_KVER}/powerfail_suo.ko"
+    if [[ "$MODE" != "--compile" && -f "$BUNDLE_PREBUILT_KO" && -d "${ROOT}/usr/lib/modules/${BUNDLE_KVER}" ]]; then
+        vmagic="$(modinfo -F vermagic "$BUNDLE_PREBUILT_KO" 2>/dev/null || true)"
+        want_version="$(sed -nE 's/^MODULE_VERSION\("([0-9]+)"\);$/\1/p' "$SRC")"
+        if [[ "$vmagic" == "${BUNDLE_KVER} "* && "$(modinfo -F version "$BUNDLE_PREBUILT_KO" 2>/dev/null || true)" == "$want_version" ]]; then
+            install -d -m 755 "${ROOT}/usr/lib/modules/${BUNDLE_KVER}/extra"
+            install -m 644 "$BUNDLE_PREBUILT_KO" "${ROOT}/usr/lib/modules/${BUNDLE_KVER}/extra/powerfail_suo.ko"
+            depmod -a "$BUNDLE_KVER" 2>/dev/null || true
+            note_depmod_abi "$BUNDLE_KVER"
+        fi
+    fi
     exit 0
 fi
 
+PREBUILT_KO="${ROOT}/usr/share/czctl/ota-tools/kmod/${KVER}/powerfail_suo.ko"
+install -d -m 755 "${ROOT}/var/lib/cz-ota" "${ROOT}/usr/lib/modules/${KVER}/extra"
+
+src_only_sha="$(sha256sum "$SRC" | awk '{print $1}')"
+want_sha="${src_only_sha}:${KVER}"
+prev_sha="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+if [[ "$MODE" != "--compile" && "$want_sha" == "$prev_sha" ]]; then
+    if [[ -e "${ROOT}/sys/module/powerfail_suo/parameters/off_time_ms" ]] || \
+       [[ -n "$ROOT" && -f "${ROOT}/usr/lib/modules/${KVER}/extra/powerfail_suo.ko" ]]; then
+        exit 0
+    fi
+fi
+
 # 1. Fast path (<0.5 s): matching prebuilt .ko shipped in the signed OTA bundle
-if [[ -f "$PREBUILT_KO" ]]; then
+if [[ "$MODE" != "--compile" && -f "$PREBUILT_KO" ]]; then
     vmagic="$(modinfo -F vermagic "$PREBUILT_KO" 2>/dev/null || true)"
     want_version="$(sed -nE 's/^MODULE_VERSION\("([0-9]+)"\);$/\1/p' "$SRC")"
-    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO")" == "$want_version" ]]; then
-        install -m 644 "$PREBUILT_KO" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
+    if [[ "$vmagic" == "${KVER} "* && "$(modinfo -F version "$PREBUILT_KO" 2>/dev/null || true)" == "$want_version" ]]; then
+        install -m 644 "$PREBUILT_KO" "${ROOT}/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
         depmod -a "$KVER" 2>/dev/null || true
-        modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
-        modprobe powerfail_suo 2>/dev/null || true
+        note_depmod_abi "$KVER"
+        if [[ -z "$ROOT" ]]; then
+            modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
+            modprobe powerfail_suo 2>/dev/null || true
+        fi
         echo "$want_sha" > "$STAMP_FILE"
         exit 0
     fi
 fi
 
+rel_sha="$(sha256sum "${ROOT}/etc/cz-release" 2>/dev/null | awk '{print $1}' || true)"
+
 # 2. Fallback path: compile against local kernel headers without blocking cz-ota UI commit
 if [[ "$MODE" == "--fast-or-bg" ]]; then
-    if command -v systemd-run >/dev/null 2>&1; then
-        systemctl reset-failed cz-powerfail-kmod.service 2>/dev/null || true
-        systemd-run --no-block --collect --unit=cz-powerfail-kmod \
-            /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --compile >/dev/null 2>&1 || true
+    if [[ -z "$ROOT" ]] && command -v systemd-run >/dev/null 2>&1; then
+        systemctl --no-ask-password reset-failed cz-powerfail-kmod.service 2>/dev/null || true
+        systemd-run --no-ask-password --no-block --collect --unit=cz-powerfail-kmod \
+            /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --compile "$src_only_sha" "$rel_sha" >/dev/null 2>&1 || true
         exit 0
     fi
 fi
 
-[[ -d "/usr/lib/modules/${KVER}/build" ]] && command -v make >/dev/null 2>&1 || exit 0
-for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
-    if command -v "aarch64-linux-gnu-${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-${_t}-14" ]]; then
-        ln -sf "aarch64-linux-gnu-${_t}" "/usr/bin/aarch64-linux-gnu-${_t}-14" 2>/dev/null || true
-    fi
-done
+expect_src_sha="${2:-$src_only_sha}"
+expect_rel_sha="${3:-$rel_sha}"
+
+[[ -d "${ROOT}/usr/lib/modules/${KVER}/build" ]] && command -v make >/dev/null 2>&1 || exit 0
+if [[ -z "$ROOT" ]]; then
+    for _t in gcc gcc-ar gcc-nm gcc-ranlib; do
+        if command -v "aarch64-linux-gnu-${_t}" >/dev/null 2>&1 && [[ ! -e "/usr/bin/aarch64-linux-gnu-${_t}-14" ]]; then
+            ln -sf "aarch64-linux-gnu-${_t}" "/usr/bin/aarch64-linux-gnu-${_t}-14" 2>/dev/null || true
+        fi
+    done
+fi
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 cp "$SRC" "$tmp_dir/powerfail_suo.c"
 printf 'obj-m += powerfail_suo.o\n' > "$tmp_dir/Makefile"
-if make -C "/usr/lib/modules/${KVER}/build" M="$tmp_dir" modules >/dev/null 2>&1; then
-    install -m 644 "$tmp_dir/powerfail_suo.ko" "/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
-    depmod -a "$KVER" 2>/dev/null || true
-    modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
-    modprobe powerfail_suo 2>/dev/null || true
-    echo "$want_sha" > "$STAMP_FILE"
+built_ko=0
+if make -C "${ROOT}/usr/lib/modules/${KVER}/build" M="$tmp_dir" modules >/dev/null 2>&1 && [[ -f "$tmp_dir/powerfail_suo.ko" ]]; then
+    built_ko=1
 fi
-if [[ ! -f "$PREBUILT_DTBO" && -d /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero ]] && \
-   command -v dtc >/dev/null 2>&1 && [[ -w /boot/firmware/overlays ]]; then
-    (cd /usr/src/m5stack-linux-dtoverlays/modules/CardputerZero && \
-     make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
-     install -m 644 cardputerzero-v5-overlay.dtbo /boot/firmware/overlays/cardputerzero-v5-overlay.dtbo) || true
-fi
+
+install -d -m 755 "${ROOT}/run"
+(
+    if command -v flock >/dev/null 2>&1; then
+        flock -w 120 9 || exit 0
+    fi
+    now_src_sha="$(sha256sum "$SRC" 2>/dev/null | awk '{print $1}' || true)"
+    now_rel_sha="$(sha256sum "${ROOT}/etc/cz-release" 2>/dev/null | awk '{print $1}' || true)"
+    commit_status="$(tr -d '\n' < "${ROOT}/run/cz-ota-commit.status" 2>/dev/null || true)"
+    if [[ "$now_src_sha" != "$expect_src_sha" ]] || \
+       [[ -n "$expect_rel_sha" && "$now_rel_sha" != "$expect_rel_sha" ]] || \
+       [[ "$commit_status" == rolled_back* ]]; then
+        exit 0
+    fi
+    if (( built_ko )); then
+        install -m 644 "$tmp_dir/powerfail_suo.ko" "${ROOT}/usr/lib/modules/${KVER}/extra/powerfail_suo.ko"
+        depmod -a "$KVER" 2>/dev/null || true
+        if [[ -z "$ROOT" ]]; then
+            modprobe -r powerfail_suo 2>/dev/null || rmmod powerfail_suo 2>/dev/null || true
+            modprobe powerfail_suo 2>/dev/null || true
+        fi
+        echo "$want_sha" > "$STAMP_FILE"
+    fi
+    dto_dir="${ROOT}/usr/src/m5stack-linux-dtoverlays/modules/CardputerZero"
+    if [[ ! -f "$PREBUILT_DTBO" && -d "$dto_dir" ]] && command -v dtc >/dev/null 2>&1 && \
+       (( BOOT_LAYOUT_OK )) && [[ -d "$CZ_BOOT_OVERLAYS_DIR" && -w "$CZ_BOOT_OVERLAYS_DIR" ]]; then
+        (cd "$dto_dir" && \
+         make CONFIG_CARDPUTERO_V0_5=y cardputerzero-v5-overlay.dtbo >/dev/null 2>&1 && \
+         install -m 644 cardputerzero-v5-overlay.dtbo "$CZ_BOOT_OVERLAYS_DIR/cardputerzero-v5-overlay.dtbo") || true
+        if [[ "${CZ_BOOT_MODE:-}" == "dualboot" ]]; then
+            cz_ensure_kali_overlay_metadata "${ROOT:-/}" "$KVER"
+        fi
+    fi
+) 9>"${ROOT}/run/cz-ota.lock"
 PFSCRIPT
 chmod 755 "$PAYLOAD/usr/share/czctl/ota-tools/update-powerfail-kmod.sh"
 
