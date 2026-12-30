@@ -58,7 +58,92 @@ pub fn make_dir(path: &Path, mode: u32) -> Result<()> {
 }
 
 pub fn sync_dir(path: &Path) {
-    let _ = File::open(path).and_then(|dir| dir.sync_all());
+    let _ = sync_dir_checked(path);
+}
+
+pub fn sync_dir_checked(path: &Path) -> Result<()> {
+    let dir = File::open(path)?;
+    match dir.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn syncfs_checked(path: &Path) -> Result<()> {
+    let dir = File::open(path)?;
+    // SAFETY: `dir` is an open file descriptor.
+    let rc = unsafe { libc::syncfs(dir.as_raw_fd()) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ENOSYS | libc::EINVAL | libc::EBADF) => sync_dir_checked(path),
+        _ => Err(err),
+    }
+}
+
+pub fn publish_dir_atomic(stage: &Path, target: &Path) -> Result<()> {
+    sync_dir_checked(stage)?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_dir() => {
+            let stage_c = CString::new(stage.as_os_str().as_bytes())?;
+            let target_c = CString::new(target.as_os_str().as_bytes())?;
+            // SAFETY: both paths are NUL-terminated C strings.
+            let rc = unsafe {
+                libc::renameat2(
+                    libc::AT_FDCWD,
+                    stage_c.as_ptr(),
+                    libc::AT_FDCWD,
+                    target_c.as_ptr(),
+                    libc::RENAME_EXCHANGE,
+                )
+            };
+            if rc == 0 {
+                sync_dir_checked(parent)?;
+                let _ = fs::remove_dir_all(stage);
+                return Ok(());
+            }
+            let err = Error::last_os_error();
+            if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+                return Err(err);
+            }
+            let old = target.with_extension(format!("old.{}", std::process::id()));
+            let _ = fs::remove_dir_all(&old);
+            fs::rename(target, &old)?;
+            if let Err(e) = fs::rename(stage, target) {
+                let _ = fs::rename(&old, target);
+                return Err(e);
+            }
+            sync_dir_checked(parent)?;
+            let _ = fs::remove_dir_all(&old);
+            Ok(())
+        }
+        Ok(_) => {
+            files_remove_any(target)?;
+            fs::rename(stage, target)?;
+            sync_dir_checked(parent)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            fs::rename(stage, target)?;
+            sync_dir_checked(parent)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn files_remove_any(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn remove(path: &Path) -> Result<()> {
@@ -86,29 +171,64 @@ pub fn program(name: &str) -> Option<PathBuf> {
     paths.find(|path| is_program(path))
 }
 
-/// Opens a file below `folder` for reading. No part of the way may be a link, and a FIFO does not
-/// block, so what a user puts there cannot make root open something else.
-pub fn open_below(folder: &Path, way: &Path) -> Result<File> {
+pub fn open_parent_below(folder: &Path, way: &Path) -> Result<(File, CString)> {
+    let parts: Vec<_> = way
+        .iter()
+        .filter(|part| *part != "/" && *part != ".")
+        .collect();
+    let Some((&leaf, parents)) = parts.split_last() else {
+        return Err(Error::from_raw_os_error(libc::EINVAL));
+    };
+    if leaf == ".." || parents.contains(&"..".as_ref()) {
+        return Err(Error::from_raw_os_error(libc::ELOOP));
+    }
     let mut at = File::open(folder)?;
-    let mut parts = way.iter().filter(|part| *part != "/").peekable();
-    while let Some(part) = parts.next() {
+    for part in parents {
         let name = CString::new(part.as_bytes())?;
-        let kind = if parts.peek().is_some() {
-            libc::O_DIRECTORY
-        } else {
-            libc::O_NOCTTY
-        };
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | kind;
-        // SAFETY: `name` ends with NUL, and the new descriptor has no other owner.
-        at = unsafe {
+        // openat(O_NOFOLLOW | O_DIRECTORY) can return ENOTDIR for a symlink; fstatat preserves ELOOP.
+        // SAFETY: `at` is an open directory fd, `name` is NUL-terminated, `st` is zeroed.
+        unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::fstatat(
+                at.as_raw_fd(),
+                name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) != 0
+            {
+                return Err(Error::last_os_error());
+            }
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                return Err(Error::from_raw_os_error(libc::ELOOP));
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                return Err(Error::from_raw_os_error(libc::ENOTDIR));
+            }
+            let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_DIRECTORY;
             let fd = libc::openat(at.as_raw_fd(), name.as_ptr(), flags);
             if fd < 0 {
                 return Err(Error::last_os_error());
             }
-            File::from_raw_fd(fd)
-        };
+            at = File::from_raw_fd(fd);
+        }
     }
-    Ok(at)
+    Ok((at, CString::new(leaf.as_bytes())?))
+}
+
+/// Opens a file below `folder` for reading. No part of the way may be a link, and a FIFO does not
+/// block, so what a user puts there cannot make root open something else.
+pub fn open_below(folder: &Path, way: &Path) -> Result<File> {
+    let (parent, leaf) = open_parent_below(folder, way)?;
+    let flags =
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY;
+    // SAFETY: `parent` is an open directory fd and `leaf` is NUL-terminated.
+    unsafe {
+        let fd = libc::openat(parent.as_raw_fd(), leaf.as_ptr(), flags);
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(File::from_raw_fd(fd))
+    }
 }
 
 /// The bytes that a user without root can still write on the file system of `path`.
