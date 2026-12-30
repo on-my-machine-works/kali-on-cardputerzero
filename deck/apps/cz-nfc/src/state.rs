@@ -91,68 +91,169 @@ fn is_blank_tlv_or_zeros(mem: &[u8]) -> bool {
     true
 }
 
-fn type2_user_page_end(pages_total: usize, pages_len: usize) -> usize {
-    let cfg_start = match pages_total {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum UserMemory {
+    HeaderOnly,
+    LockedAll,
+    Payload,
+    PartialPayload,
+    PartialUnread,
+    ConfirmedBlank,
+}
+
+fn type2_expected_total(tag: &NfcTag) -> usize {
+    let inferred = match tag.card_type.as_str() {
+        t if t.contains("EV1 (11)") || t.contains("NTAG210") => 20,
+        t if t.contains("EV1 (21)") || t.contains("NTAG212") => 41,
+        t if t.contains("NTAG213") => 45,
+        t if t.contains("NTAG215") => 135,
+        t if t.contains("NTAG216") => 231,
+        _ => 16,
+    };
+    tag.pages_total.max(inferred).max(tag.pages.len())
+}
+
+fn type2_expected_user_end(expected_total: usize) -> usize {
+    match expected_total {
         20 => 16,
         41 => 36,
         45 => 40,
         135 => 130,
         231 => 226,
-        _ => pages_len,
-    };
-    cfg_start.min(pages_len)
+        _ => expected_total,
+    }
 }
 
-fn type2_has_user_payload(tag: &NfcTag) -> bool {
-    let end = type2_user_page_end(tag.pages_total, tag.pages.len());
-    if end <= 4 {
-        return false;
+fn classify_type2_memory(tag: &NfcTag) -> UserMemory {
+    let expected_total = type2_expected_total(tag);
+    let user_end = type2_expected_user_end(expected_total);
+    let expected_user = user_end.saturating_sub(4);
+    if expected_user == 0 {
+        return UserMemory::HeaderOnly;
     }
-    let mut user = Vec::with_capacity((end - 4) * 4);
-    for (off, page) in tag.pages[4..end].iter().enumerate() {
-        if !tag.pages_missing.contains(&(4 + off)) {
-            user.extend_from_slice(page);
+    let mut read_user = 0usize;
+    let mut has_payload = false;
+    let mut run = Vec::with_capacity(expected_user * 4);
+    for p in 4..user_end {
+        if p < tag.pages.len() && !tag.pages_missing.contains(&p) {
+            read_user += 1;
+            run.extend_from_slice(&tag.pages[p]);
+        } else if !run.is_empty() {
+            if !is_blank_tlv_or_zeros(&run) {
+                has_payload = true;
+            }
+            run.clear();
         }
     }
-    !is_blank_tlv_or_zeros(&user)
+    if !run.is_empty() && !is_blank_tlv_or_zeros(&run) {
+        has_payload = true;
+    }
+    if read_user == 0 {
+        UserMemory::HeaderOnly
+    } else if read_user < expected_user {
+        if has_payload {
+            UserMemory::PartialPayload
+        } else {
+            UserMemory::PartialUnread
+        }
+    } else if has_payload {
+        UserMemory::Payload
+    } else {
+        UserMemory::ConfirmedBlank
+    }
 }
 
-fn mfc_has_user_payload(tag: &NfcTag) -> bool {
-    if tag.mfc_blocks.is_empty() {
-        return false;
+fn classify_mfc_memory(tag: &NfcTag) -> UserMemory {
+    if tag.sectors_total > 0 && tag.sectors_read == 0 {
+        return UserMemory::LockedAll;
     }
-    let sectors = if tag.mfc_blocks.len() >= 256 {
+    if tag.mfc_blocks.is_empty() {
+        return UserMemory::HeaderOnly;
+    }
+    if !tag.mfc_blocks.iter().any(|b| b.is_any_known()) {
+        return UserMemory::LockedAll;
+    }
+    let blocks_sectors = if tag.mfc_blocks.len() >= 256 {
         40
     } else if tag.mfc_blocks.len() >= 64 {
         16
     } else {
         tag.mfc_blocks.len() / 4
     };
+    let sak_sectors = tag
+        .sak
+        .and_then(cz_cap::nfc_deep::mfc_geometry_for_sak)
+        .map_or(0, |(s, _)| s);
+    let fallback_sectors = if tag.card_type.contains("Mini") { 5 } else { 16 };
+    let expected_sectors = tag
+        .sectors_total
+        .max(blocks_sectors)
+        .max(sak_sectors)
+        .max(fallback_sectors);
+
+    let mut user_blocks_total = 0usize;
+    let mut user_blocks_full = 0usize;
+    let mut any_user_known = false;
+    let mut has_payload = false;
+
     // Sector 0 (and sector 16 on 4K) holds UID/MAD directory pointers rather than user payload.
-    for sec in 1..sectors {
-        if sectors > 16 && sec == 16 {
+    for sec in 1..expected_sectors {
+        if expected_sectors > 16 && sec == 16 {
             continue;
         }
         let (first, count) = cz_cap::nfc_deep::mfc_sector_range(sec);
+        let data_end = first + count - 1;
+        let mut sec_full = true;
         let mut sec_bytes = Vec::with_capacity((count - 1) * 16);
-        for blk_idx in first..(first + count - 1) {
-            if let Some(blk) = tag.mfc_blocks.get(blk_idx) {
-                if blk.is_fully_known() {
+        for blk_idx in first..data_end {
+            user_blocks_total += 1;
+            match tag.mfc_blocks.get(blk_idx) {
+                Some(blk) if blk.is_fully_known() => {
+                    user_blocks_full += 1;
+                    any_user_known = true;
                     sec_bytes.extend_from_slice(&blk.data);
-                } else if blk.is_any_known() {
+                }
+                Some(blk) if blk.is_any_known() => {
+                    sec_full = false;
+                    any_user_known = true;
                     for i in 0..16 {
                         if (blk.known_mask & (1u16 << i)) != 0 && blk.data[i] != 0 {
-                            return true;
+                            has_payload = true;
                         }
                     }
                 }
+                _ => {
+                    sec_full = false;
+                }
             }
         }
-        if !is_blank_tlv_or_zeros(&sec_bytes) {
-            return true;
+        if !sec_bytes.is_empty() && !is_blank_tlv_or_zeros(&sec_bytes) {
+            has_payload = true;
         }
+        let _ = sec_full;
     }
-    false
+
+    if !any_user_known {
+        if tag.mfc_blocks.len() <= 4 && tag.sectors_total <= 1 {
+            return UserMemory::HeaderOnly;
+        }
+        return UserMemory::PartialUnread;
+    }
+
+    let full_coverage = user_blocks_total > 0
+        && user_blocks_full == user_blocks_total
+        && (tag.sectors_total == 0 || tag.sectors_read >= expected_sectors);
+    if full_coverage {
+        if has_payload {
+            UserMemory::Payload
+        } else {
+            UserMemory::ConfirmedBlank
+        }
+    } else if has_payload {
+        UserMemory::PartialPayload
+    } else {
+        UserMemory::PartialUnread
+    }
 }
 
 fn is_mifare_classic(tag: &NfcTag) -> bool {
@@ -160,6 +261,10 @@ fn is_mifare_classic(tag: &NfcTag) -> bool {
         || tag.sectors_total > 0
         || (tag.ats.is_none()
             && matches!(tag.sak, Some(0x08 | 0x09 | 0x18 | 0x28 | 0x38 | 0x88)))
+}
+
+fn is_type2_tag(tag: &NfcTag) -> bool {
+    !tag.pages.is_empty() || (tag.ats.is_none() && tag.sak == Some(0x00))
 }
 
 pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
@@ -180,18 +285,23 @@ pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
     match tag.protocol {
         NfcProtocol::NfcA => {
             if is_mifare_classic(tag) {
-                if tag.sectors_total > 0 && tag.sectors_read == 0 {
-                    "Locked (custom keys)".into()
-                } else if mfc_has_user_payload(tag) {
-                    "Sector data (no NDEF)".into()
-                } else {
-                    "No data".into()
+                match classify_mfc_memory(tag) {
+                    UserMemory::LockedAll => "Locked (custom keys)".into(),
+                    UserMemory::HeaderOnly => "UID only (0 sectors read)".into(),
+                    UserMemory::PartialUnread => "Partial / locked (no NDEF)".into(),
+                    UserMemory::PartialPayload => "Partial sector data (no NDEF)".into(),
+                    UserMemory::Payload => "Sector data (no NDEF)".into(),
+                    UserMemory::ConfirmedBlank => "No data".into(),
                 }
-            } else if !tag.pages.is_empty() {
-                if type2_has_user_payload(tag) {
-                    "Page data (no NDEF)".into()
-                } else {
-                    "No data".into()
+            } else if is_type2_tag(tag) {
+                match classify_type2_memory(tag) {
+                    UserMemory::HeaderOnly => "Header only (no user pages)".into(),
+                    UserMemory::LockedAll | UserMemory::PartialUnread => {
+                        "Partial / locked (no NDEF)".into()
+                    }
+                    UserMemory::PartialPayload => "Partial page data (no NDEF)".into(),
+                    UserMemory::Payload => "Page data (no NDEF)".into(),
+                    UserMemory::ConfirmedBlank => "No data".into(),
                 }
             } else if tag
                 .security
@@ -203,7 +313,7 @@ pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
             } else if tag.ats.is_some() {
                 "No NDEF data".into()
             } else {
-                "No data (UID only)".into()
+                "UID only (unread)".into()
             }
         }
         NfcProtocol::NfcF => "Transit / FeliCa ID card".into(),
@@ -225,14 +335,28 @@ pub fn plain_record_summary(tag: &NfcTag, record_idx: usize) -> String {
 
 fn content_tone(tag: &NfcTag) -> Tone {
     if !tag.ndef.is_empty() {
-        Tone::Ok
-    } else if is_mifare_classic(tag) && tag.sectors_total > 0 && tag.sectors_read == 0 {
-        Tone::Warn
-    } else if mfc_has_user_payload(tag) || (!tag.pages.is_empty() && type2_has_user_payload(tag)) {
-        Tone::Fg
-    } else {
-        Tone::Dim
+        return Tone::Ok;
     }
+    if tag.protocol == NfcProtocol::NfcA {
+        let mem = if is_mifare_classic(tag) {
+            Some(classify_mfc_memory(tag))
+        } else if is_type2_tag(tag) {
+            Some(classify_type2_memory(tag))
+        } else {
+            None
+        };
+        if let Some(m) = mem {
+            return match m {
+                UserMemory::ConfirmedBlank => Tone::Dim,
+                UserMemory::Payload => Tone::Fg,
+                UserMemory::HeaderOnly
+                | UserMemory::LockedAll
+                | UserMemory::PartialUnread
+                | UserMemory::PartialPayload => Tone::Warn,
+            };
+        }
+    }
+    Tone::Dim
 }
 
 pub fn plain_content_summary(tag: &NfcTag) -> String {
@@ -1590,7 +1714,7 @@ impl Model {
                     Kv::new("Passive", "Locks reading and emulation"),
                     Kv::new("Storage", "Session or captures, RAM if vault locked"),
                     Kv::new("Enter", "Shows the whole of a row that is cut"),
-                    Kv::new("Tip", "Keep the tag flat for one second"),
+                    Kv::new("Tip", "Hold tag steady until read ends"),
                 ];
                 Screen {
                     title: "Help".into(),
@@ -2198,9 +2322,78 @@ mod tests {
         blank_ntag.pages[130] = [0x00, 0x00, 0x00, 0xBD];
         assert_eq!(plain_content_summary(&blank_ntag), "No data");
 
-        let mut raw_ntag = blank_ntag;
+        let mut raw_ntag = blank_ntag.clone();
         raw_ntag.pages[6] = [0xCA, 0xFE, 0xBA, 0xBE];
         assert_eq!(plain_content_summary(&raw_ntag), "Page data (no NDEF)");
+
+        // 4/135 header-only NTAG (zero user payload pages read) must not claim blank memory.
+        let header_only_ntag = NfcTag {
+            pages: vec![[0u8; 4]; 4],
+            pages_total: 135,
+            security: Some("Read-Prot p04".into()),
+            ..blank_ntag.clone()
+        };
+        assert_eq!(
+            plain_content_summary(&header_only_ntag),
+            "Header only (no user pages)"
+        );
+        assert_ne!(plain_content_summary(&header_only_ntag), "No data");
+        assert_eq!(content_tone(&header_only_ntag), Tone::Warn);
+
+        // Partially read NTAG where unread/locked user pages remain and readable ones are blank.
+        let partial_ntag = NfcTag {
+            pages: blank_ntag.pages[..20].to_vec(),
+            pages_total: 135,
+            security: Some("Read-Prot p20".into()),
+            ..blank_ntag
+        };
+        assert_eq!(
+            plain_content_summary(&partial_ntag),
+            "Partial / locked (no NDEF)"
+        );
+        assert_ne!(plain_content_summary(&partial_ntag), "No data");
+        assert_eq!(content_tone(&partial_ntag), Tone::Warn);
+
+        // 0-sector SAK-identified MIFARE Classic (no sectors read) must not claim blank memory.
+        let sak_only_mfc = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "MIFARE Classic 1K".into(),
+            uid: vec![0xAA, 0xBB, 0xCC, 0xDD],
+            atqa: Some([0x04, 0x00]),
+            sak: Some(0x08),
+            mfc_blocks: Vec::new(),
+            sectors_read: 0,
+            sectors_total: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            plain_content_summary(&sak_only_mfc),
+            "UID only (0 sectors read)"
+        );
+        assert_ne!(plain_content_summary(&sak_only_mfc), "No data");
+        assert_eq!(content_tone(&sak_only_mfc), Tone::Warn);
+
+        // Partially readable MIFARE Classic where readable sectors are empty and locked ones remain.
+        let mut partial_mfc = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "MIFARE Classic 1K".into(),
+            uid: vec![0x11, 0x22, 0x33, 0x44],
+            atqa: Some([0x04, 0x00]),
+            sak: Some(0x08),
+            mfc_blocks: vec![MfcBlock::UNKNOWN; 64],
+            sectors_read: 4,
+            sectors_total: 16,
+            ..Default::default()
+        };
+        for blk in &mut partial_mfc.mfc_blocks[..16] {
+            *blk = MfcBlock::known([0u8; 16]);
+        }
+        assert_eq!(
+            plain_content_summary(&partial_mfc),
+            "Partial / locked (no NDEF)"
+        );
+        assert_ne!(plain_content_summary(&partial_mfc), "No data");
+        assert_eq!(content_tone(&partial_mfc), Tone::Warn);
 
         let uid_only = NfcTag {
             protocol: NfcProtocol::NfcA,
@@ -2209,7 +2402,8 @@ mod tests {
             sak: Some(0x01),
             ..Default::default()
         };
-        assert_eq!(plain_content_summary(&uid_only), "No data (UID only)");
+        assert_eq!(plain_content_summary(&uid_only), "UID only (unread)");
+        assert!(!plain_content_summary(&uid_only).contains("No data"));
     }
 
     #[test]
