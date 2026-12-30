@@ -35,6 +35,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential lld
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -42,6 +52,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: shell
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The script has the commits, so the key follows them.
@@ -61,3 +74,9 @@ jobs:
         if: always()
         continue-on-error: true
         run: shell/bin/cz-term/scripts/run-conformance.sh --summary >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prune non-reusable target artifacts before cache save
+        if: github.ref == 'refs/heads/main'
+        run: |
+          rm -rf shell/target/*/incremental shell/target/*/*.d shell/target/*/examples
+          find shell/target/debug -maxdepth 1 -type f -executable -delete 2>/dev/null || true

@@ -78,7 +78,7 @@ jobs:
             sleep 5
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential pkg-config libudev-dev libdrm-dev libgbm-dev \
+            build-essential lld pkg-config libudev-dev libdrm-dev libgbm-dev \
             libwayland-dev libxkbcommon-dev libfontconfig1-dev
 
       - name: Install Rust stable toolchain
@@ -90,6 +90,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: shell
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: rustfmt
@@ -114,6 +117,12 @@ jobs:
       - name: Slint shell builds without the device feature
         run: cargo check --manifest-path shell/Cargo.toml --locked -p flipctl --all-targets --features flipctl/slint
 
+      - name: Prune non-reusable target artifacts before cache save
+        if: github.ref == 'refs/heads/main'
+        run: |
+          rm -rf shell/target/*/incremental shell/target/*/*.d shell/target/*/examples
+          find shell/target/debug -maxdepth 1 -type f -executable -delete 2>/dev/null || true
+
   deck:
     name: Deck apps (tests, clippy)
     runs-on: ubuntu-24.04-arm
@@ -130,7 +139,7 @@ jobs:
             sleep 5
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential pkg-config libudev-dev libdrm-dev libgbm-dev \
+            build-essential lld pkg-config libudev-dev libdrm-dev libgbm-dev \
             libwayland-dev libxkbcommon-dev libfontconfig1-dev \
             libturbojpeg libsndfile1 libzbar0t64 cryptsetup-bin
 
@@ -143,6 +152,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: deck
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: License notices list every crate
@@ -161,6 +173,12 @@ jobs:
       - name: Tunnel scenes with the compiled cz-tunnel
         run: python3 -m unittest scripts/tests/test_cz_tunnel.py scripts/tests/test_cz_tunnel_golden.py
 
+      - name: Prune non-reusable target artifacts before cache save
+        if: github.ref == 'refs/heads/main'
+        run: |
+          rm -rf deck/target/*/incremental deck/target/*/*.d deck/target/*/examples
+          find deck/target/debug -maxdepth 1 -type f -executable -delete 2>/dev/null || true
+
   unleashed:
     name: Flipper Unleashed emulator (tests)
     runs-on: ubuntu-24.04-arm
@@ -168,6 +186,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential lld
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -178,6 +206,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: emulation/cz-unleashed
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: License notices list every crate
@@ -190,3 +221,9 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # CLIPPY_GATE is a list of flags
           cargo clippy --manifest-path emulation/cz-unleashed/Cargo.toml --all-targets --locked -- $CLIPPY_GATE
+
+      - name: Prune non-reusable target artifacts before cache save
+        if: github.ref == 'refs/heads/main'
+        run: |
+          rm -rf emulation/cz-unleashed/target/*/incremental emulation/cz-unleashed/target/*/*.d emulation/cz-unleashed/target/*/examples
+          find emulation/cz-unleashed/target/debug -maxdepth 1 -type f -executable -delete 2>/dev/null || true
