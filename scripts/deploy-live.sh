@@ -7,7 +7,7 @@
 #   4. Runs _deploy_remote.sh on the device. It places the files and restarts what uses them.
 #
 # Usage:
-#   ./scripts/deploy-live.sh kali@<cardputer-ip> [--full] [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]
+#   ./scripts/deploy-live.sh kali@<cardputer-ip> [--fast] [--only TARGET] [--full] [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]
 #
 # --full sends, installs and restarts everything, changed or not.
 
@@ -16,7 +16,8 @@ umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
+source "$SCRIPT_DIR/lib/shell-stage.sh"
+source "$SCRIPT_DIR/lib/timing.sh"
 KMOD_DIR="${PREBUILT_KMOD_DIR:-$REPO_ROOT/work/prebuilt-kmod}"
 CAM_CACHE_DIR="$REPO_ROOT/cache/camera"
 source "$SCRIPT_DIR/lib/stock-configs.sh"
@@ -24,15 +25,24 @@ source "$SCRIPT_DIR/lib/drivers.sh"
 
 parse_deploy_args() {
     TARGET=""
+    FAST=0
+    ONLY=""
     FULL=0
     REBUILD=0
     SKIP_APT=0
     RESET_CONFIGS=0
     UI_MODE="czctl"
 
-    local arg usage="Usage: $0 kali@<cardputer-ip> [--full] [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]"
-    for arg in "$@"; do
+    local arg usage="Usage: $0 kali@<cardputer-ip> [--fast] [--only TARGET] [--full] [--rebuild] [--skip-apt] [--keep-applaunch] [--reset-configs]"
+    while (( $# )); do
+        arg=$1
+        shift
         case "$arg" in
+            --fast) FAST=1 ;;
+            --only)
+                [[ -z "$ONLY" && $# -gt 0 ]] || { echo "$usage" >&2; exit 1; }
+                ONLY=$(shell_target "$1") || exit 1
+                shift ;;
             --full)           FULL=1 ;;
             --rebuild)        REBUILD=1 ;;
             --skip-apt)       SKIP_APT=1 ;;
@@ -57,6 +67,10 @@ parse_deploy_args() {
         esac
     done
 
+    if [[ -n "$ONLY" && ( "$FULL" == 1 || "$RESET_CONFIGS" == 1 || "$UI_MODE" != czctl ) ]]; then
+        echo "--only cannot change global settings or be combined with --full" >&2
+        exit 1
+    fi
     if [[ -z "$TARGET" ]]; then
         echo "$usage" >&2
         exit 1
@@ -64,7 +78,18 @@ parse_deploy_args() {
 }
 parse_deploy_args "$@"
 
+PREBUILT_DIR=$(shell_stage)
+build_args=()
+profile=release
+if (( FAST )); then
+    build_args+=(--fast)
+    profile=dev-opt
+fi
 need_build="$REBUILD"
+if [[ -n "$ONLY" ]]; then
+    build_args+=(--only "$ONLY")
+    need_build=1
+fi
 for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
 done
@@ -73,13 +98,123 @@ for ub in panel qemu-system-arm; do
 done
 if [[ "$need_build" -eq 0 ]]; then
     inputs="$("$SCRIPT_DIR/cz-shell-inputs.sh")"
-    if [[ ! -f "$PREBUILT_DIR/.inputs.sha256" || "$inputs" != "$(<"$PREBUILT_DIR/.inputs.sha256")" ]]; then
+    if [[ ! -f "$PREBUILT_DIR/.profile" || "$(<"$PREBUILT_DIR/.profile")" != "$profile" ||
+          ! -f "$PREBUILT_DIR/.inputs.sha256" || "$inputs" != "$(<"$PREBUILT_DIR/.inputs.sha256")" ]]; then
         echo "[*] Staged shell inputs changed or unknown; rebuilding"
         need_build=1
     fi
 fi
 if [[ "$need_build" -eq 1 ]]; then
-    PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh"
+    PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh" "${build_args[@]}"
+fi
+timing "build"
+
+WORK="$(mktemp -d)"
+TMP_BUNDLE="$WORK/bundle"
+FILES="$TMP_BUNDLE/files"
+MANIFEST="$TMP_BUNDLE/manifest"
+REMOTE_DIR=""
+SSH=(ssh)
+
+finish() {
+    [[ -z "$REMOTE_DIR" ]] || "${SSH[@]}" "$TARGET" "rm -rf $REMOTE_DIR" </dev/null || true
+    [[ ! -S "$WORK/ssh" ]] || "${SSH[@]}" -O exit "$TARGET" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap finish EXIT
+
+send_bundle() {
+    timing "staging"
+    # One login for all calls below, unless the user's own ssh settings share it already.
+    if ! ssh -G "$TARGET" | grep '^controlpath ' | grep -qvx 'controlpath none'; then
+        SSH+=(-o ControlMaster=auto -o ControlPath="$WORK/ssh" -o ControlPersist=yes)
+    fi
+    if (( FULL )); then full=" --full"; else full=""; fi
+
+    # Everything goes into a folder that only the login user can open.
+    echo "[*] Asking $TARGET what it needs ..."
+    needed="$(tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - live_files.py manifest | "${SSH[@]}" "$TARGET" \
+        "set -e; d=\$(mktemp -d /var/tmp/cz-live-sync.XXXXXX); echo \$d; tar --no-same-owner -xzf - -C \$d; python3 -I \$d/live_files.py probe$full || { rm -rf \$d; exit 1; }")"
+    [[ "${needed%%$'\n'*}" =~ ^/var/tmp/cz-live-sync\.[A-Za-z0-9]+$ ]] || { echo "[!] The device did not answer as expected" >&2; exit 1; }
+    REMOTE_DIR="${BASH_REMATCH[0]}"
+    if [[ -n "$ONLY" && "$needed" != "$REMOTE_DIR" && "$needed" != "$REMOTE_DIR"$'\n'"files/usr/bin/$ONLY" ]]; then
+        echo "Unexpected file request for a scoped deploy" >&2
+        exit 1
+    fi
+    timing "SSH probe"
+
+    if grep -qx step:camera_app <<< "$needed"; then
+        mkdir -p "$WORK/shim/DEBIAN" "$WORK/shim/usr/share/doc/cz-rpi-libcamera"
+        mv "$TMP_BUNDLE/step/camera_app/control" "$WORK/shim/DEBIAN/control"
+        printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$WORK/shim/usr/share/doc/cz-rpi-libcamera/README"
+        dpkg-deb --root-owner-group -Zxz --build "$WORK/shim" "$TMP_BUNDLE/step/camera_app/cz-rpi-libcamera.deb" >/dev/null
+    fi
+    {
+        find "$TMP_BUNDLE" -mindepth 1 -maxdepth 1 -printf '%P\n' | grep -vxE 'files|step|manifest|live_files\.py'
+        sed -nE 's#^step:#step/#p; /^files\//p' <<< "$needed"
+    } > "$WORK/send"
+    files="$(sed -n 's#^files/##p' "$WORK/send")"
+    steps="$(sed -n 's#^step/##p' "$WORK/send" | paste -sd' ')"
+    if [[ -z "$files" ]]; then
+        echo "[*] All files on the device are up to date"
+    elif (( $(wc -l <<< "$files") <= 10 )); then
+        printf '[*] Sending %s\n' $files
+    else
+        echo "[*] Sending $(wc -l <<< "$files") files"
+    fi
+    [[ -z "$steps" ]] || echo "[*] Steps to run: $steps"
+    tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -T "$WORK/send" -czf - |
+        "${SSH[@]}" "$TARGET" "tar --no-same-owner -xzf - -C $REMOTE_DIR"
+
+    timing "transfer"
+
+    # On a terminal of its own: when sudo on the device asks for the password
+    # (Settings -> Security -> sudo), it asks there.
+    dir="$REMOTE_DIR"
+    REMOTE_DIR=""
+    "${SSH[@]}" -t "$TARGET" "sudo $dir/_deploy_remote.sh; rc=\$?; sudo rm -rf $dir; exit \$rc"
+    timing "remote install"
+    echo "[+] Live deployment complete!"
+}
+
+if [[ -n "$ONLY" ]]; then
+    # No app/config pruning, package resolution, migrations, or version changes.
+    install -D -m 755 "$PREBUILT_DIR/bin/$ONLY" "$FILES/usr/bin/$ONLY"
+    cp -a "$SCRIPT_DIR/lib/live_files.py" "$TMP_BUNDLE/"
+    python3 -I "$TMP_BUNDLE/live_files.py" list "$FILES" > "$MANIFEST"
+    cat > "$TMP_BUNDLE/_deploy_remote.sh" <<'SCOPED'
+#!/usr/bin/env bash
+# Runs under sudo on the device. Only a one-file manifest is valid here.
+set -euo pipefail
+cd "$(dirname "$0")"
+exec 8>/run/cz-mtp-update.lock
+flock -n 8 || { echo "MTP startup or another deployment is in progress." >&2; exit 1; }
+if [[ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ]] ||
+    systemctl is-active --quiet cz-mtp.service || pgrep -x umtprd >/dev/null; then
+    echo "Finish MTP transfers and switch to USB Net before live deployment." >&2
+    exit 1
+fi
+read -r kind mode digest path < manifest
+[[ "$kind" == f && "$mode" == 0755 && "$path" =~ ^usr/bin/[a-z0-9-]+$ && $(wc -l < manifest) == 1 ]]
+if [[ -f "files/$path" ]]; then
+    echo "$digest  files/$path" | sha256sum -c -
+else
+    # The unprivileged probe said it was current. Check again under the lock.
+    echo "$digest  /$path" | sha256sum -c -
+fi
+changes=$(python3 -I ./live_files.py changed)
+[[ -n "$changes" ]] || exit 0
+python3 -I ./live_files.py place
+# Interactive apps pick up the new executable on their next start.
+case "$path" in
+    usr/bin/czctl) systemctl try-restart czctl.service ;;
+    usr/bin/cz-mesh-pipe) systemctl try-restart cz-mesh-listen.service ;;
+    usr/bin/cz-sys) systemctl try-restart cz-tunnel-ca-http.service cz-tunnel-portal-grace.service ;;
+esac
+SCOPED
+    chmod 755 "$TMP_BUNDLE/_deploy_remote.sh"
+    send_bundle
+    exit 0
 fi
 
 # Ensure SHA256-verified M5 CameraApp, APPLaunch and RPi libcamera runtime debs are cached locally.
@@ -99,20 +234,6 @@ CAMERA_APP_DEB="$(ls "$REPO_ROOT/cache/apps/active/"*[Cc]amera*_arm64.deb "$REPO
 [[ -n "$CAMERA_APP_DEB" && -f "$CAMERA_APP_DEB" ]] || { echo "ERROR: Camera app .deb missing in cache/apps" >&2; exit 1; }
 APPLAUNCH_DEB="$(ls "$REPO_ROOT/cache/apps/active/applaunch_"*_arm64.deb "$REPO_ROOT/cache/apps/locked/applaunch_"*_arm64.deb 2>/dev/null | head -n1)"
 [[ -n "$APPLAUNCH_DEB" && -f "$APPLAUNCH_DEB" ]] || { echo "ERROR: APPLaunch .deb missing in cache/apps" >&2; exit 1; }
-
-WORK="$(mktemp -d)"
-TMP_BUNDLE="$WORK/bundle"
-FILES="$TMP_BUNDLE/files"
-MANIFEST="$TMP_BUNDLE/manifest"
-REMOTE_DIR=""
-SSH=(ssh)
-
-finish() {
-    [[ -z "$REMOTE_DIR" ]] || "${SSH[@]}" "$TARGET" "rm -rf $REMOTE_DIR" </dev/null || true
-    [[ ! -S "$WORK/ssh" ]] || "${SSH[@]}" -O exit "$TARGET" 2>/dev/null || true
-    rm -rf "$WORK"
-}
-trap finish EXIT
 
 # What goes on the device as it is. Everything in $FILES has its final path.
 mkdir -p "$FILES/usr/bin" "$FILES/usr/lib" "$FILES/usr/local/bin" "$FILES/usr/share/doc" \
@@ -1373,45 +1494,4 @@ cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" "$REPO_ROOT/scripts/migra
 chmod 755 "$TMP_BUNDLE/_deploy_remote.sh"
 chmod -R go-w "$TMP_BUNDLE"
 
-# One login for all calls below, unless the user's own ssh settings share it already.
-if ! ssh -G "$TARGET" | grep '^controlpath ' | grep -qvx 'controlpath none'; then
-    SSH+=(-o ControlMaster=auto -o ControlPath="$WORK/ssh" -o ControlPersist=yes)
-fi
-if (( FULL )); then full=" --full"; else full=""; fi
-
-# Everything goes into a folder that only the login user can open.
-echo "[*] Asking $TARGET what it needs ..."
-needed="$(tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -czf - live_files.py manifest | "${SSH[@]}" "$TARGET" \
-    "set -e; d=\$(mktemp -d /var/tmp/cz-live-sync.XXXXXX); echo \$d; tar --no-same-owner -xzf - -C \$d; python3 -I \$d/live_files.py probe$full || { rm -rf \$d; exit 1; }")"
-[[ "${needed%%$'\n'*}" =~ ^/var/tmp/cz-live-sync\.[A-Za-z0-9]+$ ]] || { echo "[!] The device did not answer as expected" >&2; exit 1; }
-REMOTE_DIR="${BASH_REMATCH[0]}"
-
-if grep -qx step:camera_app <<< "$needed"; then
-    mkdir -p "$WORK/shim/DEBIAN" "$WORK/shim/usr/share/doc/cz-rpi-libcamera"
-    mv "$TMP_BUNDLE/step/camera_app/control" "$WORK/shim/DEBIAN/control"
-    printf 'Isolated Raspberry Pi libcamera runtime (/opt/rpi-libcamera).\n' > "$WORK/shim/usr/share/doc/cz-rpi-libcamera/README"
-    dpkg-deb --root-owner-group -Zxz --build "$WORK/shim" "$TMP_BUNDLE/step/camera_app/cz-rpi-libcamera.deb" >/dev/null
-fi
-{
-    find "$TMP_BUNDLE" -mindepth 1 -maxdepth 1 -printf '%P\n' | grep -vxE 'files|step|manifest|live_files\.py'
-    sed -nE 's#^step:#step/#p; /^files\//p' <<< "$needed"
-} > "$WORK/send"
-files="$(sed -n 's#^files/##p' "$WORK/send")"
-steps="$(sed -n 's#^step/##p' "$WORK/send" | paste -sd' ')"
-if [[ -z "$files" ]]; then
-    echo "[*] All files on the device are up to date"
-elif (( $(wc -l <<< "$files") <= 10 )); then
-    printf '[*] Sending %s\n' $files
-else
-    echo "[*] Sending $(wc -l <<< "$files") files"
-fi
-[[ -z "$steps" ]] || echo "[*] Steps to run: $steps"
-tar --owner=0 --group=0 --numeric-owner -C "$TMP_BUNDLE" -T "$WORK/send" -czf - |
-    "${SSH[@]}" "$TARGET" "tar --no-same-owner -xzf - -C $REMOTE_DIR"
-
-# On a terminal of its own: when sudo on the device asks for the password
-# (Settings -> Security -> sudo), it asks there.
-dir="$REMOTE_DIR"
-REMOTE_DIR=""
-"${SSH[@]}" -t "$TARGET" "sudo $dir/_deploy_remote.sh; rc=\$?; sudo rm -rf $dir; exit \$rc"
-echo "[+] Live deployment complete!"
+send_bundle
