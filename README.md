@@ -119,7 +119,7 @@ The CardputerZero has a quad-core Cortex-A53 processor and 512 MB of LPDDR2 RAM.
 
 ### Install on Stock CardputerZero OS (No PC Needed)
 
-If your device runs Stock CardputerZero OS, you can install **Kali Cyberdeck** over Wi-Fi with no computer or SD card reader. You can **keep Stock OS and Dual-Boot** (32 GB+ microSD recommended) or **erase the entire card with Full Replace** (16 GB+ microSD).
+If your device runs Stock CardputerZero OS, you can install **Kali Cyberdeck** over Wi-Fi with no computer or SD card reader. You can **keep Stock OS and Dual-Boot** (32 GB+ microSD recommended) or **erase the entire card with Full Replace** (16 GB+ microSD). The installer is tested on Stock OS only, because other systems can lack required packages in their software sources. If you want to try Dual-Boot with another OS, see [issue #20](https://github.com/on-my-machine-works/kali-on-cardputerzero/issues/20) for helper scripts.
 
 > [!WARNING]
 > Back up your card first and keep the device powered throughout installation. A power loss while Dual-Boot shrinks the Stock OS partition can corrupt Stock OS. See [Install and First Boot](docs/install.md).
