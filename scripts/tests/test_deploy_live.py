@@ -24,13 +24,16 @@ class StagedInputs(unittest.TestCase):
     def test_rebuild_after_edit_add_delete_and_rename(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("shell/bin/flipctl/src/main.rs", "shell/Cargo.lock", "deck/Cargo.toml",
+            for name in (".cargo/config.toml", "overlays/payloads/example", "shell/bin/flipctl/src/main.rs", "shell/Cargo.lock", "deck/Cargo.toml",
                          "shell/crates/flipper-ui/ui/root.slint", "emulation/cz-unleashed/Cargo.toml",
                          "src/cz-qr-scan.cpp", "src/cz-camera-engine.cpp", "src/qr-decoder.h", "overlays/apps/a.fap.sh",
+                         "docs/flipper-zero-unleashed.md", "emulation/cz-unleashed/THIRD-PARTY-LICENSES.md",
                          "upstream.lock.json", "scripts/zmx.wrapper", "scripts/build-cz-shell.sh"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
+            lock = root / "upstream.lock.json"
+            lock.write_text('{"tools": {}}')
             script = shutil.copy(SCRIPTS / "cz-shell-inputs.sh", root / "scripts")
             shutil.copytree(SCRIPTS / "lib", root / "scripts/lib")
 
@@ -44,6 +47,11 @@ class StagedInputs(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             self.assertEqual(fingerprint(), before)
+            lock.write_text('{"tools": {}, "apps": ["new"]}')
+            self.assertEqual(fingerprint(), before)
+            lock.write_text('{"tools": {"ov": "changed"}}')
+            self.assertNotEqual(fingerprint(), before)
+            lock.write_text('{"tools": {}}')
             source = root / "shell/Cargo.lock"
             source.write_text("changed")
             os.utime(source, (1, 1))
@@ -81,6 +89,7 @@ class StagedInputs(unittest.TestCase):
                 return "BUILD" in output.splitlines()
 
             self.assertTrue(rebuild(), "legacy staging without a fingerprint")
+            (staged / ".profile").write_text("release\n")
             (staged / ".inputs.sha256").write_text(fingerprint() + "\n")
             self.assertFalse(rebuild())
             launcher.unlink()
