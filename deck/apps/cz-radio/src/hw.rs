@@ -353,7 +353,7 @@ pub fn discover_tools() -> ToolBins {
     ToolBins {
         rtl_433: bin_in_path("rtl_433"),
         rtl_power: bin_in_path("rtl_power"),
-        rtl_fm: bin_in_path("rtl_fm"),
+        rtl_fm: bin_in_path("rtl_fm") || crate::rtlsdr::is_available(),
         rtl_tcp: bin_in_path("rtl_tcp"),
     }
 }

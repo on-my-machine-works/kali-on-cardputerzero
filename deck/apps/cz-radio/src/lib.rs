@@ -12,8 +12,10 @@ use cz_runner::{Ending, Event, Job, Throttle};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 pub mod audio;
+pub mod dsp;
 pub mod hw;
 pub mod ism;
+pub mod rtlsdr;
 pub mod save;
 pub mod state;
 pub mod sweep;
@@ -277,6 +279,16 @@ impl Inner {
                         },
                     ));
                 }
+                Effect::TuneAudio(cfg) => {
+                    let tuned_live = self
+                        .audio_worker
+                        .as_ref()
+                        .is_some_and(|aw| aw.retune(cfg));
+                    if !tuned_live && self.model.running == Some(Preset::Audio) {
+                        let dev_idx = self.model.hw.usable_device().map(|d| d.index).unwrap_or(0);
+                        self.run(vec![Effect::StartAudio { dev_idx, cfg }]);
+                    }
+                }
                 Effect::SetAudioVolume(pct) => {
                     self.audio_vol.store(pct, Ordering::Relaxed);
                 }
@@ -417,17 +429,32 @@ impl App {
 
     pub fn tick() {
         with(|i| {
+            let posture = cz_kit::audio::current_posture();
+            let headphones = cz_kit::audio::probe_headphones_plugged();
+            let speaker = speaker::on();
+            let storage_mode = cz_cap::loot::current_mode();
+            let now_unix = cz_hub::time::now_unix();
+            if !cz_runner::fixture_mode()
+                && i.model.running == Some(Preset::Audio)
+                && posture == i.model.posture
+                && headphones == i.model.headphones
+                && speaker == i.model.speaker
+                && storage_mode == i.model.storage_mode
+            {
+                i.model.now_unix = now_unix;
+                return;
+            }
             let mut out = Vec::new();
             i.model.apply(
                 Msg::EnvRefreshed {
                     hw: hw::discover_hardware(),
                     endpoints: tcp::discover_endpoints(),
                     tcp_proc_clients: tcp::count_established_clients(),
-                    posture: cz_kit::audio::current_posture(),
-                    headphones: cz_kit::audio::probe_headphones_plugged(),
-                    speaker: speaker::on(),
-                    storage_mode: cz_cap::loot::current_mode(),
-                    now_unix: cz_hub::time::now_unix(),
+                    posture,
+                    headphones,
+                    speaker,
+                    storage_mode,
+                    now_unix,
                 },
                 &mut out,
             );

@@ -1,7 +1,9 @@
-//! Plays `rtl_fm` through `pw-cat`, in the headphones or on the speaker. The speaker plays only
-//! with `Speaker` on in the settings, and not in Stealth or Passive.
+//! Native `librtlsdr` + `48 kHz` DSP playback through `pw-cat`, with a ring-buffered `rtl_fm`
+//! fallback when `librtlsdr.so.0` is absent. The speaker plays only with `Speaker` on in the
+//! settings, and never in Stealth or Passive.
 
-use std::io::{BufRead, BufReader};
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -13,16 +15,76 @@ use std::time::{Duration, Instant};
 use cz_hub::posture::Posture;
 use cz_hub::speaker;
 use cz_kit::audio::{
-    choose_output, current_posture, probe_headphones_plugged, relay_s16le_scaled,
-    spawn_pw_cat_playback, AudioOutput, AudioRouteGuard, Es8389Jack, StreamOutcome,
+    choose_output, current_posture, probe_headphones_plugged, scale_s16le_sample,
+    spawn_pw_cat_playback_with_latency, AudioOutput, AudioRouteGuard, Es8389Jack, StreamOutcome,
     CODEC_DRAIN_WAIT, DEFAULT_HEADPHONES_VOL_PCT, DEFAULT_SPEAKER_VOL_PCT, MAX_VOL_PCT,
-    MIN_VOL_PCT, PLUG_IN, SINK, SPEAKER_BLOCKED, VOL_STEP_PCT,
+    MIN_VOL_PCT, PLUG_IN, SINK, SPEAKER_BLOCKED, STREAM_PW_LATENCY_MS, VOL_STEP_PCT,
 };
 use cz_kit::{Kv, Tone};
 use cz_runner::handoff::{self, find_executable, TermJob};
 use cz_runner::Ending;
 
+use crate::dsp::{Demodulator, AUDIO_RATE_HZ, CAPTURE_RATE_HZ};
+use crate::rtlsdr::{self, RtlSession};
 use crate::sweep::format_freq_mhz;
+
+const PCM_RING_CAP_SAMPLES: usize = 16_384;
+const PCM_PREBUFFER_SAMPLES: usize = 2_400;
+const PCM_WRITE_FRAME_SAMPLES: usize = 960;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TunerGain {
+    #[default]
+    Auto,
+    Db9,
+    Db19,
+    Db28,
+    Db38,
+    Db48,
+}
+
+impl TunerGain {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Db9,
+        Self::Db19,
+        Self::Db28,
+        Self::Db38,
+        Self::Db48,
+    ];
+
+    pub fn step(self, up: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&g| g == self).unwrap_or(0);
+        let next = if up {
+            (idx + 1) % Self::ALL.len()
+        } else {
+            (idx + Self::ALL.len() - 1) % Self::ALL.len()
+        };
+        Self::ALL[next]
+    }
+
+    pub fn tenth_db(self) -> Option<i32> {
+        match self {
+            Self::Auto => None,
+            Self::Db9 => Some(90),
+            Self::Db19 => Some(197),
+            Self::Db28 => Some(280),
+            Self::Db38 => Some(386),
+            Self::Db48 => Some(480),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (AGC)",
+            Self::Db9 => "9.0 dB",
+            Self::Db19 => "19.7 dB",
+            Self::Db28 => "28.0 dB",
+            Self::Db38 => "38.6 dB",
+            Self::Db48 => "48.0 dB",
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AudioDemod {
@@ -104,9 +166,16 @@ impl AudioDemod {
         }
     }
 
-    pub fn pcm_rate_hz(self) -> u32 {
+    pub fn tuner_bw_hz(self) -> u32 {
         match self {
-            Self::Wbfm => 32_000,
+            Self::Wbfm => 250_000,
+            Self::AirbandAm | Self::VhfNbfm | Self::UhfNbfm => 300_000,
+        }
+    }
+
+    pub fn fallback_pcm_rate_hz(self) -> u32 {
+        match self {
+            Self::Wbfm => AUDIO_RATE_HZ,
             Self::AirbandAm | Self::VhfNbfm | Self::UhfNbfm => 24_000,
         }
     }
@@ -137,6 +206,7 @@ pub struct AudioConfig {
     pub demod: AudioDemod,
     pub freq_hz: u64,
     pub squelch: u32,
+    pub gain: TunerGain,
     pub output: AudioOutput,
     pub hp_vol_pct: u16,
     pub spk_vol_pct: u16,
@@ -154,6 +224,7 @@ impl AudioConfig {
             demod,
             freq_hz: demod.default_freq_hz(),
             squelch: demod.default_squelch(),
+            gain: TunerGain::Auto,
             output: AudioOutput::Headphones,
             hp_vol_pct: DEFAULT_HEADPHONES_VOL_PCT,
             spk_vol_pct: DEFAULT_SPEAKER_VOL_PCT,
@@ -232,24 +303,47 @@ impl AudioConfig {
         };
     }
 
+    pub fn step_gain(&mut self, up: bool) -> TunerGain {
+        self.gain = self.gain.step(up);
+        self.gain
+    }
+
     pub fn rtl_fm_args(self, dev_idx: usize) -> Vec<String> {
         let mut args = vec![
             "-d".into(),
             dev_idx.to_string(),
             "-f".into(),
             self.freq_hz.to_string(),
-            "-M".into(),
-            self.demod.rtl_fm_mod_flag().into(),
         ];
+        if let Some(g) = self.gain.tenth_db() {
+            args.extend(["-g".into(), format!("{:.1}", g as f32 / 10.0)]);
+        }
         match self.demod {
             AudioDemod::Wbfm => {
-                args.extend(["-r".into(), "32000".into()]);
+                args.extend([
+                    "-M".into(),
+                    "fm".into(),
+                    "-s".into(),
+                    "192000".into(),
+                    "-r".into(),
+                    "48000".into(),
+                    "-A".into(),
+                    "fast".into(),
+                    "-E".into(),
+                    "dc".into(),
+                    "-E".into(),
+                    "deemp".into(),
+                    "-F".into(),
+                    "9".into(),
+                ]);
                 if self.squelch > 0 {
                     args.extend(["-l".into(), self.squelch.to_string()]);
                 }
             }
             AudioDemod::AirbandAm | AudioDemod::VhfNbfm | AudioDemod::UhfNbfm => {
                 args.extend([
+                    "-M".into(),
+                    self.demod.rtl_fm_mod_flag().into(),
                     "-s".into(),
                     "24000".into(),
                     "-r".into(),
@@ -267,7 +361,7 @@ impl AudioConfig {
         self,
         ready: Result<(), &str>,
         running: bool,
-        rtl_fm_ok: bool,
+        audio_backend_ok: bool,
         last_err: Option<&str>,
     ) -> Vec<Kv> {
         let step_khz = self.demod.step_hz() as f64 / 1_000.0;
@@ -289,13 +383,12 @@ impl AudioConfig {
         };
         let status = if let Some(err) = last_err {
             (err.to_string(), Tone::Bad)
-        } else if !rtl_fm_ok {
-            ("rtl_fm missing (apt install rtl-sdr)".into(), Tone::Warn)
+        } else if !audio_backend_ok {
+            ("librtlsdr/rtl_fm missing (apt install rtl-sdr)".into(), Tone::Warn)
         } else if running {
             (
                 format!(
-                    "LIVE {} Hz s16le @ {vol}% ({})",
-                    self.demod.pcm_rate_hz(),
+                    "LIVE {AUDIO_RATE_HZ} Hz s16le @ {vol}% ({})",
                     self.output.short_tag()
                 ),
                 Tone::Ok,
@@ -324,9 +417,151 @@ impl AudioConfig {
                 "Preset",
                 format!("{} ({})  < [6] >", self.demod.label(), self.demod.band_desc()),
             ),
+            Kv::new("Gain", format!("{}  < -/+ >", self.gain.label())),
             Kv::new("State", status.0).tone(status.1),
         ]
     }
+}
+
+struct PcmQueue {
+    buf: VecDeque<i16>,
+    primed: bool,
+    closed: bool,
+}
+
+struct PcmRing {
+    lock: Mutex<PcmQueue>,
+    cv: Condvar,
+}
+
+impl PcmRing {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            lock: Mutex::new(PcmQueue {
+                buf: VecDeque::with_capacity(PCM_RING_CAP_SAMPLES),
+                primed: false,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn push_samples(&self, samples: &[i16]) {
+        if samples.is_empty() {
+            return;
+        }
+        let Ok(mut q) = self.lock.lock() else {
+            return;
+        };
+        if q.closed {
+            return;
+        }
+        let total = q.buf.len() + samples.len();
+        if total > PCM_RING_CAP_SAMPLES {
+            let drop_n = (total - PCM_RING_CAP_SAMPLES).min(q.buf.len());
+            q.buf.drain(..drop_n);
+        }
+        q.buf.extend(samples.iter().copied());
+        if q.buf.len() >= PCM_PREBUFFER_SAMPLES {
+            q.primed = true;
+        }
+        if q.primed {
+            self.cv.notify_one();
+        }
+    }
+
+    fn clear_for_retune(&self) {
+        if let Ok(mut q) = self.lock.lock() {
+            q.buf.clear();
+            q.primed = false;
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut q) = self.lock.lock() {
+            q.closed = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn drain_to_writer(
+        &self,
+        mut dst: impl Write,
+        vol_pct: &AtomicU16,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
+        let mut frame = Vec::with_capacity(PCM_WRITE_FRAME_SAMPLES);
+        let mut bytes = Vec::with_capacity(PCM_WRITE_FRAME_SAMPLES * 2);
+        while !stop.load(Ordering::Acquire) {
+            frame.clear();
+            {
+                let Ok(mut q) = self.lock.lock() else {
+                    break;
+                };
+                while (!q.primed || q.buf.is_empty()) && !q.closed && !stop.load(Ordering::Acquire)
+                {
+                    let Ok((next, _)) = self.cv.wait_timeout(q, Duration::from_millis(25)) else {
+                        return Ok(());
+                    };
+                    q = next;
+                }
+                if stop.load(Ordering::Acquire) || (q.closed && q.buf.is_empty()) {
+                    break;
+                }
+                let take = q.buf.len().min(PCM_WRITE_FRAME_SAMPLES);
+                frame.extend(q.buf.drain(..take));
+                if q.buf.is_empty() && !q.closed {
+                    q.primed = false;
+                }
+            }
+            if frame.is_empty() {
+                continue;
+            }
+            let pct = vol_pct.load(Ordering::Relaxed);
+            bytes.clear();
+            for &s in &frame {
+                bytes.extend_from_slice(&scale_s16le_sample(s, pct).to_le_bytes());
+            }
+            if let Err(e) = dst.write_all(&bytes) {
+                if e.kind() == io::ErrorKind::BrokenPipe {
+                    break;
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn pipe_s16le_into_ring(mut src: impl Read, ring: &PcmRing, stop: &AtomicBool) {
+    let mut raw = [0u8; 4096];
+    let mut samples = Vec::with_capacity(2048);
+    let mut carry: Option<u8> = None;
+    while !stop.load(Ordering::Acquire) {
+        let offset = if let Some(b0) = carry.take() {
+            raw[0] = b0;
+            1
+        } else {
+            0
+        };
+        let n = match src.read(&mut raw[offset..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let filled = offset + n;
+        let even = filled & !1;
+        if filled > even {
+            carry = Some(raw[even]);
+        }
+        samples.clear();
+        for chunk in raw[..even].chunks_exact(2) {
+            samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        ring.push_samples(&samples);
+    }
+    ring.close();
 }
 
 fn kill_and_reap(child: &mut Child, pgid_kill: bool) {
@@ -359,10 +594,13 @@ fn kill_and_reap(child: &mut Child, pgid_kill: bool) {
     let _ = child.wait();
 }
 
+type CancelHook = Arc<dyn Fn() + Send + Sync>;
+
 struct ActiveAbort {
     stop: Arc<AtomicBool>,
     rtl_pgid: i32,
     pw_pid: i32,
+    cancel_native: Option<CancelHook>,
     done: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -373,6 +611,9 @@ pub fn emergency_stop() {
     let active = ACTIVE_ABORT.lock().ok().and_then(|mut g| g.take());
     if let Some(a) = active {
         a.stop.store(true, Ordering::Release);
+        if let Some(cancel) = &a.cancel_native {
+            cancel();
+        }
         if a.pw_pid > 0 {
             // SAFETY: `pw_pid` is a child that the worker has not waited for yet.
             unsafe {
@@ -443,8 +684,303 @@ fn pretend(stop: &AtomicBool) -> StreamOutcome {
     StreamOutcome::Stopped
 }
 
+fn run_native_session(
+    dev_idx: usize,
+    mut cur_cfg: AudioConfig,
+    jack: Es8389Jack,
+    volume_pct: Arc<AtomicU16>,
+    tune_slot: Arc<Mutex<Option<AudioConfig>>>,
+    stop_flag: Arc<AtomicBool>,
+) -> (StreamOutcome, Option<String>) {
+    let session = match RtlSession::open(
+        dev_idx,
+        CAPTURE_RATE_HZ,
+        cur_cfg.freq_hz,
+        cur_cfg.demod.tuner_bw_hz(),
+        cur_cfg.gain,
+        stop_flag.clone(),
+    ) {
+        Ok(s) => Arc::new(s),
+        Err(e) => return (StreamOutcome::Failed, Some(cz_kit::fit(&e, 44))),
+    };
+
+    let mut pw = match spawn_pw_cat_playback_with_latency(
+        AUDIO_RATE_HZ,
+        STREAM_PW_LATENCY_MS,
+        Stdio::piped(),
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            session.cancel();
+            return (StreamOutcome::Failed, Some(format!("pw-cat: {e}")));
+        }
+    };
+
+    let Some(pw_stdin) = pw.stdin.take() else {
+        kill_and_reap(&mut pw, false);
+        session.cancel();
+        return (
+            StreamOutcome::Failed,
+            Some("pw-cat stdin unavailable".into()),
+        );
+    };
+
+    let mut guard = match AudioRouteGuard::acquire(jack) {
+        Ok(g) => g,
+        Err(reason) => {
+            kill_and_reap(&mut pw, false);
+            session.cancel();
+            return (reason, None);
+        }
+    };
+    if guard.output() != cur_cfg.output {
+        let output = guard.output();
+        let pct = AudioConfig { output, ..cur_cfg }.volume_pct();
+        volume_pct.store(pct, Ordering::Relaxed);
+    }
+
+    let ring = PcmRing::new();
+    let cancel_session = session.clone();
+    let cancel_ring = ring.clone();
+    if let Ok(mut slot) = ACTIVE_ABORT.lock() {
+        if let Some(a) = slot.as_mut() {
+            if Arc::ptr_eq(&a.stop, &stop_flag) {
+                a.pw_pid = pw.id() as i32;
+                a.cancel_native = Some(Arc::new(move || {
+                    cancel_ring.close();
+                    cancel_session.cancel();
+                }));
+            }
+        }
+    }
+
+    let writer_ring = ring.clone();
+    let writer_vol = volume_pct.clone();
+    let writer_stop = stop_flag.clone();
+    let writer_join = thread::spawn(move || {
+        let _ = writer_ring.drain_to_writer(pw_stdin, &writer_vol, &writer_stop);
+    });
+
+    let mut demod = Demodulator::new(cur_cfg.demod);
+    let mut pcm_scratch = Vec::with_capacity(2048);
+    let mut retune_err: Option<String> = None;
+
+    let outcome = loop {
+        if stop_flag.load(Ordering::Acquire) {
+            break StreamOutcome::Stopped;
+        }
+        if let Some(cutoff) = guard.poll_cutoff() {
+            break cutoff;
+        }
+        if let Ok(Some(st)) = pw.try_wait() {
+            break if st.success() {
+                StreamOutcome::Done
+            } else {
+                StreamOutcome::Failed
+            };
+        }
+
+        if let Some(next) = tune_slot.lock().ok().and_then(|mut g| g.take()) {
+            let rf_changed = next.freq_hz != cur_cfg.freq_hz
+                || next.demod != cur_cfg.demod
+                || next.gain != cur_cfg.gain;
+            cur_cfg = next;
+            if rf_changed {
+                if let Err(e) = session.retune(
+                    cur_cfg.freq_hz,
+                    cur_cfg.demod.tuner_bw_hz(),
+                    cur_cfg.gain,
+                ) {
+                    retune_err = Some(cz_kit::fit(&e, 44));
+                    break StreamOutcome::Failed;
+                }
+                ring.clear_for_retune();
+                demod.reset_for_retune(cur_cfg.demod);
+            }
+        }
+
+        match session.recv_iq(Duration::from_millis(25)) {
+            Ok(Some(iq_buf)) => {
+                pcm_scratch.clear();
+                demod.process_iq(&iq_buf, cur_cfg.squelch, &mut pcm_scratch);
+                session.recycle_iq(iq_buf);
+                ring.push_samples(&pcm_scratch);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                break if stop_flag.load(Ordering::Acquire) {
+                    StreamOutcome::Stopped
+                } else {
+                    retune_err = Some("RTL-SDR USB stream disconnected".into());
+                    StreamOutcome::Failed
+                };
+            }
+        }
+    };
+
+    stop_flag.store(true, Ordering::Release);
+    ring.close();
+    session.cancel();
+    kill_and_reap(&mut pw, false);
+    let _ = writer_join.join();
+    drop(session);
+    thread::sleep(CODEC_DRAIN_WAIT);
+    guard.mark_drained();
+    drop(guard);
+
+    (outcome, retune_err)
+}
+
+fn run_rtl_fm_fallback(
+    dev_idx: usize,
+    cfg: AudioConfig,
+    jack: Es8389Jack,
+    volume_pct: Arc<AtomicU16>,
+    stop_flag: Arc<AtomicBool>,
+) -> (StreamOutcome, Option<String>) {
+    let args = cfg.rtl_fm_args(dev_idx);
+    let mut rtl = match Command::new("rtl_fm")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return (StreamOutcome::Failed, Some(format!("rtl_fm: {e}"))),
+    };
+
+    let Some(rtl_stdout) = rtl.stdout.take() else {
+        kill_and_reap(&mut rtl, true);
+        return (
+            StreamOutcome::Failed,
+            Some("rtl_fm stdout unavailable".into()),
+        );
+    };
+
+    let stderr_slot = Arc::new(Mutex::new(None::<String>));
+    if let Some(err_pipe) = rtl.stderr.take() {
+        let slot = stderr_slot.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(err_pipe);
+            for line in reader.lines().take(64).flatten() {
+                let t = line.trim();
+                let low = t.to_ascii_lowercase();
+                if low.contains("error")
+                    || low.contains("failed")
+                    || low.contains("no supported")
+                    || low.contains("usb_claim_interface")
+                {
+                    if let Ok(mut g) = slot.lock() {
+                        *g = Some(cz_kit::fit(t, 44));
+                    }
+                }
+            }
+        });
+    }
+
+    let mut pw = match spawn_pw_cat_playback_with_latency(
+        cfg.demod.fallback_pcm_rate_hz(),
+        STREAM_PW_LATENCY_MS,
+        Stdio::piped(),
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            kill_and_reap(&mut rtl, true);
+            return (StreamOutcome::Failed, Some(format!("pw-cat: {e}")));
+        }
+    };
+
+    let Some(pw_stdin) = pw.stdin.take() else {
+        kill_and_reap(&mut pw, false);
+        kill_and_reap(&mut rtl, true);
+        return (
+            StreamOutcome::Failed,
+            Some("pw-cat stdin unavailable".into()),
+        );
+    };
+
+    let mut guard = match AudioRouteGuard::acquire(jack) {
+        Ok(g) => g,
+        Err(reason) => {
+            kill_and_reap(&mut pw, false);
+            kill_and_reap(&mut rtl, true);
+            return (reason, None);
+        }
+    };
+    if guard.output() != cfg.output {
+        let output = guard.output();
+        let pct = AudioConfig { output, ..cfg }.volume_pct();
+        volume_pct.store(pct, Ordering::Relaxed);
+    }
+
+    let ring = PcmRing::new();
+    let cancel_ring = ring.clone();
+    if let Ok(mut slot) = ACTIVE_ABORT.lock() {
+        if let Some(a) = slot.as_mut() {
+            if Arc::ptr_eq(&a.stop, &stop_flag) {
+                a.rtl_pgid = rtl.id() as i32;
+                a.pw_pid = pw.id() as i32;
+                a.cancel_native = Some(Arc::new(move || cancel_ring.close()));
+            }
+        }
+    }
+
+    let reader_ring = ring.clone();
+    let reader_stop = stop_flag.clone();
+    let reader_join = thread::spawn(move || {
+        pipe_s16le_into_ring(rtl_stdout, &reader_ring, &reader_stop);
+    });
+    let writer_ring = ring.clone();
+    let writer_vol = volume_pct.clone();
+    let writer_stop = stop_flag.clone();
+    let writer_join = thread::spawn(move || {
+        let _ = writer_ring.drain_to_writer(pw_stdin, &writer_vol, &writer_stop);
+    });
+
+    let outcome = loop {
+        if stop_flag.load(Ordering::Acquire) {
+            break StreamOutcome::Stopped;
+        }
+        if let Some(cutoff) = guard.poll_cutoff() {
+            break cutoff;
+        }
+        if let Ok(Some(st)) = rtl.try_wait() {
+            break if st.success() {
+                StreamOutcome::Done
+            } else {
+                StreamOutcome::Failed
+            };
+        }
+        if let Ok(Some(st)) = pw.try_wait() {
+            break if st.success() {
+                StreamOutcome::Done
+            } else {
+                StreamOutcome::Failed
+            };
+        }
+        thread::sleep(Duration::from_millis(35));
+    };
+
+    stop_flag.store(true, Ordering::Release);
+    ring.close();
+    kill_and_reap(&mut pw, false);
+    kill_and_reap(&mut rtl, true);
+    let _ = reader_join.join();
+    let _ = writer_join.join();
+    thread::sleep(CODEC_DRAIN_WAIT);
+    guard.mark_drained();
+    drop(guard);
+
+    let err_msg = stderr_slot.lock().ok().and_then(|mut g| g.take());
+    (outcome, err_msg)
+}
+
 pub struct AudioWorker {
     stop: Arc<AtomicBool>,
+    tune_slot: Arc<Mutex<Option<AudioConfig>>>,
+    native_live_tune: bool,
     join: Option<JoinHandle<()>>,
 }
 
@@ -459,12 +995,16 @@ impl AudioWorker {
         volume_pct.store(cfg.volume_pct(), Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
+        let tune_slot = Arc::new(Mutex::new(None));
+        let worker_tune = tune_slot.clone();
+        let native_live_tune = cz_runner::fixture_mode() || rtlsdr::is_available();
         let done_pair = Arc::new((Mutex::new(false), Condvar::new()));
         if let Ok(mut slot) = ACTIVE_ABORT.lock() {
             *slot = Some(ActiveAbort {
                 stop: stop.clone(),
                 rtl_pgid: 0,
                 pw_pid: 0,
+                cancel_native: None,
                 done: done_pair.clone(),
             });
         }
@@ -515,133 +1055,30 @@ impl AudioWorker {
             }
             jack.rest();
 
-            let args = cfg.rtl_fm_args(dev_idx);
-            let mut rtl = match Command::new("rtl_fm")
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(0)
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    on_done(StreamOutcome::Failed, Some(format!("rtl_fm: {e}")));
-                    return;
-                }
+            let (outcome, err_msg) = if rtlsdr::is_available() {
+                run_native_session(dev_idx, cfg, jack, volume_pct, worker_tune, stop_flag)
+            } else {
+                run_rtl_fm_fallback(dev_idx, cfg, jack, volume_pct, stop_flag)
             };
-
-            let Some(rtl_stdout) = rtl.stdout.take() else {
-                kill_and_reap(&mut rtl, true);
-                on_done(StreamOutcome::Failed, Some("rtl_fm stdout unavailable".into()));
-                return;
-            };
-
-            let stderr_slot = Arc::new(Mutex::new(None::<String>));
-            if let Some(err_pipe) = rtl.stderr.take() {
-                let slot = stderr_slot.clone();
-                thread::spawn(move || {
-                    let reader = BufReader::new(err_pipe);
-                    for line in reader.lines().take(64).flatten() {
-                        let t = line.trim();
-                        let low = t.to_ascii_lowercase();
-                        if low.contains("error")
-                            || low.contains("failed")
-                            || low.contains("no supported")
-                            || low.contains("usb_claim_interface")
-                        {
-                            if let Ok(mut g) = slot.lock() {
-                                *g = Some(cz_kit::fit(t, 44));
-                            }
-                        }
-                    }
-                });
-            }
-
-            let mut pw = match spawn_pw_cat_playback(cfg.demod.pcm_rate_hz(), Stdio::piped()) {
-                Ok(c) => c,
-                Err(e) => {
-                    kill_and_reap(&mut rtl, true);
-                    on_done(StreamOutcome::Failed, Some(format!("pw-cat: {e}")));
-                    return;
-                }
-            };
-
-            let Some(pw_stdin) = pw.stdin.take() else {
-                kill_and_reap(&mut pw, false);
-                kill_and_reap(&mut rtl, true);
-                on_done(StreamOutcome::Failed, Some("pw-cat stdin unavailable".into()));
-                return;
-            };
-
-            let mut guard = match AudioRouteGuard::acquire(jack) {
-                Ok(g) => g,
-                Err(reason) => {
-                    kill_and_reap(&mut pw, false);
-                    kill_and_reap(&mut rtl, true);
-                    on_done(reason, None);
-                    return;
-                }
-            };
-            if guard.output() != cfg.output {
-                let output = guard.output();
-                let pct = AudioConfig { output, ..cfg }.volume_pct();
-                volume_pct.store(pct, Ordering::Relaxed);
-            }
-
-            if let Ok(mut slot) = ACTIVE_ABORT.lock() {
-                if let Some(a) = slot.as_mut() {
-                    if Arc::ptr_eq(&a.stop, &stop_flag) {
-                        a.rtl_pgid = rtl.id() as i32;
-                        a.pw_pid = pw.id() as i32;
-                    }
-                }
-            }
-
-            let relay_stop = stop_flag.clone();
-            let relay_vol = volume_pct.clone();
-            let relay_join = thread::spawn(move || {
-                let _ = relay_s16le_scaled(rtl_stdout, pw_stdin, &relay_vol, &relay_stop);
-            });
-
-            let outcome = loop {
-                if stop_flag.load(Ordering::Acquire) {
-                    break StreamOutcome::Stopped;
-                }
-                if let Some(cutoff) = guard.poll_cutoff() {
-                    break cutoff;
-                }
-                if let Ok(Some(st)) = rtl.try_wait() {
-                    break if st.success() {
-                        StreamOutcome::Done
-                    } else {
-                        StreamOutcome::Failed
-                    };
-                }
-                if let Ok(Some(st)) = pw.try_wait() {
-                    break if st.success() {
-                        StreamOutcome::Done
-                    } else {
-                        StreamOutcome::Failed
-                    };
-                }
-                thread::sleep(Duration::from_millis(35));
-            };
-
-            stop_flag.store(true, Ordering::Release);
-            kill_and_reap(&mut pw, false);
-            kill_and_reap(&mut rtl, true);
-            let _ = relay_join.join();
-            thread::sleep(CODEC_DRAIN_WAIT);
-            guard.mark_drained();
-            drop(guard);
-
-            let err_msg = stderr_slot.lock().ok().and_then(|mut g| g.take());
             on_done(outcome, err_msg);
         });
         Self {
             stop,
+            tune_slot,
+            native_live_tune,
             join: Some(join),
+        }
+    }
+
+    pub fn retune(&self, cfg: AudioConfig) -> bool {
+        if !self.native_live_tune {
+            return false;
+        }
+        if let Ok(mut slot) = self.tune_slot.lock() {
+            *slot = Some(cfg);
+            true
+        } else {
+            false
         }
     }
 
@@ -673,17 +1110,22 @@ impl TermTemplate {
                 "/usr/bin/rtl_433 -d {dev_idx} -f {freq_hz} -M level; echo; echo Press Enter to close.; read -r _"
             ),
             Self::RtlFm { dev_idx, cfg } => {
-                let mode = cfg.demod.rtl_fm_mod_flag();
-                let rate = cfg.demod.pcm_rate_hz();
                 let sql = cfg.squelch;
-                if cfg.demod == AudioDemod::Wbfm && sql == 0 {
+                if cfg.demod == AudioDemod::Wbfm {
+                    let sql_flag = if sql > 0 {
+                        format!(" -l {sql}")
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "/usr/bin/rtl_fm -d {dev_idx} -f {} -M {mode} -r {rate} - | /usr/bin/pw-cat --playback --raw --format s16 --channels 1 --rate {rate} --target {SINK} -; echo; echo Press Enter to close.; read -r _",
+                        "/usr/bin/rtl_fm -d {dev_idx} -f {} -M fm -s 192000 -r 48000 -A fast -E dc -E deemp -F 9{sql_flag} - | /usr/bin/pw-cat --playback --raw --format s16 --channels 1 --rate 48000 --latency {STREAM_PW_LATENCY_MS}ms --target {SINK} -; echo; echo Press Enter to close.; read -r _",
                         cfg.freq_hz
                     )
                 } else {
+                    let mode = cfg.demod.rtl_fm_mod_flag();
+                    let rate = cfg.demod.fallback_pcm_rate_hz();
                     format!(
-                        "/usr/bin/rtl_fm -d {dev_idx} -f {} -M {mode} -s {rate} -r {rate} -l {sql} - | /usr/bin/pw-cat --playback --raw --format s16 --channels 1 --rate {rate} --target {SINK} -; echo; echo Press Enter to close.; read -r _",
+                        "/usr/bin/rtl_fm -d {dev_idx} -f {} -M {mode} -s {rate} -r {rate} -l {sql} - | /usr/bin/pw-cat --playback --raw --format s16 --channels 1 --rate {rate} --latency {STREAM_PW_LATENCY_MS}ms --target {SINK} -; echo; echo Press Enter to close.; read -r _",
                         cfg.freq_hz
                     )
                 }
@@ -774,7 +1216,10 @@ mod tests {
         cfg.step_squelch(true);
         assert_eq!(cfg.squelch, 50);
         assert_eq!(cfg.retune_hz(145_500_000).squelch, 50);
-        assert_eq!(cfg.retune_hz(121_500_000).squelch, AudioDemod::AirbandAm.default_squelch());
+        assert_eq!(
+            cfg.retune_hz(121_500_000).squelch,
+            AudioDemod::AirbandAm.default_squelch()
+        );
     }
 
     #[test]
@@ -795,6 +1240,24 @@ mod tests {
             AudioConfig::tune_for_freq(433_920_000).demod,
             AudioDemod::UhfNbfm
         );
+    }
+
+    #[test]
+    fn pcm_ring_prebuffers_scales_volume_live_and_clears_on_retune() {
+        let ring = PcmRing::new();
+        let vol = AtomicU16::new(50);
+        let stop = AtomicBool::new(false);
+
+        ring.push_samples(&vec![10_000i16; 400]);
+        ring.clear_for_retune();
+        ring.push_samples(&vec![20_000i16; PCM_PREBUFFER_SAMPLES]);
+        ring.close();
+
+        let mut out = Vec::new();
+        ring.drain_to_writer(&mut out, &vol, &stop).unwrap();
+        assert_eq!(out.len(), PCM_PREBUFFER_SAMPLES * 2);
+        let first = i16::from_le_bytes([out[0], out[1]]);
+        assert_eq!(first, 10_000);
     }
 
     #[test]

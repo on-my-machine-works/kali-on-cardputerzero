@@ -97,6 +97,7 @@ pub enum Effect {
     StartIsmCustom { dev_idx: usize, freq_hz: u64 },
     StartSweep { dev_idx: usize, band: SweepBand },
     StartAudio { dev_idx: usize, cfg: AudioConfig },
+    TuneAudio(AudioConfig),
     SetAudioVolume(u16),
     /// `Speaker` in the settings of the device.
     SetSpeaker(bool),
@@ -212,7 +213,7 @@ impl Model {
         let mut handoff_nav = ListNav::table();
         handoff_nav.set_len(4);
         let mut audio_nav = ListNav::detail();
-        audio_nav.set_len(6);
+        audio_nav.set_len(7);
         let mut tcp_nav = ListNav::detail();
         tcp_nav.set_len(8);
         let mut hw_nav = ListNav::detail();
@@ -495,7 +496,7 @@ impl Model {
             self.toast = match preset {
                 Preset::Ism => "rtl_433 not installed".into(),
                 Preset::Sweep => "rtl_power not installed".into(),
-                Preset::Audio => "rtl_fm not installed".into(),
+                Preset::Audio => "librtlsdr not installed".into(),
                 Preset::Tcp => "rtl_tcp not installed".into(),
             };
             return;
@@ -648,68 +649,51 @@ impl Model {
             2 => self.step_audio_squelch(forward, out),
             3 => self.toggle_speaker(out),
             4 => self.cycle_audio_demod(out),
+            5 => self.step_audio_gain(forward, out),
             _ => self.step_audio_freq(forward, out),
         }
     }
 
+    fn live_or_restart_audio(&mut self, out: &mut Vec<Effect>) {
+        if self.running != Some(Preset::Audio) {
+            return;
+        }
+        if self.sdr_ready() && self.hw.tools.rtl_fm && self.can_play_audio().is_ok() {
+            out.push(Effect::TuneAudio(self.audio_cfg));
+        } else {
+            self.stop_active(out);
+        }
+    }
+
     fn cycle_audio_demod(&mut self, out: &mut Vec<Effect>) {
-        let was_running = self.running == Some(Preset::Audio);
-        self.stop_active(out);
         self.audio_cfg = self.audio_cfg.with_demod(self.audio_cfg.demod.next());
         self.last_error = None;
         self.toast = self.audio_cfg.demod.label().into();
-        if was_running
-            && self.sdr_ready()
-            && self.hw.tools.rtl_fm
-            && self.can_play_audio().is_ok()
-        {
-            self.running = Some(Preset::Audio);
-            out.push(Effect::StartAudio {
-                dev_idx: self.dev_idx(),
-                cfg: self.audio_cfg,
-            });
-        }
+        self.live_or_restart_audio(out);
     }
 
     fn step_audio_freq(&mut self, forward: bool, out: &mut Vec<Effect>) {
-        let was_running = self.running == Some(Preset::Audio);
-        self.stop_active(out);
         self.audio_cfg.step_freq(forward);
         self.last_error = None;
         self.toast = format!("Tuned {}", format_freq_mhz(self.audio_cfg.freq_hz as f64));
-        if was_running
-            && self.sdr_ready()
-            && self.hw.tools.rtl_fm
-            && self.can_play_audio().is_ok()
-        {
-            self.running = Some(Preset::Audio);
-            out.push(Effect::StartAudio {
-                dev_idx: self.dev_idx(),
-                cfg: self.audio_cfg,
-            });
-        }
+        self.live_or_restart_audio(out);
     }
 
     fn step_audio_squelch(&mut self, up: bool, out: &mut Vec<Effect>) {
-        let was_running = self.running == Some(Preset::Audio);
-        self.stop_active(out);
         self.audio_cfg.step_squelch(up);
         self.toast = if self.audio_cfg.squelch == 0 {
             "Squelch Open".into()
         } else {
             format!("Squelch {}", self.audio_cfg.squelch)
         };
-        if was_running
-            && self.sdr_ready()
-            && self.hw.tools.rtl_fm
-            && self.can_play_audio().is_ok()
-        {
-            self.running = Some(Preset::Audio);
-            out.push(Effect::StartAudio {
-                dev_idx: self.dev_idx(),
-                cfg: self.audio_cfg,
-            });
-        }
+        self.live_or_restart_audio(out);
+    }
+
+    fn step_audio_gain(&mut self, up: bool, out: &mut Vec<Effect>) {
+        let gain = self.audio_cfg.step_gain(up);
+        self.last_error = None;
+        self.toast = format!("Gain {}", gain.label());
+        self.live_or_restart_audio(out);
     }
 
     fn move_sweep_cursor(&mut self, forward: bool) {
@@ -1707,8 +1691,8 @@ impl Model {
                 let mut nav = self.audio_nav;
                 nav.set_len(items.len());
                 let heading = match self.audio_cfg.output {
-                    AudioOutput::Headphones => "rtl_fm -> pw-cat | Out: Headphones",
-                    AudioOutput::Speaker => "rtl_fm -> pw-cat | Out: SPEAKER",
+                    AudioOutput::Headphones => "RTL-SDR 48 kHz -> pw-cat | Out: Headphones",
+                    AudioOutput::Speaker => "RTL-SDR 48 kHz -> pw-cat | Out: SPEAKER",
                 };
                 (
                     "Audio RX".into(),
@@ -2255,5 +2239,46 @@ mod tests {
         m.key(DeckKey::Soft(3), &mut out);
         let labels: Vec<_> = m.softkeys().into_iter().map(|k| k.label).collect();
         assert_eq!(labels.iter().filter(|l| *l == "ToHub").count(), 1, "{labels:?}");
+    }
+
+    #[test]
+    fn live_audio_retunes_frequency_squelch_demod_and_gain_without_stopping_stream() {
+        use crate::audio::TunerGain;
+
+        let mut m = ready_model();
+        m.view = View::Audio;
+        m.headphones = Some(true);
+        let mut out = Vec::new();
+        m.key(DeckKey::Soft(4), &mut out);
+        assert_eq!(m.running, Some(Preset::Audio));
+        assert!(out.iter().any(|e| matches!(e, Effect::StartAudio { .. })));
+
+        out.clear();
+        let prev_hz = m.audio_cfg.freq_hz;
+        m.key(DeckKey::Right, &mut out);
+        assert_eq!(m.audio_cfg.freq_hz, prev_hz + 100_000);
+        assert_eq!(out, [Effect::TuneAudio(m.audio_cfg)]);
+        assert_eq!(m.running, Some(Preset::Audio));
+
+        m.audio_nav.select(2);
+        out.clear();
+        m.key(DeckKey::Right, &mut out);
+        assert_eq!(m.audio_cfg.squelch, 10);
+        assert_eq!(out, [Effect::TuneAudio(m.audio_cfg)]);
+
+        m.audio_nav.select(4);
+        out.clear();
+        m.key(DeckKey::Right, &mut out);
+        assert_eq!(m.audio_cfg.demod, AudioDemod::AirbandAm);
+        assert_eq!(out, [Effect::TuneAudio(m.audio_cfg)]);
+
+        m.audio_nav.select(5);
+        out.clear();
+        m.key(DeckKey::Right, &mut out);
+        assert_eq!(m.audio_cfg.gain, TunerGain::Db9);
+        assert_eq!(out, [Effect::TuneAudio(m.audio_cfg)]);
+        let rendered = m.render().text();
+        assert!(rendered.contains("RTL-SDR 48 kHz -> pw-cat"), "{rendered}");
+        assert!(rendered.contains("9.0 dB"), "{rendered}");
     }
 }
