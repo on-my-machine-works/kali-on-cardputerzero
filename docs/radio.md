@@ -69,13 +69,15 @@ Up and Down move one line. Left and Right, or Page Up and Page Down, move seven 
 2. Connect the dongle to the USB-A port, and connect its antenna.
 3. Open `Menu -> Kali Arsenal -> Wireless & RF -> Radio SDR`.
 
+A `udev` rule keeps USB autosuspend off for RTL2832U dongles (`0bda:2832` and `0bda:2838`) so live streams do not drop. If a dongle stays plugged in during an OTA update, unplug it and connect it again once so the rule takes effect.
+
 Press `5` (`Mode`) to change between four modes. Left and Right change the frequency, the band, the bar cursor, or the address.
 
 | Mode | Press `8` to | Result |
 | :--- | :--- | :--- |
 | `ISM Sniff` | `Sniff` | A list of the wireless sensors, remote controls, and tire sensors that `rtl_433` decodes, at 433.92, 315, 868, or 915 MHz. Press `Enter` for the details, where `5` (`QR`) shows the event as a QR code |
 | `Sweep Bar` | `Sweep` | A 48-bar graph of one band for 30 seconds: 433, 315, 868, or 915 MHz, FM radio, or the aircraft band. Press `Enter` for the numbers, where `5` (`Jump`) opens the peak or cursor frequency in `Audio RX`, `ISM Sniff`, or `Terminal` |
-| `Audio RX` | `Listen` | Live WBFM broadcast (88.0 to 108.0 MHz), Airband AM (118.0 to 137.0 MHz), VHF NBFM (144.0 to 148.0 MHz), or UHF NBFM (446.0 MHz) at 48 kHz. Up and Down select frequency, volume (10% to 100%), squelch, output, preset, or tuner gain (`Auto` to `48.0 dB`), Left and Right adjust the selected row live, `6` (`Demod`) changes the band, and `7` (`Spk:ON` or `Spk:OFF`) turns the speaker on or off |
+| `Audio RX` | `Listen` | Live WBFM broadcast (88.0 to 108.0 MHz), Airband AM (118.0 to 137.0 MHz), VHF NBFM (144.0 to 148.0 MHz), or UHF NBFM (446.0 MHz) at 48 kHz with native `librtlsdr` (if `librtlsdr` is absent, the `rtl_fm` fallback plays WBFM at 48 kHz and AM or NBFM at 24 kHz). Up and Down select frequency, volume (10% to 100%), squelch, output, preset, or tuner gain (`Auto` to `48.0 dB`), Left and Right adjust the selected row live, `6` (`Demod`) changes the band, and `7` (`Spk:ON` or `Spk:OFF`) turns the speaker on or off |
 | `IQ Server` | `Stream` | An `rtl_tcp` server that sends the radio samples to a program on your computer. Press `7` (`QR`) to show an `rtltcp://host:port` QR code |
 
 `Audio RX` plays in the headphones. Without headphones, it plays on the speaker if [`Speaker`](controls.md#speaker) is on. Key `7` changes the same setting, so it is for all apps. The headphones start at `80%` volume and the speaker at `50%`.
@@ -101,13 +103,14 @@ The server listens on one address only. It has no password, so anyone who can re
 
 `NFC` reads NTAG, Ultralight, MIFARE Classic, ISO-DEP Type 4, FeliCa, and ISO 15693 tags at 13.56 MHz.
 
-1. Select `Read Tag`, and hold the tag flat against the top of the Cap for one second.
+1. Select `Read Tag`, and hold the tag flat and steady against the top of the Cap until the read progress finishes. Large NTAGs and multi-sector MIFARE Classic cards show live page or sector progress while they read. Press `8` (`Pause`) to stop scanning or cancel a slow read, and press `8` (`Scan`) to start scanning again.
 2. The `Tag Found` page shows the type, the UID, the protection state, and the decoded NDEF records.
    - **NTAG and Ultralight**: the app reads all pages (up to 231 pages on NTAG216) with `FAST_READ` and falls back to 4-page `READ` when needed. It reads `READ_SIG` and `READ_CNT` when supported, and summarizes lock bytes and `AUTH0` configuration as `Open`, `Locked/RO`, `Write-Pwd`, or `R+W-Pwd`. It never sends guessed `PWD_AUTH` commands, so tag retry counters stay untouched.
    - **MIFARE Classic**: the app tests a built-in list of standard public keys across Mini, 1K, and 4K cards, reports readable sector coverage (`N/M sectors`), and decodes MAD NDEF data when present. Locked bytes save as `??`.
    - **ISO-DEP Type 4**: the app selects the NFC Forum NDEF application (`D2760000850101`), reads the Capability Container and NDEF file (up to 4 KB), and falls back to ATS and UID details on non-NDEF smartcards.
    - **NDEF records**: the app decodes URL, text, and Wi-Fi Simple Configuration (`application/vnd.wfa.wsc`) records. Left and Right step through all records on the tag.
-3. Press `Enter` on one of the other rows of the tag page (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block.
+   - **Content summaries**: when a tag has no NDEF record, `Content` shows `No data` only after the app reads all user pages or sectors and finds them empty. Non-NDEF user bytes show `Page data (no NDEF)` or `Sector data (no NDEF)`. Tags with unread or locked areas show `Partial / locked (no NDEF)`, `Locked (custom keys)`, `Header only (no user pages)`, or `UID only (0 sectors read)`.
+3. On the tag page, press `Enter` on `Content` or `Security` to open the full text and raw bytes in a window. Press `Enter` on any other row (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block, where `Enter` opens the full hex and text view of the selected row.
 4. Press `8` (`Save`) to write a `.nfc` dump.
 
 `Saved` lists `.nfc`, `.mfd`, and `.ndef` files from `~/captures/cz-nfc` (or `/run/user/1000/cz-loot/cz-nfc` while the vault is locked). To convert dumps in a terminal, run `cz-cap nfc-convert <input> <output>` between `.nfc`, `.mfd`, and `.ndef`.

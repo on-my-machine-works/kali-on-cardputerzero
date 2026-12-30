@@ -27,6 +27,8 @@ cz-badusb --menu
 
 You can also use `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal`. In `Modes`, the row of the active mode shows `ACTIVE`. While a payload types, `8` (`Stop`) ends it at once, and the `Log` key shows its steps. If you close the app, the payload also stops.
 
+In the `ISOs` tab of `USB Arsenal`, key `8` follows the cursor: `Mount` for an unmounted `.iso` or `.img` file, `Unmount` for the image marked `MOUNTED`, and `Create` on `+ Create Loot 64MB`. If a writable disk image such as `kali-loot-64m.img` is mounted, eject the USB drive on the host computer first so buffered writes finish cleanly. `Unmount` runs `cz-usb-gadget off` and turns off the entire composite USB gadget, including USB Ethernet (`usb0`) and the BadUSB HID keyboard.
+
 In `SLAVE` mode, the CardputerZero can borrow an HTTP or SOCKS5 proxy on your computer. `apt`, `cz-ota`, `git`, `curl`, and Chawan then reach the internet over USB-C, without Wi-Fi. Select `Borrow Host Proxy` in `USB Arsenal`, or see [Proxy, Tunnel and VPN](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c).
 
 Rules for disk images:
