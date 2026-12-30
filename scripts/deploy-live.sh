@@ -137,9 +137,16 @@ send_bundle() {
         "set -e; d=\$(mktemp -d /var/tmp/cz-live-sync.XXXXXX); echo \$d; tar --no-same-owner -xzf - -C \$d; python3 -I \$d/live_files.py probe$full || { rm -rf \$d; exit 1; }")"
     [[ "${needed%%$'\n'*}" =~ ^/var/tmp/cz-live-sync\.[A-Za-z0-9]+$ ]] || { echo "[!] The device did not answer as expected" >&2; exit 1; }
     REMOTE_DIR="${BASH_REMATCH[0]}"
-    if [[ -n "$ONLY" && "$needed" != "$REMOTE_DIR" && "$needed" != "$REMOTE_DIR"$'\n'"files/usr/bin/$ONLY" ]]; then
-        echo "Unexpected file request for a scoped deploy" >&2
-        exit 1
+    if [[ -n "$ONLY" ]]; then
+        local line
+        while IFS= read -r line; do
+            [[ -z "$line" || "$line" == "$REMOTE_DIR" || "$line" == "files/usr/bin/$ONLY" ]] && continue
+            if [[ "$ONLY" == czctl && "$line" == files/usr/share/czctl/assets/remote/* && "$line" != *..* ]]; then
+                continue
+            fi
+            echo "Unexpected file request for a scoped deploy: $line" >&2
+            exit 1
+        done <<< "$needed"
     fi
     timing "SSH probe"
 
@@ -180,11 +187,22 @@ send_bundle() {
 if [[ -n "$ONLY" ]]; then
     # No app/config pruning, package resolution, migrations, or version changes.
     install -D -m 755 "$PREBUILT_DIR/bin/$ONLY" "$FILES/usr/bin/$ONLY"
+    if [[ "$ONLY" == czctl && -d "$PREBUILT_DIR/share/czctl/assets/remote" ]]; then
+        mkdir -p "$FILES/usr/share/czctl/assets"
+        cp -a "$PREBUILT_DIR/share/czctl/assets/remote" "$FILES/usr/share/czctl/assets/remote"
+        find "$FILES/usr/share/czctl/assets/remote" -type d -exec chmod 755 {} +
+        find "$FILES/usr/share/czctl/assets/remote" -type f -exec chmod 644 {} +
+    fi
     cp -a "$SCRIPT_DIR/lib/live_files.py" "$TMP_BUNDLE/"
-    python3 -I "$TMP_BUNDLE/live_files.py" list "$FILES" > "$MANIFEST"
+    {
+        python3 -I "$TMP_BUNDLE/live_files.py" list "$FILES"
+        if [[ "$ONLY" == czctl && -d "$FILES/usr/share/czctl/assets/remote" ]]; then
+            printf 'd\t-\t-\t%s\n' usr/share/czctl/assets/remote
+        fi
+    } > "$MANIFEST"
     cat > "$TMP_BUNDLE/_deploy_remote.sh" <<'SCOPED'
 #!/usr/bin/env bash
-# Runs under sudo on the device. Only a one-file manifest is valid here.
+# Runs under sudo on the device. Accepts one /usr/bin executable plus czctl remote assets.
 set -euo pipefail
 cd "$(dirname "$0")"
 exec 8>/run/cz-mtp-update.lock
@@ -194,20 +212,49 @@ if [[ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ]] ||
     echo "Finish MTP transfers and switch to USB Net before live deployment." >&2
     exit 1
 fi
-read -r kind mode digest path < manifest
-[[ "$kind" == f && "$mode" == 0755 && "$path" =~ ^usr/bin/[a-z0-9-]+$ && $(wc -l < manifest) == 1 ]]
-if [[ -f "files/$path" ]]; then
-    echo "$digest  files/$path" | sha256sum -c -
-else
-    # The unprivileged probe said it was current. Check again under the lock.
-    echo "$digest  /$path" | sha256sum -c -
+bin_path=""
+has_remote_assets=0
+while IFS=$'\t' read -r kind mode digest path extra; do
+    [[ -z "${extra:-}" ]]
+    if [[ "$kind" == f && "$mode" == 0755 && "$path" =~ ^usr/bin/[a-z0-9-]+$ ]]; then
+        [[ -z "$bin_path" ]]
+        bin_path="$path"
+    elif [[ "$kind" == f && "$mode" == 0644 && "$path" =~ ^usr/share/czctl/assets/remote/[A-Za-z0-9._/-]+$ && "$path" != *..* ]]; then
+        has_remote_assets=1
+    elif [[ "$kind" == d && "$mode" == - && "$digest" == - && "$path" == usr/share/czctl/assets/remote ]]; then
+        has_remote_assets=1
+    else
+        echo "Invalid scoped manifest entry: $kind $mode $path" >&2
+        exit 1
+    fi
+    if [[ "$kind" == f ]]; then
+        [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+        if [[ -f "files/$path" ]]; then
+            echo "$digest  files/$path" | sha256sum -c - >/dev/null
+        else
+            # The unprivileged probe said it was current. Check again under the lock.
+            echo "$digest  /$path" | sha256sum -c - >/dev/null
+        fi
+    fi
+done < manifest
+[[ -n "$bin_path" ]]
+if (( has_remote_assets )) && [[ "$bin_path" != usr/bin/czctl ]]; then
+    echo "Remote assets are only valid for usr/bin/czctl scoped deploy" >&2
+    exit 1
 fi
 changes=$(python3 -I ./live_files.py changed)
 [[ -n "$changes" ]] || exit 0
 python3 -I ./live_files.py place
 # Interactive apps pick up the new executable on their next start.
-case "$path" in
-    usr/bin/czctl) systemctl try-restart czctl.service ;;
+case "$bin_path" in
+    usr/bin/czctl)
+        if grep -qx 'usr/bin/czctl' <<< "$changes" || grep -q '^usr/share/czctl/assets/remote/' <<< "$changes"; then
+            systemctl try-restart czctl.service
+        fi
+        if grep -q '^usr/share/czctl/assets/remote/' <<< "$changes"; then
+            systemctl try-restart cz-desktop-web.service 2>/dev/null || true
+        fi
+        ;;
     usr/bin/cz-mesh-pipe) systemctl try-restart cz-mesh-listen.service ;;
     usr/bin/cz-sys) systemctl try-restart cz-tunnel-ca-http.service cz-tunnel-portal-grace.service ;;
 esac

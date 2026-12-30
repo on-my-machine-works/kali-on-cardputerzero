@@ -117,3 +117,47 @@ echo "$@" >> "$ROOT/restarts"
             subprocess.run(["bash", script], check=True, env=env, capture_output=True)
         self.assertEqual((self.root / "restarts").read_text().splitlines(),
                          ["try-restart czctl.service", "try-restart cz-mesh-listen.service"])
+
+    def test_scoped_flipctl_syncs_remote_assets_and_licenses(self):
+        remote_src = self.root / "shell/crates/flipper-ui/src/remote"
+        (remote_src / "xterm").mkdir(parents=True)
+        (remote_src / "novnc-1.6.0").mkdir(parents=True)
+        (remote_src / "mod.rs").write_text("// rust source excluded\n")
+        (remote_src / "page.html").write_text("<html>page</html>\n")
+        (remote_src / "xterm/xterm.js").write_text("console.log('xterm');\n")
+        (remote_src / "xterm/LICENSE-xterm").write_text("MIT\n")
+        (remote_src / "novnc-1.6.0/LICENSE.txt").write_text("MPL-2.0\n")
+
+        executable(self.root / "tools/cargo", """
+echo "$@" >> "$ROOT/builds"
+mkdir -p "target/$3"
+echo "flipctl $3" > "target/$3/flipctl"
+chmod +x "target/$3/flipctl"
+""")
+        executable(self.root / "tools/ssh", """
+case "$*" in
+    -G*) echo 'controlpath mock' ;;
+    *probe*)
+        tar xzf - -C "$ROOT" manifest
+        echo /var/tmp/cz-live-sync.abc
+        echo files/usr/bin/czctl
+        echo files/usr/share/czctl/assets/remote/page.html
+        echo files/usr/share/czctl/assets/remote/xterm/LICENSE-xterm
+        ;;
+    *-xzf*) tar tzf - > "$ROOT/sent" ;;
+    -t*) exit 0 ;;
+    *) exit 1 ;;
+esac
+""")
+        self.invoke("mock", "--only", "flipctl", "--fast", deploy=True)
+        fast_remote = self.root / "work/prebuilt-shell-fast/share/czctl/assets/remote"
+        self.assertFalse((fast_remote / "mod.rs").exists())
+        self.assertTrue((fast_remote / "xterm/LICENSE-xterm").is_file())
+        self.assertTrue((fast_remote / "novnc-1.6.0/LICENSE.txt").is_file())
+        manifest = (self.root / "manifest").read_text()
+        self.assertIn("usr/bin/czctl\n", manifest)
+        self.assertIn("usr/share/czctl/assets/remote/xterm/LICENSE-xterm\n", manifest)
+        self.assertIn("d\t-\t-\tusr/share/czctl/assets/remote\n", manifest)
+        sent = (self.root / "sent").read_text().splitlines()
+        self.assertIn("files/usr/bin/czctl", sent)
+        self.assertIn("files/usr/share/czctl/assets/remote/xterm/LICENSE-xterm", sent)

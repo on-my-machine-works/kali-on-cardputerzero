@@ -406,9 +406,6 @@ if [[ -z "$ONLY" ]]; then
         ln -sfn cz-sys "$PREBUILT_DIR/bin/$tool"
     done
 
-    cp -a "$SHELL_SRC/crates/flipper-ui/src/remote" "$PREBUILT_DIR/share/czctl/assets/remote"
-    rm -f "$PREBUILT_DIR/share/czctl/assets/remote/"*.rs
-
     if [[ -d "$REPO_ROOT/overlays/apps" ]]; then
         rm -rf "$PREBUILT_DIR/share/czctl/apps"
         mkdir -p "$PREBUILT_DIR/share/czctl/apps"
@@ -420,6 +417,14 @@ if [[ -z "$ONLY" ]]; then
             [[ -f "$f" ]] && install -m 644 "$f" "$PREBUILT_DIR/share/czctl/payloads/"
         done
     fi
+fi
+if [[ ( -z "$ONLY" || "$ONLY" == czctl ) && -d "$SHELL_SRC/crates/flipper-ui/src/remote" ]]; then
+    rm -rf "$PREBUILT_DIR/share/czctl/assets/remote"
+    install -d -m 755 "$PREBUILT_DIR/share/czctl/assets"
+    cp -a "$SHELL_SRC/crates/flipper-ui/src/remote" "$PREBUILT_DIR/share/czctl/assets/remote"
+    rm -f "$PREBUILT_DIR/share/czctl/assets/remote/"*.rs
+    find "$PREBUILT_DIR/share/czctl/assets/remote" -type d -exec chmod 755 {} +
+    find "$PREBUILT_DIR/share/czctl/assets/remote" -type f -exec chmod 644 {} +
 fi
 if [[ "$INPUTS" != "$("$SCRIPT_DIR/cz-shell-inputs.sh")" ]]; then
     echo "ERROR: Build inputs changed during staging. Run the build again." >&2

@@ -57,7 +57,7 @@ Use the same target for the build and deploy commands. The deploy command runs t
 
 - `--fast` uses the incremental `dev-opt` profile for Deck and Shell and stages under `work/prebuilt-shell-fast/`. A full build still uses the release emulator. Every new binary must pass the Cortex-A53 audit.
 - `--only` selects one executable. Deck apps such as `cz-nfc` share `cz-deck`. System tools such as `cz-ota` share `cz-sys`. Other targets include `czctl`, `kali-usb-deck`, `cz-term`, `cz-cap`, `cz-wardrive-mon`, `cz-timesync`, `cz-mesh-pipe`, `cz-qr-scan` and `cz-camera-engine`. Without `--fast`, a scoped build uses the release profile in `work/prebuilt-shell-scoped/`.
-- A scoped deploy leaves configs, assets, drivers, packages and version metadata alone. It restarts only active services that use a changed program. Reopen interactive apps to load the change. Use the full deploy for changes that need new links, assets or units.
+- A scoped deploy leaves configs, drivers, packages and version metadata alone (except `--only czctl` / `flipctl`, which also syncs `/usr/share/czctl/assets/remote` for Web KVM). It restarts only active services that use a changed program. Reopen interactive apps to load the change. Use the full deploy for changes that need new links, other assets or units.
 
 ## Test OTA packaging
 

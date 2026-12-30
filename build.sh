@@ -1985,8 +1985,11 @@ CHROOT
         vcheck "[[ ! -e '$MNT_ROOT/usr/share/czctl/apps/$retired_fap' ]]" "Retired Wayland app launcher still present: /usr/share/czctl/apps/$retired_fap"
     done
     vcheck "[[ -f '$MNT_ROOT/etc/default/gpsd' && -f '$MNT_ROOT/etc/systemd/system/gpsd.service.d/cz-gnss.conf' ]] && grep -qxF 'GPSD_OPTIONS=\"-b -s 115200\"' '$MNT_ROOT/etc/default/gpsd' && grep -qxF 'DEVICES=\"/dev/ttyS0\"' '$MNT_ROOT/etc/default/gpsd' && grep -qxF 'USBAUTO=\"false\"' '$MNT_ROOT/etc/default/gpsd' && [[ \"\$(readlink '$MNT_ROOT/etc/systemd/system/serial-getty@ttyS0.service' 2>/dev/null)\" == '/dev/null' && -L '$MNT_ROOT/etc/systemd/system/sockets.target.wants/gpsd.socket' && ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/gpsd.service' ]]" "Missing read-only gpsd config/drop-in or gpsd.socket/serial-getty unit state wrong"
-    for asset in page.html apps.html desktop.html login.html remote.js novnc-1.6.0/core/rfb.js; do
-        vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/assets/remote/$asset' ]]" "Missing :8899 Web KVM asset: $asset"
+    for asset in page.html apps.html desktop.html login.html terminal.html remote.js \
+                 xterm/xterm.js xterm/addon-fit.js xterm/xterm.css \
+                 xterm/LICENSE-xterm xterm/LICENSE-addon-fit \
+                 novnc-1.6.0/core/rfb.js novnc-1.6.0/LICENSE.txt novnc-1.6.0/vendor/pako/LICENSE; do
+        vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/assets/remote/$asset' ]]" "Missing :8899 Web KVM asset or license: $asset"
     done
     vcheck "[[ -f '$MNT_ROOT/etc/systemd/network/10-cz-lan0.link' ]]" "Missing 10-cz-lan0.link: the built-in Ethernet port would take whatever ethN is free"
     vcheck "[[ -f '$MNT_ROOT/home/kali/ir/tv-universal.ir' && -f '$MNT_ROOT/etc/umtprd/umtprd.conf' ]]" "Missing tv-universal.ir or /etc/umtprd/umtprd.conf"
