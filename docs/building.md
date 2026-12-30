@@ -46,6 +46,30 @@ The deployer sends only the files that are missing or different on the device, a
 
 The deployer rebuilds the shell if the staged build has no source fingerprint or if an input was added, changed, renamed or removed. Add `--rebuild` to force a fresh build.
 
+## Edit a single program
+
+Use the same target for the build and deploy commands. The deploy command runs the build for you.
+
+```bash
+./scripts/build-cz-shell.sh --fast --only cz-nfc
+./scripts/deploy-live.sh --fast --only cz-nfc kali@<cardputer-ip>
+```
+
+- `--fast` uses the incremental `dev-opt` profile for Deck and Shell and stages under `work/prebuilt-shell-fast/`. A full build still uses the release emulator. Every new binary must pass the Cortex-A53 audit.
+- `--only` selects one executable. Deck apps such as `cz-nfc` share `cz-deck`. System tools such as `cz-ota` share `cz-sys`. Other targets include `czctl`, `kali-usb-deck`, `cz-term`, `cz-cap`, `cz-wardrive-mon`, `cz-timesync`, `cz-mesh-pipe`, `cz-qr-scan` and `cz-camera-engine`. Without `--fast`, a scoped build uses the release profile in `work/prebuilt-shell-scoped/`.
+- A scoped deploy leaves configs, assets, drivers, packages and version metadata alone. It restarts only active services that use a changed program. Reopen interactive apps to load the change. Use the full deploy for changes that need new links, assets or units.
+
+## Test OTA packaging
+
+Images and OTA archives require a complete release build. The packagers verify the profile, source fingerprint and staged files. After a source edit, refresh them with the first command below. Keep the output for development tests separate from releases.
+
+```bash
+./scripts/build-cz-shell.sh
+OTA_VERSION=dev-local OUT_DIR="$(mktemp -d)" ./scripts/build-ota-bundle.sh --fast-xz
+```
+
+`--fast-xz` (or `OTA_FAST_XZ=1`) uses parallel level 1 compression for unsigned development bundles. Release versions such as `v0.16.0` and signed bundles reject it. For a packaging-only test with an older release build, set `CZ_ALLOW_STALE_PREBUILT=1` and an explicit development version (`OTA_VERSION=dev-local` or `CZ_VERSION=dev-local` for an image). This permits stale source inputs only. Partial builds, development binaries and altered stages still fail verification.
+
 ## Check the Build
 
 ```bash

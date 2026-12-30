@@ -16,22 +16,35 @@ PREBUILT_DIR="${PREBUILT_SHELL_DIR:-$REPO_ROOT/work/prebuilt-shell}"
 KMOD_DIR="${PREBUILT_KMOD_DIR:-$REPO_ROOT/work/prebuilt-kmod}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/output/ota}"
 PUBKEY_FILE="$REPO_ROOT/overlays/ota/ota-pub.pem"
+source "$SCRIPT_DIR/lib/timing.sh"
+source "$SCRIPT_DIR/lib/release-shell.sh"
 source "$SCRIPT_DIR/lib/drivers.sh"
 source "$SCRIPT_DIR/lib/stock-configs.sh"
 
+FAST_XZ="${OTA_FAST_XZ:-0}"
 REBUILD=0
 for arg in "$@"; do
     case "$arg" in
+        --fast-xz) FAST_XZ=1 ;;
         --rebuild) REBUILD=1 ;;
         -h|--help)
             sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+            echo "Options: --rebuild, --fast-xz (unsigned development versions only)"
             exit 0
             ;;
+        *) echo "Unknown argument: $arg" >&2; exit 1 ;;
     esac
 done
 
 OTA_REPO="${OTA_REPO:-on-my-machine-works/kali-on-cardputerzero}"
 OTA_VERSION="${OTA_VERSION:-v$(date -u +%Y.%m.%d)}"
+if [[ "$FAST_XZ" == 1 ]]; then
+    if ! development_version "$OTA_VERSION" || [[ -n "${OTA_SIGNING_KEY:-}${OTA_SIGNING_KEY_FILE:-}" ]]; then
+        echo "ERROR: --fast-xz requires an unsigned development version (e.g. OTA_VERSION=dev-local)" >&2
+        exit 1
+    fi
+    OTA_CHANNEL=nightly
+fi
 OTA_COMMIT="${OTA_COMMIT:-$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)}"
 OTA_BUILD_DATE="${OTA_BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 OTA_IMAGE_EPOCH="${OTA_IMAGE_EPOCH:-1}"
@@ -61,16 +74,11 @@ done
 POWERFAIL_VERSION="$(powerfail_version "$REPO_ROOT/src/powerfail_suo.c")"
 check_driver "$KMOD_DIR/$OTA_KERNEL_ABI/powerfail_suo.ko" "$OTA_KERNEL_ABI" "$POWERFAIL_VERSION"
 
-need_build="$REBUILD"
-for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
-    [[ -x "$PREBUILT_DIR/bin/$sb" ]] || need_build=1
-done
-for ub in panel qemu-system-arm; do
-    [[ -x "$PREBUILT_DIR/lib/cz-unleashed/$ub" ]] || need_build=1
-done
-if (( need_build )); then
+if (( REBUILD )) || [[ ! -d "$PREBUILT_DIR" ]]; then
     PREBUILT_SHELL_DIR="$PREBUILT_DIR" "$REPO_ROOT/scripts/build-cz-shell.sh"
 fi
+verify_release_shell "$PREBUILT_DIR" "$SCRIPT_DIR" "$OTA_VERSION"
+timing "drivers and release shell"
 
 CAM_CACHE_DIR="$REPO_ROOT/cache/camera"
 WANT_CAM_DEB="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(a["locked"]["filename"] for a in d["apps"] if a["slug"]=="camera"))' "$REPO_ROOT/upstream.lock.json")"
@@ -228,6 +236,7 @@ mkdir -p "$PAYLOAD/usr/bin" \
          "$PAYLOAD/usr/lib/modules-load.d" \
          "$CSRC"
 
+timing "dependencies"
 echo "[1/4] Compiling ARMv8.0 Cortex-A53 C framebuffer utilities & shim ..."
 cp "$REPO_ROOT/src/Makefile" \
    "$REPO_ROOT/src/libcz_fb_lcd.c" \
@@ -241,6 +250,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/lib/cz-kali/libcz_mtp_gate.so" \
     "$PAYLOAD/usr/bin/cz-splash"
 
+timing "native helpers"
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
 for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
@@ -1335,6 +1345,7 @@ CZ_IMAGE_EPOCH="${OTA_IMAGE_EPOCH}"
 CZ_KERNEL_ABI="${OTA_KERNEL_ABI}"
 EOF
 
+timing "payload staging"
 # Audit every userspace ELF binary in payload for unguarded ARMv8.1+ LSE instructions
 # (Linux arm64 .ko modules use runtime CPU-feature ALTERNATIVE tables rather than outline-atomics cbz w16/w8)
 while IFS= read -r -d '' elf; do
@@ -1364,6 +1375,7 @@ while IFS= read -r -d '' elf; do
     fi
 done < <(find "$PAYLOAD" -type f ! -name '*.ko' -print0)
 
+timing "ARMv8.0 audit"
 # cz-ota installs the files in this order. The links come last, so that no tool is ever a link to
 # a program that is not there yet.
 list_payload() {
@@ -1404,11 +1416,17 @@ with open(os.path.join(root, "FILEHASH.txt"), "w", encoding="utf-8") as out:
         out.write(f"f\t{stat.S_IMODE(st.st_mode):04o}\t{h.hexdigest()}\t{rel}\n")
 PY
 chmod 0644 "$PAYLOAD/FILEHASH.txt"
+timing "file manifest"
 # One block and a 32 MiB window, so the big binaries share what they have in common: about
 # a quarter smaller than xz -6. Unpacking needs the window in RAM, so keep it well under 414 MB.
+xz_args=(-T1 --arm64 --lzma2=preset=9e,dict=32MiB,lc=2,lp=2,pb=2)
+if [[ "$FAST_XZ" == 1 ]]; then
+    xz_args=(-T0 -1)
+fi
 tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . \
-    | xz -T1 --arm64 --lzma2=preset=9e,dict=32MiB,lc=2,lp=2,pb=2 > "$OUT_DIR/$ARCHIVE_NAME"
+    | xz "${xz_args[@]}" > "$OUT_DIR/$ARCHIVE_NAME"
 
+timing "compression"
 # Security gate: every non-symlink entry in the OTA archive must be 0/0, non-group/world-writable,
 # and /etc/sudoers.d/czctl-helpers must be mode 0440 (-r--r-----).
 bad_ota_entries="$(tar -tvJf "$OUT_DIR/$ARCHIVE_NAME" | awk '
@@ -1507,4 +1525,5 @@ else
     echo "[!] Note: OTA_SIGNING_KEY / OTA_SIGNING_KEY_FILE not set; generated unsigned ota-manifest.json"
 fi
 
+timing "archive audit and signing"
 echo "[+] Built OTA bundle: $OUT_DIR/$ARCHIVE_NAME ($(du -h "$OUT_DIR/$ARCHIVE_NAME" | awk '{print $1}'), build ${OTA_BUILD_NUM})"

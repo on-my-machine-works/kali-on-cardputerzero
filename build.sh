@@ -37,6 +37,7 @@ install_rootfs_overlay() {
 }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/scripts/lib/release-shell.sh"
 CACHE_DIR="${CACHE_DIR:-$SCRIPT_DIR/cache}"
 WORK_DIR="${WORK_DIR:-$SCRIPT_DIR/work}"
 ROOTFS_STAGE_DIR="$WORK_DIR/rootfs"
@@ -281,6 +282,7 @@ Install on Debian/Ubuntu/Kali with:
         fi
     fi
 
+    verify_release_shell "$PREBUILT_SHELL_DIR" "$SCRIPT_DIR/scripts" "${CZ_VERSION:-}"
     CHECK_DONE=1
     ok "Host environment & Cortex-A53 czctl binaries verified"
 }
@@ -1267,6 +1269,7 @@ CHROOT
 
 # ─── Build 320x170 Shell, Wayland Apps, LCD Utilities & Launcher ─────────────
 stage_launcher() {
+    verify_release_shell "$PREBUILT_SHELL_DIR" "$SCRIPT_DIR/scripts" "${CZ_VERSION:-}"
     log "Installing Kali Cyberdeck Shell (czctl), 5 Wayland apps, C utilities & APPLaunch"
 
     install -d -m 755 "$MNT_ROOT/usr/bin" \
