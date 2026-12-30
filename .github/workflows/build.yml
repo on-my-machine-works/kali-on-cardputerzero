@@ -43,17 +43,259 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: weekly-kali-cardputerzero-release
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  SHELL_FEATURES: flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
+
 jobs:
-  build-and-release:
-    name: Build and Release
+  verify-fast:
+    name: Verify Scripts, Policy, Notices & C Helpers
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install verification tools
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            shellcheck python3 python3-yaml python3-pil build-essential lld sudo \
+            openssh-client iproute2 device-tree-compiler
+          python3 -m pip install --user --break-system-packages 'actionlint-py==1.7.12.25'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cz-sys debug dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: deck
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
+          save-if: 'false'
+
+      - name: Run fast checks & license notice verification
+        run: |
+          chmod +x scripts/ci/fast-checks.sh scripts/lint-linux-policy.sh
+          ./scripts/ci/fast-checks.sh
+          python3 -I scripts/ci/check_crate_notices.py
+
+  verify-shell:
+    name: Verify Shell Workspace (fmt, clippy, tests)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential lld pkg-config libudev-dev libdrm-dev libgbm-dev \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and third-party crates
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shell
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
+          save-if: 'false'
+
+      - name: Run shell fmt, tests, and clippy gates
+        run: |
+          sh shell/ci/no-raw-colours.sh
+          (cd shell && cargo fmt --check)
+          node --test shell/crates/flipper-ui/tests/remote-keyboard.test.mjs
+          cargo test --manifest-path shell/Cargo.toml --workspace --locked --features "$SHELL_FEATURES"
+          cargo clippy --manifest-path shell/Cargo.toml --workspace --all-targets --locked \
+            --features "$SHELL_FEATURES" -- -D clippy::correctness -D clippy::suspicious
+
+  verify-deck:
+    name: Verify Deck & Unleashed Workspaces (tests, clippy)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential lld pkg-config libudev-dev libdrm-dev libgbm-dev \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev \
+            libturbojpeg libsndfile1 libzbar0t64 cryptsetup-bin
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and third-party crates
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            deck
+            emulation/cz-unleashed
+          prefix-key: v2-lean
+          cache-targets: 'false'
+          cache-on-failure: 'false'
+          save-if: 'false'
+
+      - name: Run deck and Unleashed workspace tests and clippy
+        run: |
+          RUST_TEST_THREADS=1 CZ_FIXTURE_DIR="$PWD/deck/fixtures" \
+            cargo test --manifest-path deck/Cargo.toml --workspace --locked
+          cargo clippy --manifest-path deck/Cargo.toml --workspace --all-targets --locked \
+            -- -D clippy::correctness -D clippy::suspicious
+          cargo clippy --manifest-path deck/Cargo.toml -p cz-sys -p cz-tunnel --features cz-sys/test-faults \
+            --all-targets --locked -- -D clippy::correctness -D clippy::suspicious
+          python3 -m unittest scripts/tests/test_cz_tunnel.py scripts/tests/test_cz_tunnel_golden.py
+          cargo test --manifest-path emulation/cz-unleashed/Cargo.toml --locked
+          cargo clippy --manifest-path emulation/cz-unleashed/Cargo.toml --all-targets --locked \
+            -- -D clippy::correctness -D clippy::suspicious
+
+  compile-release:
+    name: Compile Release Shell, Deck, Unleashed & Installer
     runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 150
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install release compile dependencies
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          pkgs=(
+            build-essential lld binutils dpkg dpkg-dev curl git ca-certificates
+            python3 python3-venv python3-pil pkg-config ninja-build xz-utils zstd
+            util-linux fdisk parted e2fsprogs dosfstools openssl
+            libglib2.0-dev libpixman-1-dev zlib1g-dev
+            libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev
+            libfontconfig1-dev
+          )
+          if [[ "$(uname -m)" != "aarch64" ]]; then
+            pkgs+=(qemu-user-static binfmt-support arch-test gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu)
+          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${pkgs[@]}"
+          if [[ "$(uname -m)" != "aarch64" ]]; then
+            sudo systemctl restart systemd-binfmt || sudo update-binfmts --enable qemu-aarch64 || true
+            arch-test arm64
+          fi
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add aarch64 Rust target when cross-compiling
+        if: runner.arch != 'ARM64'
+        run: rustup target add aarch64-unknown-linux-gnu
+
+      - name: Cache release Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            shell
+            deck
+            emulation/cz-unleashed
+          prefix-key: v2-release
+          cache-targets: 'false'
+          cache-on-failure: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cache trimmed Cortex-A53 QEMU & verified source tarballs
+        uses: actions/cache@v6
+        with:
+          path: cache/unleashed
+          key: cz-unleashed-qemu-${{ runner.arch }}-${{ hashFiles('emulation/cz-unleashed/tools/build-qemu.sh', 'emulation/cz-unleashed/qemu-flipper/**') }}
+
+      - name: Phase release-compile (Cortex-A53 shell, deck, Unleashed & installer .deb)
+        run: |
+          t0=$SECONDS
+          echo "::group::release-compile: Cortex-A53 binaries & assets"
+          ./scripts/build-cz-shell.sh
+          echo "::endgroup::"
+          echo "::group::release-compile: Kali Cyberdeck Installer (.deb)"
+          chmod +x installer/packaging/build-deb.sh installer/libexec/* installer/tests/*.sh
+          make -C installer clean check
+          ls -lh installer/build/ installer/dist/
+          echo "::endgroup::"
+          elapsed=$((SECONDS - t0))
+          echo "[timing] release-compile ${elapsed}s"
+          printf '### Release Compile Timing\n- `release-compile`: `%ss`\n' "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+
+          mkdir -p work
+          tar --numeric-owner -cf work/release-prebuilts.tar \
+            work/prebuilt-shell \
+            installer/build \
+            installer/dist \
+            cache/unleashed/src
+
+      - name: Upload staged release prebuilts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-prebuilts
+          path: work/release-prebuilts.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Prune non-reusable target artifacts before cache save
+        if: github.ref == 'refs/heads/main'
+        run: |
+          for ws in shell deck emulation/cz-unleashed; do
+            rm -rf "$ws"/target/*/incremental "$ws"/target/*/*/*.d "$ws"/target/*/*.d "$ws"/target/*/examples
+            find "$ws"/target -maxdepth 3 \( -path '*/release/*' -o -path '*/debug/*' \) \
+              ! -path '*/deps/*' ! -path '*/build/*' ! -path '*/.fingerprint/*' \
+              -type f -executable -delete 2>/dev/null || true
+          done
+
+  assemble-and-release:
+    name: Assemble Image, Sign OTA & Publish Release
+    needs:
+      - verify-fast
+      - verify-shell
+      - verify-deck
+      - compile-release
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
     env:
       M5_UPDATE_MODE: ${{ inputs.m5_update_mode || 'locked' }}
       KEEP_ROLLING_RELEASES: ${{ inputs.keep_rolling_releases || '0' }}
@@ -69,21 +311,23 @@ jobs:
           fi
           df -h /
 
-      - name: Install build dependencies
+      - name: Install image & packaging dependencies
         run: |
-          sudo apt-get update -qq
+          for attempt in 1 2 3; do
+            sudo apt-get -o Acquire::Retries=3 update -qq && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
           pkgs=(
-            parted fdisk dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils
+            parted fdisk dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils lld
             dpkg dpkg-dev curl git gnupg kmod ca-certificates device-tree-compiler python3
             mmdebstrap debootstrap zerofree build-essential pkg-config shellcheck
-            ninja-build python3-venv python3-pil libglib2.0-dev libpixman-1-dev zlib1g-dev
-            libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev
-            libfontconfig1-dev cryptsetup-bin
+            python3-pil cryptsetup-bin openssl
           )
           if [[ "$(uname -m)" != "aarch64" ]]; then
             pkgs+=(qemu-user-static binfmt-support arch-test gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu)
           fi
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${pkgs[@]}"
           sudo modprobe loop || true
           if [[ "$(uname -m)" != "aarch64" ]]; then
             sudo systemctl restart systemd-binfmt || sudo update-binfmts --enable qemu-aarch64 || true
@@ -93,9 +337,19 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Add aarch64 Rust target when cross-compiling
-        if: runner.arch != 'ARM64'
-        run: rustup target add aarch64-unknown-linux-gnu
+      - name: Download & verify staged release prebuilts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-prebuilts
+          path: work
+
+      - name: Unpack & verify release shell provenance
+        run: |
+          tar -xf work/release-prebuilts.tar
+          rm -f work/release-prebuilts.tar
+          source scripts/lib/release-shell.sh
+          verify_release_shell "$PWD/work/prebuilt-shell" "$PWD/scripts" v0.16.0
+          ls -lh work/prebuilt-shell/bin/ installer/dist/ cache/unleashed/src/
 
       - name: Resolve release tag & monotonic build number
         id: meta
@@ -122,37 +376,36 @@ jobs:
           echo "date_slug=${date_slug}" >> "$GITHUB_OUTPUT"
           echo "build_num=${build_num}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify UI token guardrails, Linux policy lint, shellcheck, Rust workspace tests & Cortex-A53 shell build
-        run: |
-          sh shell/ci/no-raw-colours.sh
-          chmod +x scripts/lint-linux-policy.sh
-          ./scripts/lint-linux-policy.sh
-          shell_files=(build.sh overlays/rootfs/etc/kernel/postinst.d/zz-cz-firmware-sync overlays/rootfs/etc/initramfs/post-update.d/zz-cz-firmware-sync)
-          for f in scripts/* scripts/lib/*; do [[ -f "$f" ]] && head -n1 "$f" | grep -qE '^#!.*(ba)?sh' && shell_files+=("$f") || true; done
-          shellcheck -S error "${shell_files[@]}"
-          python3 -I scripts/ci/check_crate_notices.py
-          CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path shell/Cargo.toml --workspace --locked --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland
-          CZ_FIXTURE_DIR="$PWD/deck/fixtures" CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path deck/Cargo.toml --workspace --locked
-          ./scripts/build-cz-shell.sh
-          rm -rf deck/target shell/target
-
-      - name: Build & verify Kali Cyberdeck Installer (.deb)
-        run: |
-          chmod +x installer/packaging/build-deb.sh installer/libexec/* installer/tests/*.sh
-          make -C installer clean check
-          ls -lh installer/build/ installer/dist/
-
-      - name: Build, verify, finalize and compress image
+      - name: Phase rootfs-and-image (assemble, verify & finalize ext4 image)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CZ_VERSION: ${{ steps.meta.outputs.tag }}
           CZ_BUILD_NUM: ${{ steps.meta.outputs.build_num }}
         run: |
+          t0=$SECONDS
+          echo "::group::rootfs-and-image: fetch, mmdebstrap rootfs & partition layout"
           sudo -E ./build.sh fetch rootfs image
           sudo rm -rf work/rootfs
-          sudo -E ./build.sh kernel drivers packages apps launcher boot configs tweaks verify finalize compress
+          echo "::endgroup::"
+          echo "::group::rootfs-and-image: kernel, drivers, packages, apps, boot, verify & finalize"
+          sudo -E ./build.sh kernel drivers packages apps launcher boot configs tweaks verify finalize
           sudo chown -R "$(id -u):$(id -g)" output work cache upstream.lock.json
+          echo "::endgroup::"
+          elapsed=$((SECONDS - t0))
+          echo "[timing] rootfs-and-image ${elapsed}s"
+          printf '### Image & Packaging Timings\n- `rootfs-and-image`: `%ss`\n' "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Phase image-xz (compress microSD image)
+        run: |
+          t0=$SECONDS
+          echo "::group::image-xz: xz compression & SHA-256 checksums"
+          sudo -E ./build.sh compress
+          sudo chown -R "$(id -u):$(id -g)" output
           ls -lh output/
+          echo "::endgroup::"
+          elapsed=$((SECONDS - t0))
+          echo "[timing] image-xz ${elapsed}s"
+          printf -- '- `image-xz`: `%ss`\n' "$elapsed" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update upstream lockfile
         id: lockfile
@@ -171,15 +424,32 @@ jobs:
           fi
           echo "target_sha=${target_sha}" >> "$GITHUB_OUTPUT"
 
+      - name: Phase ota-bundle (build & sign solid XZ OTA archive)
+        id: ota
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          BUILD_NUM: ${{ steps.meta.outputs.build_num }}
+          TARGET_SHA: ${{ steps.lockfile.outputs.target_sha }}
+          OTA_NOTES: ${{ inputs.ota_notes || inputs.release_summary || '' }}
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
+        run: |
+          t0=$SECONDS
+          echo "::group::ota-bundle: stage, audit, compress & Ed25519-sign OTA archive"
+          short_sha="$(printf '%.7s' "${TARGET_SHA}")"
+          OTA_VERSION="$RELEASE_TAG" OTA_BUILD_NUM="$BUILD_NUM" OTA_COMMIT="$short_sha" \
+            ./scripts/build-ota-bundle.sh
+          echo "::endgroup::"
+          elapsed=$((SECONDS - t0))
+          echo "[timing] ota-bundle ${elapsed}s"
+          printf -- '- `ota-bundle`: `%ss`\n' "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           DATE_SLUG: ${{ steps.meta.outputs.date_slug }}
-          BUILD_NUM: ${{ steps.meta.outputs.build_num }}
+          TARGET_SHA: ${{ steps.lockfile.outputs.target_sha }}
           RELEASE_SUMMARY: ${{ inputs.release_summary || '' }}
-          OTA_NOTES: ${{ inputs.ota_notes || inputs.release_summary || '' }}
-          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
         run: |
           tag="${RELEASE_TAG}"
           date_slug="${DATE_SLUG}"
@@ -190,8 +460,6 @@ jobs:
             rel_title="Kali Cyberdeck CardputerZero ${tag}"
           fi
 
-          short_sha="$(printf '%.7s' "${{ steps.lockfile.outputs.target_sha }}")"
-          OTA_VERSION="$tag" OTA_BUILD_NUM="$BUILD_NUM" OTA_COMMIT="$short_sha" ./scripts/build-ota-bundle.sh
           ota_archive="output/ota/kali-cz-ota-${tag}-arm64.tar.xz"
           ota_sha="$(awk '{print $1}' "${ota_archive}.sha256")"
           ota_size="$(du -h "$ota_archive" | awk '{print $1}')"
@@ -225,8 +493,6 @@ jobs:
           {
             echo "Kali Rolling for M5Stack CardputerZero (v5 / CM0), featuring a native handheld interface, an on-demand Kali desktop over HDMI or VNC, and a Web KVM for remote access."
             if [[ -n "${RELEASE_SUMMARY}" ]]; then
-              # Without ota_notes, the summary is also what the device shows line by
-              # line: the heading is printed here, so it stays out of the notes.
               echo ""
               echo "### What's New"
               echo ""
@@ -300,7 +566,7 @@ jobs:
             "$overlay_src_tar" \
             "$drivers_src_tar" \
             "${ota_assets[@]}" \
-            --target "${{ steps.lockfile.outputs.target_sha }}" \
+            --target "${TARGET_SHA}" \
             --title "${rel_title}" \
             --notes-file /tmp/release-notes.md \
             "${rel_flags[@]}"
