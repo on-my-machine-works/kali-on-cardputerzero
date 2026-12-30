@@ -25,6 +25,13 @@ pub const PRESENT: &str = "FILELIST.present";
 pub const STOCK: &str = "ADDED.files";
 pub const ADDED: &str = "NEWLY_ADDED.list";
 pub const OLD_RECORD: &str = "PREV_INSTALLED.files";
+pub const MASKED_UNITS: &str = "masked-units.list";
+pub const CHANGED_PATHS: &str = "changed-paths.list";
+
+#[derive(Default)]
+pub struct RestoreChanges {
+    pub paths: Vec<String>,
+}
 
 /// Moves a file or a link. On another file system it goes next to its place first.
 pub fn place(from: &Path, to: &Path) -> io::Result<()> {
@@ -431,8 +438,9 @@ pub fn restore(
     ota: &Updater,
     backup: &Path,
     persisted_plan: Option<&[Mutation]>,
-) -> Result {
+) -> Result<RestoreChanges> {
     let mut done = Ok(());
+    let mut changed_paths = BTreeSet::new();
     let mut keep_first = |result: io::Result<()>, path: &Path| {
         if let (Err(e), true) = (result, done.is_ok()) {
             done = Err(at(path)(e));
@@ -442,6 +450,7 @@ pub fn restore(
     for rel in plan::read_list(&new_defaults) {
         if rel.ends_with(".cz-new") {
             let _ = fs::remove_file(ota.at(&rel));
+            changed_paths.insert(rel);
         }
     }
     let _ = fs::remove_file(new_defaults);
@@ -466,6 +475,7 @@ pub fn restore(
             let _ = fs::remove_file(saved);
         }
         keep_first(place(&from, &to), &to);
+        changed_paths.insert(rel);
     }
 
     if let Some(mutations) = persisted_plan {
@@ -524,6 +534,7 @@ pub fn restore(
             files::remove(&path)
         };
         keep_first(remove(), &path);
+        changed_paths.insert(rel);
     }
 
     let record: PathBuf = ota.state(plan::RECORD);
@@ -540,7 +551,9 @@ pub fn restore(
     if done.is_ok() {
         sync_checked(&ota.root)?;
     }
-    done
+    done.map(|()| RestoreChanges {
+        paths: changed_paths.into_iter().collect(),
+    })
 }
 
 fn is_same_file(one: &Path, other: &Path) -> bool {

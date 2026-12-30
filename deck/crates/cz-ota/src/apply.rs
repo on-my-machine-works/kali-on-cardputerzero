@@ -3,20 +3,23 @@
 //! The work is done in a unit of systemd, because the shell that asked for the update restarts in
 //! the middle of it. The unit starts this program again, and the result is in `/run`.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cz_os::{boot, conf, files, out, run, users};
 use run::{output, quiet};
 
 use crate::plan::{self, Plan, BUNDLE_HASHES, BUNDLE_LIST, PLAN_FILE};
 use crate::release::{self, Release};
-use crate::tree::{self, link, ADDED, NEW_DEFAULTS, OLD_RECORD, PRESENT};
+use crate::tree::{
+    self, link, ADDED, CHANGED_PATHS, MASKED_UNITS, NEW_DEFAULTS, OLD_RECORD, PRESENT,
+};
 use crate::{at, configs, pending, remote, Result, Stop, Updater, PROGRAM};
 
 const STATUS: &str = "run/cz-ota-commit.status";
@@ -26,6 +29,7 @@ const MIN_FREE_MB: u64 = 150;
 const SHELL: &str = "czctl.service";
 const UNITS: &str = "/etc/systemd/system";
 const BACKLIGHT: &str = "sys/class/backlight/backlight";
+const RELOAD_NOTES: &str = "postinstall.reloads";
 const POWERFAIL_DIR: &str = "powerfail";
 const POWERFAIL_MANIFEST: &str = "powerfail/manifest.tsv";
 const POWERFAIL_HEADER: &str = "# cz-ota-powerfail v1";
@@ -64,6 +68,12 @@ impl Report {
     }
 }
 
+fn emit_timing(stage: &str, started: Instant) {
+    out::error(format!(
+        "[timing] {stage} {} ms",
+        started.elapsed().as_millis()
+    ));
+}
 
 pub fn check_free_space(ota: &Updater) -> Result {
     let state = ota.state("");
@@ -92,13 +102,17 @@ pub fn install(ota: &Updater, bundle: &Bundle, report: Report) -> Result {
     wait_for_units();
     let before = release::installed(ota);
     report.step(68, 2, "Verifying Ed25519 signature & SHA-256", "");
+    let t_verify = Instant::now();
     verify(ota, bundle, &before)?;
+    emit_timing("verify", t_verify);
 
     report.step(76, 3, "Extracting & checking binary ABI", "");
     let staging = ota.state("staging");
     let made = unpack(ota, bundle.archive, &staging, report).and_then(|plan| {
         report.step(86, 4, "Saving rollback backup", "");
+        let t_backup = Instant::now();
         back_up(ota, &staging, &plan).map(|()| {
+            emit_timing("backup", t_backup);
             plan
         })
     });
@@ -240,6 +254,7 @@ fn broken(what: &str) -> Stop {
 }
 
 fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Result<Plan> {
+    let t_plan = Instant::now();
     if staging.exists() {
         fs::remove_dir_all(staging).map_err(at(staging))?;
     }
@@ -260,12 +275,15 @@ fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Resu
     }
 
     let plan = Plan::make(ota, staging)?;
+    emit_timing("plan", t_plan);
     let (writing, total) = (plan.changed.len(), plan.total);
     if report.is_for_panel {
         out::line(format!("@progress 80 {writing} of {total} files"));
     } else {
         out::line(format!("[i] {writing} of {total} files changed"));
     }
+
+    let t_extract = Instant::now();
     let names = ota.state("extract.list");
     let is_unpacked = match plan.members() {
         None => extract(archive, staging, &[]),
@@ -297,13 +315,13 @@ fn unpack(ota: &Updater, archive: &Path, staging: &Path, report: Report) -> Resu
             return Err(Stop(1, why));
         }
     }
+    emit_timing("extract", t_extract);
     Ok(plan)
 }
 
 fn sync_file_path(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
-
 
 fn detect_bundle_kver(ota: &Updater, staging: &Path, plan: &Plan) -> Option<String> {
     let staged_rel = files::text(staging.join(release::FILE));
@@ -417,8 +435,9 @@ fn back_up(ota: &Updater, staging: &Path, plan: &Plan) -> Result {
                 .map(|rel| format!("{rel}\n"))
                 .collect::<String>()
         };
+        let added_text = text(&plan.added);
         fs::write(lists.join(PRESENT), text(&plan.present)).map_err(at(&lists))?;
-        fs::write(lists.join(ADDED), text(&plan.added)).map_err(at(&lists))?;
+        fs::write(lists.join(ADDED), &added_text).map_err(at(&lists))?;
         fs::write(lists.join(tree::STOCK), &plan.added_hashes).map_err(at(&lists))?;
 
         let mut tar = run::command(&["tar", "-cf", "-", "-C"]);
@@ -454,6 +473,21 @@ fn back_up(ota: &Updater, staging: &Path, plan: &Plan) -> Result {
 
         let plan_path = stage_dir.join(PLAN_FILE);
         files::rewrite(&plan_path, plan.serialize().as_bytes(), 0o600).map_err(at(&plan_path))?;
+
+        let added_sidecar = stage_dir.join(ADDED);
+        files::rewrite(&added_sidecar, added_text.as_bytes(), 0o644).map_err(at(&added_sidecar))?;
+
+        let masked_sidecar = stage_dir.join(MASKED_UNITS);
+        files::rewrite(&masked_sidecar, text(&plan.masked_units).as_bytes(), 0o644)
+            .map_err(at(&masked_sidecar))?;
+
+        let changed_sidecar = stage_dir.join(CHANGED_PATHS);
+        files::rewrite(
+            &changed_sidecar,
+            text(&plan.mutated_paths()).as_bytes(),
+            0o644,
+        )
+        .map_err(at(&changed_sidecar))?;
 
         snapshot_powerfail(ota, staging, plan, &stage_dir)?;
         tree::sync_checked(&stage_dir)?;
@@ -573,17 +607,23 @@ fn commit(ota: &Updater, is_shell_on: bool) -> (&'static str, Result) {
     }
     let restarts = !ota.is_set("CZ_OTA_NO_RESTART");
     let mut said = "rolled_back setup";
-    let done = install_staged(ota, &staging).and_then(|()| {
-        set_up_system(ota);
+    let done = install_staged(ota, &staging).and_then(|mutated_paths| {
+        let t_reload = Instant::now();
+        set_up_system(ota, &mutated_paths);
+        emit_timing("reload", t_reload);
         let _ = fs::remove_dir_all(&staging);
+
+        let t_health = Instant::now();
         if !is_shell_on && restarts {
             quiet(&[&ota.at("usr/bin/cz-ui-mode").to_string_lossy(), "ensure"]);
         }
         restart_shell(ota, is_shell_on);
         said = "rolled_back health";
-        match is_shell_on && restarts && !is_shell_healthy(ota) {
-            true => Err(Stop(1, "Updated czctl.service failed health check".into())),
-            false => Ok(()),
+        let healthy = !(is_shell_on && restarts) || is_shell_healthy(ota);
+        emit_timing("health", t_health);
+        match healthy {
+            true => Ok(()),
+            false => Err(Stop(1, "Updated czctl.service failed health check".into())),
         }
     });
     let Err(Stop(_, why)) = &done else {
@@ -600,63 +640,210 @@ fn commit(ota: &Updater, is_shell_on: bool) -> (&'static str, Result) {
     (said, done)
 }
 
-fn install_staged(ota: &Updater, staging: &Path) -> Result {
+fn mutated_paths_for_staging(staging: &Path) -> Vec<String> {
+    let plan_path = staging.join(PLAN_FILE);
+    if let Ok(mutations) = plan::parse_mutations(&files::text(&plan_path)) {
+        let mut set = BTreeSet::new();
+        for m in mutations {
+            if m.action != plan::ActionKind::Keep {
+                set.insert(m.dest);
+                set.insert(m.rel);
+            }
+        }
+        return set.into_iter().collect();
+    }
+    plan::read_list(&staging.join(BUNDLE_LIST))
+}
+
+fn install_staged(ota: &Updater, staging: &Path) -> Result<Vec<String>> {
+    let mutated_paths = mutated_paths_for_staging(staging);
+    let t_install = Instant::now();
     tree::install(ota, staging)?;
     let list = files::text(staging.join(BUNDLE_LIST));
     let path = ota.state(plan::LIST);
     files::rewrite(&path, list.as_bytes(), 0o644).map_err(at(&path))?;
     plan::write_record(ota, staging)?;
+    let _ = files::remove(&ota.state(RELOAD_NOTES));
     tree::sync_checked(&ota.state(""))?;
+    emit_timing("install", t_install);
+
     // This step comes with the update, so it also knows what an old release needs.
+    let t_postinstall = Instant::now();
     let setup = ota.at("usr/share/czctl/ota-tools/postinstall.sh");
-    if files::is_program(&setup)
-        && !run::command(&[&setup.to_string_lossy()])
-            .status()?
-            .success()
-    {
-        return Err(Stop(1, "The setup step of the update failed".into()));
+    if files::is_program(&setup) {
+        let mut cmd = run::command(&[&setup.to_string_lossy()]);
+        cmd.env("CZ_OTA_MANAGED_RELOADS", "1");
+        if !cmd.status()?.success() {
+            return Err(Stop(1, "The setup step of the update failed".into()));
+        }
     }
-    Ok(())
+    emit_timing("postinstall", t_postinstall);
+    Ok(mutated_paths)
+}
+
+#[derive(Default)]
+struct PostinstallReloads {
+    units_changed: bool,
+    daemon_reloaded: bool,
+    udev_changed: bool,
+    depmod_abis: BTreeSet<String>,
+}
+
+fn take_postinstall_reloads(ota: &Updater) -> PostinstallReloads {
+    let path = ota.state(RELOAD_NOTES);
+    let text = files::text(&path);
+    let _ = files::remove(&path);
+    let mut notes = PostinstallReloads::default();
+    for line in text.lines() {
+        if let Some((k, v)) = line.trim().split_once('=') {
+            match (k, v) {
+                ("UNITS_CHANGED", "1") => notes.units_changed = true,
+                ("DAEMON_RELOADED", "1") => notes.daemon_reloaded = true,
+                ("UDEV_CHANGED", "1") => notes.udev_changed = true,
+                ("DEPMOD_ABI", abi) if !abi.is_empty() => {
+                    notes.depmod_abis.insert(abi.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    notes
+}
+
+fn ensure_link(target: &str, path: &Path) -> bool {
+    if fs::read_link(path).is_ok_and(|cur| cur == Path::new(target)) {
+        return false;
+    }
+    link(target, path).is_ok()
 }
 
 /// An error here does not make the update bad.
-fn set_up_system(ota: &Updater) {
+fn set_up_system(ota: &Updater, mutated_paths: &[String]) {
     if users::user_in(&ota.at("etc/passwd"), "kali").is_some() {
         add_payloads(ota);
     }
-    let _ = link(
-        &format!("{UNITS}/{SHELL}"),
-        &ota.at(UNITS).join("flipctl.service"),
-    );
+
+    let notes = take_postinstall_reloads(ota);
+    let mut units_touched = false;
+
+    let units_folder = ota.at(UNITS);
+    if units_folder.join(SHELL).is_file()
+        && ensure_link(
+            &format!("{UNITS}/{SHELL}"),
+            &units_folder.join("flipctl.service"),
+        )
+    {
+        units_touched = true;
+    }
     for (unit, target) in [
         ("cz-stealth.service", "multi-user.target.wants"),
         ("cz-ui-ensure.service", "multi-user.target.wants"),
         ("cz-vault-shutdown.service", "shutdown.target.wants"),
     ] {
-        let folder = ota.at(UNITS);
-        if folder.join(unit).is_file() {
-            let target = folder.join(target);
-            let _ = files::make_dir(&target, 0o755);
-            let _ = link(&format!("{UNITS}/{unit}"), &target.join(unit));
+        if units_folder.join(unit).is_file() {
+            let target_dir = units_folder.join(target);
+            let _ = files::make_dir(&target_dir, 0o755);
+            if ensure_link(&format!("{UNITS}/{unit}"), &target_dir.join(unit)) {
+                units_touched = true;
+            }
         }
     }
-    for command in [
-        "udevadm control --reload-rules",
-        "udevadm trigger --subsystem-match=backlight --subsystem-match=leds \
-         --subsystem-match=gpio --subsystem-match=misc",
-        "systemd-tmpfiles --create /etc/tmpfiles.d/cz-tunnel.conf",
-        "systemd-tmpfiles --create /etc/tmpfiles.d/cz-nfc.conf",
-        "systemctl daemon-reload",
-        "systemctl mask serial-getty@ttyS0.service",
-        "systemctl stop serial-getty@ttyS0.service",
-        "systemctl disable gpsd.service",
-        "systemctl enable gpsd.socket",
-        "systemctl stop gpsd.service",
-        "systemctl start gpsd.socket",
-    ] {
-        quiet(&command.split_whitespace().collect::<Vec<_>>());
+
+    for abi in plan::touched_kmod_abis(mutated_paths) {
+        if !notes.depmod_abis.contains(&abi) && ota.at(&format!("usr/lib/modules/{abi}")).is_dir() {
+            quiet(&["depmod", "-a", &abi]);
+        }
     }
-    quiet(&[&ota.at("usr/bin/cz-stealth").to_string_lossy(), "apply"]);
+
+    if plan::touches_udev(mutated_paths) || notes.udev_changed {
+        quiet(&["udevadm", "control", "--reload-rules"]);
+        quiet(&[
+            "udevadm",
+            "trigger",
+            "--subsystem-match=backlight",
+            "--subsystem-match=leds",
+            "--subsystem-match=gpio",
+            "--subsystem-match=misc",
+        ]);
+    }
+
+    if ota.at("etc/tmpfiles.d/cz-tunnel.conf").is_file()
+        && (mutated_paths
+            .iter()
+            .any(|p| p == "etc/tmpfiles.d/cz-tunnel.conf" || p == "etc/cz-tunnel/share-uplink")
+            || !ota.at("run/cz-tunnel").is_dir()
+            || !ota.at("run/cz-share/uplink").is_file())
+    {
+        quiet(&[
+            "systemd-tmpfiles",
+            "--create",
+            "/etc/tmpfiles.d/cz-tunnel.conf",
+        ]);
+    }
+    if ota.at("etc/tmpfiles.d/cz-nfc.conf").is_file()
+        && (mutated_paths
+            .iter()
+            .any(|p| p == "etc/tmpfiles.d/cz-nfc.conf")
+            || !ota.at("run/cz-nfc").is_dir())
+    {
+        quiet(&[
+            "systemd-tmpfiles",
+            "--create",
+            "/etc/tmpfiles.d/cz-nfc.conf",
+        ]);
+    }
+
+    let need_daemon_reload = if notes.daemon_reloaded {
+        units_touched
+    } else {
+        plan::touches_units(mutated_paths) || notes.units_changed || units_touched
+    };
+    if need_daemon_reload {
+        quiet(&["systemctl", "daemon-reload"]);
+    }
+
+    let serial_getty = units_folder.join("serial-getty@ttyS0.service");
+    if !fs::read_link(&serial_getty).is_ok_and(|to| to == Path::new("/dev/null")) {
+        quiet(&["systemctl", "mask", "serial-getty@ttyS0.service"]);
+    }
+    if quiet(&[
+        "systemctl",
+        "is-active",
+        "--quiet",
+        "serial-getty@ttyS0.service",
+    ]) {
+        quiet(&["systemctl", "stop", "serial-getty@ttyS0.service"]);
+    }
+
+    let has_gpsd_socket = ota.at("lib/systemd/system/gpsd.socket").is_file()
+        || ota.at("usr/lib/systemd/system/gpsd.socket").is_file();
+    if has_gpsd_socket {
+        if units_folder
+            .join("multi-user.target.wants/gpsd.service")
+            .symlink_metadata()
+            .is_ok()
+        {
+            quiet(&["systemctl", "disable", "gpsd.service"]);
+        }
+        if units_folder
+            .join("sockets.target.wants/gpsd.socket")
+            .symlink_metadata()
+            .is_err()
+        {
+            quiet(&["systemctl", "enable", "gpsd.socket"]);
+        }
+        if quiet(&["systemctl", "is-active", "--quiet", "gpsd.service"]) {
+            quiet(&["systemctl", "stop", "gpsd.service"]);
+        }
+        if !quiet(&["systemctl", "is-active", "--quiet", "gpsd.socket"]) {
+            quiet(&["systemctl", "start", "gpsd.socket"]);
+        }
+    }
+
+    let stealth = ota.at("usr/bin/cz-stealth");
+    if files::is_program(&stealth) {
+        quiet(&[&stealth.to_string_lossy(), "apply"]);
+    }
 }
 
 /// Example files for a user who does not have them yet. The user makes them, because root would
@@ -785,9 +972,6 @@ fn restore_powerfail_snapshot(
 
     if let Some(abi) = tracked_abi {
         let ko_rel = format!("usr/lib/modules/{abi}/extra/powerfail_suo.ko");
-        if changed_paths.iter().any(|p| p == &ko_rel) && ota.at(&format!("usr/lib/modules/{abi}")).is_dir() {
-            quiet(&["depmod", "-a", &abi]);
-        }
         if changed_paths.iter().any(|p| p == &ko_rel) && !ota.is_test && abi == ota.running_kernel()
         {
             quiet(&["modprobe", "-r", "powerfail_suo"]);
@@ -809,11 +993,15 @@ fn restore(ota: &Updater) -> Result {
     fs::create_dir(&backup).map_err(at(&backup))?;
     if !extract(&archive, &backup, &[]).map_err(at(&archive))? {
         let _ = fs::remove_dir_all(&backup);
-        let _ = fs::remove_dir_all(folder.join(POWERFAIL_DIR));
         return Err(Stop(1, format!("Cannot unpack {}", archive.display())));
     }
 
-    if quiet(&["systemctl", "is-active", "--quiet", "cz-powerfail-kmod.service"]) {
+    if quiet(&[
+        "systemctl",
+        "is-active",
+        "--quiet",
+        "cz-powerfail-kmod.service",
+    ]) {
         quiet(&["systemctl", "stop", "cz-powerfail-kmod.service"]);
         quiet(&["systemctl", "reset-failed", "cz-powerfail-kmod.service"]);
     }
@@ -846,9 +1034,8 @@ fn restore(ota: &Updater) -> Result {
         }
     };
 
-    tree::restore(ota, &backup, persisted_plan.as_deref())?;
-    let mut pf_changes = Vec::new();
-    restore_powerfail_snapshot(ota, &folder, &mut pf_changes)?;
+    let mut changes = tree::restore(ota, &backup, persisted_plan.as_deref())?;
+    restore_powerfail_snapshot(ota, &folder, &mut changes.paths)?;
     put_back_backlight_init(ota)?;
 
     let put_back = |name: &str, to: PathBuf| {
@@ -867,16 +1054,25 @@ fn restore(ota: &Updater) -> Result {
         let _ = fs::remove_file(ota.state("migrations/v014-conffile-rescue.done"));
     }
     let _ = fs::remove_file(ota.state(SETUP_FAILED));
+    let _ = fs::remove_file(ota.state(RELOAD_NOTES));
     let done = release.and(list);
     if done.is_ok() {
         let _ = fs::remove_dir_all(&backup);
         let _ = fs::remove_dir_all(folder.join(POWERFAIL_DIR));
-        for name in ["prev.tar.gz", "prev.cz-release", "prev.installed.list", PLAN_FILE] {
+        for name in [
+            "prev.tar.gz",
+            "prev.cz-release",
+            "prev.installed.list",
+            PLAN_FILE,
+            ADDED,
+            MASKED_UNITS,
+            CHANGED_PATHS,
+        ] {
             let _ = fs::remove_file(folder.join(name));
         }
     }
     tree::sync_checked(&folder)?;
-    reload_system(ota);
+    reload_system(ota, &changes.paths);
     done
 }
 
@@ -902,18 +1098,28 @@ fn put_back_backlight_init(ota: &Updater) -> Result {
     fs::remove_dir_all(&saved).map_err(at(&saved))
 }
 
-fn reload_system(ota: &Updater) {
-    quiet(&["depmod", "-a"]);
-    quiet(&["udevadm", "control", "--reload-rules"]);
+fn reload_system(ota: &Updater, changed_paths: &[String]) {
+    for abi in plan::touched_kmod_abis(changed_paths) {
+        if ota.at(&format!("usr/lib/modules/{abi}")).is_dir() {
+            quiet(&["depmod", "-a", &abi]);
+        }
+    }
+    if plan::touches_udev(changed_paths) {
+        quiet(&["udevadm", "control", "--reload-rules"]);
+    }
     let units = ota.at(UNITS);
     let unit = |name: &str| units.join(name);
+    let mut units_changed = plan::touches_units(changed_paths);
     // An old unit cannot start this early.
     let early = unit("sysinit.target.wants/czctl.service");
     let text = files::text(unit(SHELL));
     if early.is_symlink() && !text.lines().any(|line| line == "DefaultDependencies=no") {
         let _ = fs::remove_file(early);
+        units_changed = true;
     }
-    quiet(&["systemctl", "daemon-reload"]);
+    if units_changed {
+        quiet(&["systemctl", "daemon-reload"]);
+    }
     // The desktop of a release before Sway.
     let lightdm = "/lib/systemd/system/lightdm.service";
     if !unit("cz-desktop.service").is_file()
@@ -936,7 +1142,9 @@ fn reload_system(ota: &Updater) {
         true => stealth,
         false => ota.at("usr/local/bin/cz-stealth"),
     };
-    quiet(&[&stealth.to_string_lossy(), "apply"]);
+    if files::is_program(&stealth) {
+        quiet(&[&stealth.to_string_lossy(), "apply"]);
+    }
     if uses_iptables {
         quiet(&["nft", "delete", "table", "inet", "cz_stealth"]);
     }

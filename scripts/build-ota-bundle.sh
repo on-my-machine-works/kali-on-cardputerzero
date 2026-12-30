@@ -843,9 +843,27 @@ mark_migration_done() {
 }
 
 ROLLBACK_TAR="${CZ_OTA_ROOT:-}/var/lib/cz-ota/rollback/prev.tar.gz"
-UPDATE_ADDED="$(tar -xzOf "$ROLLBACK_TAR" NEWLY_ADDED.list 2>/dev/null || true)"
+UPDATE_ADDED="$(if [[ -f "${ROLLBACK_TAR%/*}/NEWLY_ADDED.list" ]]; then cat "${ROLLBACK_TAR%/*}/NEWLY_ADDED.list"; elif [[ -f "$ROLLBACK_TAR" ]]; then tar -xzOf "$ROLLBACK_TAR" --occurrence=1 NEWLY_ADDED.list 2>/dev/null || tar -xzOf "$ROLLBACK_TAR" NEWLY_ADDED.list 2>/dev/null || true; fi)"
+if [[ -f "${ROLLBACK_TAR%/*}/changed-paths.list" ]]; then
+    UPDATE_CHANGED="$(cat "${ROLLBACK_TAR%/*}/changed-paths.list")"
+elif [[ -f "$ROLLBACK_TAR" ]]; then
+    UPDATE_CHANGED="$(printf '%s\n%s\n' "$(tar -xzOf "$ROLLBACK_TAR" --occurrence=1 FILELIST.present 2>/dev/null || true)" "$UPDATE_ADDED")"
+else
+    UPDATE_CHANGED="$UPDATE_ADDED"
+fi
+UNITS_CHANGED=0
+UDEV_CHANGED=0
+if printf '%s\n' "$UPDATE_CHANGED" | grep -qE '^(etc|lib|usr/lib)/systemd/system/'; then
+    UNITS_CHANGED=1
+fi
+if printf '%s\n' "$UPDATE_CHANGED" | grep -qE '^(etc|usr/lib)/udev/rules\.d/'; then
+    UDEV_CHANGED=1
+fi
 was_added() {
     [[ $'\n'"$UPDATE_ADDED"$'\n' == *$'\n'"$1"$'\n'* ]]
+}
+was_changed() {
+    [[ $'\n'"$UPDATE_CHANGED"$'\n' == *$'\n'"$1"$'\n'* ]]
 }
 
 # A unit that was here before the update with no link was turned off by the user, so it stays off.
@@ -862,16 +880,49 @@ link_unit() {
         rel="etc/systemd/system/$target.wants/$unit"
         if (( on )); then
             install -d -m 755 "$dir/$target.wants"
-            ln -sfn "/etc/systemd/system/$unit" "$dir/$target.wants/$unit"
+            if [[ "$(readlink "$dir/$target.wants/$unit" 2>/dev/null || true)" != "/etc/systemd/system/$unit" ]]; then
+                ln -sfn "/etc/systemd/system/$unit" "$dir/$target.wants/$unit"
+                UNITS_CHANGED=1
+            fi
         elif was_added "$rel"; then
-            rm -f "$dir/$target.wants/$unit"
+            if [[ -L "$dir/$target.wants/$unit" || -e "$dir/$target.wants/$unit" ]]; then
+                rm -f "$dir/$target.wants/$unit"
+                UNITS_CHANGED=1
+            fi
         fi
     done
 }
 
+ensure_unit_symlink() {
+    local target="$1" link_path="$2"
+    install -d -m 755 "${link_path%/*}"
+    if [[ "$(readlink "$link_path" 2>/dev/null || true)" != "$target" ]]; then
+        ln -sfn "$target" "$link_path"
+        UNITS_CHANGED=1
+    fi
+}
+
 # An updater up to v0.13 replaces the /dev/null link of a masked unit with the unit.
 restore_masked_units() {
-    local dir="${CZ_OTA_ROOT:-}/etc/systemd/system" unit
+    local dir="${CZ_OTA_ROOT:-}/etc/systemd/system" rb_dir="${ROLLBACK_TAR%/*}" unit link
+    for link in "$dir"/*; do
+        [[ -L "$link" && "$(readlink "$link" 2>/dev/null || true)" == "/dev/null" ]] || continue
+        ln -sfn /dev/null "$link"
+    done
+    if [[ -f "$rb_dir/masked-units.list" ]]; then
+        while IFS= read -r unit; do
+            [[ -n "$unit" ]] && ln -sfn /dev/null "$dir/$unit"
+        done < "$rb_dir/masked-units.list"
+        return 0
+    fi
+    [[ -f "$ROLLBACK_TAR" ]] || return 0
+    # Updaters >= v0.14 write ADDED.files in the archive header and never overwrite /dev/null masks.
+    if tar -xzOf "$ROLLBACK_TAR" --occurrence=1 ADDED.files >/dev/null 2>&1; then
+        return 0
+    fi
+    if ! { tar -xzOf "$ROLLBACK_TAR" --occurrence=1 FILELIST.present 2>/dev/null || true; } | grep -q '^etc/systemd/system/[^/]*$'; then
+        return 0
+    fi
     while IFS= read -r unit; do
         ln -sfn /dev/null "$dir/$unit"
     done < <({ tar -tvzf "$ROLLBACK_TAR" 2>/dev/null || true; } |
@@ -917,24 +968,42 @@ restore_newer_camera() {
 }
 
 # Sync dpkg metadata for isolated /opt/rpi-libcamera provider & M5 CameraApp upgrade
-if [[ -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb ]]; then
-    want_shim_ver="$(dpkg-deb -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb Version 2>/dev/null || true)"
-    cur_shim_ver="$(dpkg-query -W -f='${Version}' cz-rpi-libcamera 2>/dev/null || true)"
-    if [[ -n "$want_shim_ver" && "$cur_shim_ver" != "$want_shim_ver" ]]; then
-        DEBIAN_FRONTEND=noninteractive dpkg -i /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb >/dev/null 2>&1 || true
-    fi
+_cam_stamp="${CZ_OTA_ROOT:-}/var/lib/cz-ota/camera.sha256"
+_cam_debs=()
+[[ -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb ]] && _cam_debs+=(/usr/share/czctl/ota-tools/cz-rpi-libcamera.deb)
+[[ -f /usr/share/czctl/ota-tools/camera-app.deb ]] && _cam_debs+=(/usr/share/czctl/ota-tools/camera-app.deb)
+_cam_sha=""
+if (( ${#_cam_debs[@]} > 0 )); then
+    _cam_sha="$(sha256sum "${_cam_debs[@]}" | sha256sum | awk '{print $1}')"
 fi
-if [[ -f /usr/share/czctl/ota-tools/camera-app.deb ]]; then
-    if ! dpkg-divert --list /usr/bin/camera_app 2>/dev/null | grep -q '/usr/bin/camera_app'; then
-        dpkg-divert --local --rename --divert /usr/lib/cz-kali/camera_app.real --add /usr/bin/camera_app >/dev/null 2>&1 || true
+_cam_need_sync=1
+if [[ -n "$_cam_sha" && "$_cam_sha" == "$(cat "$_cam_stamp" 2>/dev/null || true)" ]] && \
+   [[ ! -f /usr/share/czctl/ota-tools/camera-app.deb || ( -x /usr/lib/cz-kali/camera_app.real && -x /usr/bin/camera_app ) ]] && \
+   ! was_changed "usr/share/czctl/ota-tools/cz-rpi-libcamera.deb" && \
+   ! was_changed "usr/share/czctl/ota-tools/camera-app.deb" && \
+   ! was_changed "usr/lib/cz-kali/camera_app.real" && \
+   ! was_changed "usr/bin/camera_app"; then
+    _cam_need_sync=0
+fi
+if (( _cam_need_sync )); then
+    if [[ -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb ]]; then
+        want_shim_ver="$(dpkg-deb -f /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb Version 2>/dev/null || true)"
+        cur_shim_ver="$(dpkg-query -W -f='${Version}' cz-rpi-libcamera 2>/dev/null || true)"
+        if [[ -n "$want_shim_ver" && "$cur_shim_ver" != "$want_shim_ver" ]]; then
+            DEBIAN_FRONTEND=noninteractive dpkg -i /usr/share/czctl/ota-tools/cz-rpi-libcamera.deb >/dev/null 2>&1 || true
+        fi
     fi
-    want_cam_ver="$(dpkg-deb -f /usr/share/czctl/ota-tools/camera-app.deb Version 2>/dev/null || true)"
-    cur_cam_ver="$(dpkg-query -W -f='${Version}' camera 2>/dev/null || true)"
-    if [[ -n "$want_cam_ver" && "$cur_cam_ver" != "$want_cam_ver" ]] && ! restore_newer_camera "$cur_cam_ver" "$want_cam_ver"; then
-        DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite /usr/share/czctl/ota-tools/camera-app.deb >/dev/null 2>&1 || true
-    fi
-    if ! head -c 2 /usr/bin/camera_app 2>/dev/null | grep -q '^#!'; then
-        cat > /usr/bin/camera_app <<'WRAPEOF'
+    if [[ -f /usr/share/czctl/ota-tools/camera-app.deb ]]; then
+        if ! dpkg-divert --list /usr/bin/camera_app 2>/dev/null | grep -q '/usr/bin/camera_app'; then
+            dpkg-divert --local --rename --divert /usr/lib/cz-kali/camera_app.real --add /usr/bin/camera_app >/dev/null 2>&1 || true
+        fi
+        want_cam_ver="$(dpkg-deb -f /usr/share/czctl/ota-tools/camera-app.deb Version 2>/dev/null || true)"
+        cur_cam_ver="$(dpkg-query -W -f='${Version}' camera 2>/dev/null || true)"
+        if [[ -n "$want_cam_ver" && "$cur_cam_ver" != "$want_cam_ver" ]] && ! restore_newer_camera "$cur_cam_ver" "$want_cam_ver"; then
+            DEBIAN_FRONTEND=noninteractive dpkg -i --force-overwrite /usr/share/czctl/ota-tools/camera-app.deb >/dev/null 2>&1 || true
+        fi
+        if ! head -c 2 /usr/bin/camera_app 2>/dev/null | grep -q '^#!'; then
+            cat > /usr/bin/camera_app <<'WRAPEOF'
 #!/bin/sh
 R=/opt/rpi-libcamera
 L=$R/usr/lib/aarch64-linux-gnu
@@ -948,7 +1017,12 @@ export LV_LINUX_FBDEV_DEVICE="${LV_LINUX_FBDEV_DEVICE:-/dev/fb_lcd}"
 export CAMERA_APP_KEYBOARD_GRAB="${CAMERA_APP_KEYBOARD_GRAB:-0}"
 exec /usr/lib/cz-kali/camera_app.real "$@"
 WRAPEOF
-        chmod 755 /usr/bin/camera_app
+            chmod 755 /usr/bin/camera_app
+        fi
+    fi
+    if [[ -n "$_cam_sha" ]]; then
+        install -d -m 755 "${_cam_stamp%/*}"
+        printf '%s\n' "$_cam_sha" > "$_cam_stamp"
     fi
 fi
 if [[ -d /opt/rpi-libcamera/usr/lib/aarch64-linux-gnu/rpicam-apps-preview ]]; then
@@ -1010,7 +1084,11 @@ if [[ -x /usr/bin/netsurf-gtk ]]; then
     update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
     update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/bin/netsurf-gtk 50 >/dev/null 2>&1 || true
 fi
-rm -rf /etc/systemd/system/czctl.service.d/pixman.conf /etc/sudoers.d/cz-jack
+if [[ -e /etc/systemd/system/czctl.service.d/pixman.conf ]]; then
+    rm -rf /etc/systemd/system/czctl.service.d/pixman.conf
+    UNITS_CHANGED=1
+fi
+rm -rf /etc/sudoers.d/cz-jack
 if migration_needed retire-legacy-user-apps; then
     if [[ -f /home/kali/Apps/boot-stock-os.fap.sh ]]; then
         mkdir -p /home/kali/Apps/System
@@ -1062,16 +1140,17 @@ if [[ -x /usr/bin/nmap ]]; then
     [[ -x "$_nmap_bin" ]] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service=eip "$_nmap_bin" 2>/dev/null || true
 fi
 
-ln -sfn /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
+[[ -f /etc/systemd/system/czctl.service ]] && \
+    ensure_unit_symlink /etc/systemd/system/czctl.service /etc/systemd/system/flipctl.service
 [[ -f /etc/systemd/system/cz-stealth.service ]] && \
-    ln -sfn /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
+    ensure_unit_symlink /etc/systemd/system/cz-stealth.service /etc/systemd/system/multi-user.target.wants/cz-stealth.service
 [[ -f /etc/systemd/system/cz-ui-ensure.service ]] && \
-    ln -sfn /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
+    ensure_unit_symlink /etc/systemd/system/cz-ui-ensure.service /etc/systemd/system/multi-user.target.wants/cz-ui-ensure.service
 [[ -f /etc/systemd/system/cz-board.service ]] && \
-    ln -sfn /etc/systemd/system/cz-board.service /etc/systemd/system/multi-user.target.wants/cz-board.service
+    ensure_unit_symlink /etc/systemd/system/cz-board.service /etc/systemd/system/multi-user.target.wants/cz-board.service
 if [[ -f /etc/systemd/system/cz-vault-shutdown.service ]]; then
     install -d -m 755 /etc/systemd/system/shutdown.target.wants
-    ln -sfn /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
+    ensure_unit_symlink /etc/systemd/system/cz-vault-shutdown.service /etc/systemd/system/shutdown.target.wants/cz-vault-shutdown.service
 fi
 
 # Restore stock M5 APPLaunch binary, ZClaw, and splash assets if upgrading from an earlier modded build
@@ -1112,7 +1191,10 @@ if [[ -d /usr/share/APPLaunch && -f /usr/share/czctl/ota-tools/configure-kali-la
 fi
 
 install -d -m 755 /etc/systemd/system/sysinit.target.wants /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
-rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
+if [[ -L /etc/systemd/system/sysinit.target.wants/fb_load.service || -e /etc/systemd/system/sysinit.target.wants/fb_load.service ]]; then
+    rm -f /etc/systemd/system/sysinit.target.wants/fb_load.service
+    UNITS_CHANGED=1
+fi
 link_unit cz-splash.service sysinit.target
 link_unit cz-boot-status.service sysinit.target
 link_unit czctl.service sysinit.target multi-user.target graphical.target
@@ -1136,9 +1218,14 @@ if [[ -d /usr/share/czctl/ota-tools/desktop-debs ]]; then
     fi
 fi
 # Ensure redsocks never runs as a resident boot daemon (0.0 MiB idle RAM invariant)
-systemctl stop redsocks.service 2>/dev/null || true
-systemctl disable redsocks.service 2>/dev/null || true
-rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
+if systemctl is-active --quiet redsocks.service 2>/dev/null; then
+    systemctl stop redsocks.service 2>/dev/null || true
+fi
+if [[ -L /etc/systemd/system/multi-user.target.wants/redsocks.service ]] || systemctl is-enabled --quiet redsocks.service 2>/dev/null; then
+    systemctl disable redsocks.service 2>/dev/null || true
+    rm -f /etc/systemd/system/multi-user.target.wants/redsocks.service
+    UNITS_CHANGED=1
+fi
 for _tun_req in nftables wireguard-tools proxychains4 libproxychains4 redsocks cryptsetup-bin libzbar0t64 libturbojpeg0 libsndfile1 pipewire-bin alsa-utils tio microsocks openssh-client wget rtl-sdr rtl-433; do
     if ! dpkg-query -W -f='${Status}' "$_tun_req" 2>/dev/null | grep -qx 'install ok installed'; then
         rm -f /var/lib/cz-ota/sway-desktop-deps.ok
@@ -1156,6 +1243,7 @@ if was_added etc/systemd/system/cz-desktop.service; then
           /etc/X11/xorg.conf.d/98-vc4-no-glamor.conf \
           /etc/lightdm/lightdm.conf.d/lightdm-autologin-greeter.conf
     rm -rf /etc/systemd/system/lightdm.service.d
+    UNITS_CHANGED=1
 fi
 if [[ -f /home/kali/.xsession ]] && grep -qx 'exec startlxde' /home/kali/.xsession 2>/dev/null; then
     rm -f /home/kali/.xsession
@@ -1164,19 +1252,39 @@ if [[ -f /etc/skel/.xsession ]] && grep -qx 'exec startlxde' /etc/skel/.xsession
     rm -f /etc/skel/.xsession
 fi
 
-udevadm control --reload-rules 2>/dev/null || true
-udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
-systemctl daemon-reload 2>/dev/null || true
+if [[ "${CZ_OTA_STANDALONE_POSTINSTALL:-0}" == "1" ]] && (( UDEV_CHANGED )); then
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=backlight --subsystem-match=leds --subsystem-match=gpio --subsystem-match=misc 2>/dev/null || true
+fi
+DAEMON_RELOADED=0
+if (( UNITS_CHANGED )); then
+    systemctl daemon-reload 2>/dev/null || true
+    DAEMON_RELOADED=1
+fi
 if [[ -L /etc/systemd/system/sysinit.target.wants/cz-boot-status.service ]]; then
     systemctl start cz-boot-status.service 2>/dev/null || true
 fi
-systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
-systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
-systemctl disable gpsd.service 2>/dev/null || true
-systemctl enable gpsd.socket 2>/dev/null || true
-systemctl stop gpsd.service 2>/dev/null || true
-if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
-    systemctl start gpsd.socket 2>/dev/null || true
+if [[ "${CZ_OTA_MANAGED_RELOADS:-0}" != "1" ]]; then
+    if [[ "$(readlink /etc/systemd/system/serial-getty@ttyS0.service 2>/dev/null || true)" != "/dev/null" ]]; then
+        systemctl mask serial-getty@ttyS0.service 2>/dev/null || true
+    fi
+    if systemctl is-active --quiet serial-getty@ttyS0.service 2>/dev/null; then
+        systemctl stop serial-getty@ttyS0.service 2>/dev/null || true
+    fi
+    if [[ -f /lib/systemd/system/gpsd.socket || -f /usr/lib/systemd/system/gpsd.socket ]]; then
+        if [[ -e /etc/systemd/system/multi-user.target.wants/gpsd.service ]]; then
+            systemctl disable gpsd.service 2>/dev/null || true
+        fi
+        if [[ ! -e /etc/systemd/system/sockets.target.wants/gpsd.socket ]]; then
+            systemctl enable gpsd.socket 2>/dev/null || true
+        fi
+        if systemctl is-active --quiet gpsd.service 2>/dev/null; then
+            systemctl stop gpsd.service 2>/dev/null || true
+        fi
+        if ! systemctl is-active --quiet gpsd.socket 2>/dev/null; then
+            systemctl start gpsd.socket 2>/dev/null || true
+        fi
+    fi
 fi
 systemctl try-restart cz-desktop-vnc.service cz-desktop-web.service || true
 if was_added usr/share/wireplumber/wireplumber.conf.d/52-cardputerzero-soft-mixer.conf; then
@@ -1197,8 +1305,10 @@ for _unit in seatd earlyoom; do
         systemctl enable --now "$_unit.service" >/dev/null 2>&1 || true
     fi
 done
-[[ -x /usr/bin/gen-kali-wallpaper.py ]] && \
+if [[ -x /usr/bin/gen-kali-wallpaper.py ]] && \
+   [[ ! -s /usr/share/czctl/assets/kali-sway-wallpaper.png || ! -s /usr/share/czctl/assets/startpage.html ]]; then
     /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1 || true
+fi
 [[ -x /usr/bin/cz-ui-mode ]] && /usr/bin/cz-ui-mode sanitize >/dev/null 2>&1 || true
 systemctl --no-block start cz-hdmi-hotplug.service 2>/dev/null || true
 systemctl --no-block start cz-desktop-deps.service 2>/dev/null || true
@@ -1221,9 +1331,25 @@ if migration_needed shell-integration-rc; then
     mark_migration_done shell-integration-rc
 fi
 
-depmod -a 2>/dev/null || true
+_reloads_file="${CZ_OTA_ROOT:-}/var/lib/cz-ota/postinstall.reloads"
 if [[ -x /usr/share/czctl/ota-tools/update-powerfail-kmod.sh ]]; then
     /usr/share/czctl/ota-tools/update-powerfail-kmod.sh --fast-or-bg || true
+fi
+if [[ "${CZ_OTA_MANAGED_RELOADS:-0}" == "1" ]]; then
+    install -d -m 755 "${_reloads_file%/*}"
+    {
+        (( UNITS_CHANGED )) && printf 'UNITS_CHANGED=1\n'
+        (( DAEMON_RELOADED )) && printf 'DAEMON_RELOADED=1\n'
+        (( UDEV_CHANGED )) && printf 'UDEV_CHANGED=1\n'
+    } >> "$_reloads_file"
+else
+    while IFS= read -r _kmod_abi; do
+        [[ -n "$_kmod_abi" && -d "${CZ_OTA_ROOT:-}/usr/lib/modules/$_kmod_abi" ]] || continue
+        if ! grep -qxF "DEPMOD_ABI=${_kmod_abi}" "$_reloads_file" 2>/dev/null; then
+            depmod -a "$_kmod_abi" 2>/dev/null || true
+        fi
+    done < <(printf '%s\n' "$UPDATE_CHANGED" | sed -nE 's#^usr/lib/modules/([^/]+)/.*\.ko(\.(xz|zst))?$#\1#p' | sort -u)
+    rm -f "$_reloads_file"
 fi
 
 sync_ota_boot_config_file() {
@@ -1352,10 +1478,10 @@ if command -v systemd-run >/dev/null 2>&1; then
 else
     /run/cz-ota-slim.sh || true
 fi
-if [[ -f /etc/tmpfiles.d/cz-nfc.conf ]] && command -v systemd-tmpfiles >/dev/null 2>&1; then
+if [[ "${CZ_OTA_MANAGED_RELOADS:-0}" != "1" && ! -d /run/cz-nfc && -f /etc/tmpfiles.d/cz-nfc.conf ]] && command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create /etc/tmpfiles.d/cz-nfc.conf 2>/dev/null || true
 fi
-install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /run/cz-nfc 2>/dev/null || true
+[[ -d /run/cz-nfc ]] || install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /run/cz-nfc 2>/dev/null || true
 POSTEOF
 cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"
 cat "$REPO_ROOT/scripts/migrate-ext4-noinit-itable.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"

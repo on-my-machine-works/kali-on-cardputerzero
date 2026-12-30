@@ -167,6 +167,7 @@ pub struct Plan {
     pub present: Vec<String>,
     pub added: Vec<String>,
     pub added_hashes: String,
+    pub masked_units: Vec<String>,
 }
 
 pub fn read_list(path: &Path) -> Vec<String> {
@@ -350,6 +351,20 @@ pub fn inspect_dest(
     }
 }
 
+fn scan_masked_units(root: &Path) -> Vec<String> {
+    let dir = root.join("etc/systemd/system");
+    let mut masked = Vec::new();
+    for path in files::names_in(&dir) {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+            && fs::read_link(&path).is_ok_and(|to| to == Path::new("/dev/null"))
+        {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                masked.push(name.to_string());
+            }
+        }
+    }
+    masked
+}
 
 impl Plan {
     /// `staging` has the two lists of the new update. A file without a hash is written, and with
@@ -665,6 +680,7 @@ impl Plan {
             present: present.into_iter().collect(),
             added,
             added_hashes,
+            masked_units: scan_masked_units(&ota.root),
         })
     }
 
@@ -680,6 +696,16 @@ impl Plan {
         Some(names.map(|rel| format!("./{rel}\n")).collect())
     }
 
+    pub fn mutated_paths(&self) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for m in &self.mutations {
+            if m.action != ActionKind::Keep {
+                out.insert(m.dest.clone());
+                out.insert(m.rel.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
 
     pub fn serialize(&self) -> String {
         let mut out = format!("{PLAN_HEADER}\n");
@@ -791,6 +817,33 @@ pub fn parse_mutations(text: &str) -> Result<Vec<Mutation>> {
     Ok(out)
 }
 
+pub fn touches_units(paths: &[String]) -> bool {
+    paths.iter().any(|p| {
+        p.starts_with("etc/systemd/system/")
+            || p.starts_with("lib/systemd/system/")
+            || p.starts_with("usr/lib/systemd/system/")
+    })
+}
+
+pub fn touches_udev(paths: &[String]) -> bool {
+    paths
+        .iter()
+        .any(|p| p.starts_with("etc/udev/rules.d/") || p.starts_with("usr/lib/udev/rules.d/"))
+}
+
+pub fn touched_kmod_abis(paths: &[String]) -> BTreeSet<String> {
+    let mut abis = BTreeSet::new();
+    for p in paths {
+        if let Some(rest) = p.strip_prefix("usr/lib/modules/") {
+            if p.ends_with(".ko") || p.ends_with(".ko.xz") || p.ends_with(".ko.zst") {
+                if let Some((abi, _)) = rest.split_once('/') {
+                    abis.insert(abi.to_string());
+                }
+            }
+        }
+    }
+    abis
+}
 
 fn decide_tracked(
     rel: &str,
