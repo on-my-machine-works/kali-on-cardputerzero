@@ -30,12 +30,40 @@ Used by cz-board and cz-cap-uart. Lines outside the block belong to the user.
   cz-boot-config FILE uart-sync on|off     Keep the UART as config.txt has it, else use this value;
                                            print the result
   cz-boot-config FILE board \"OVERLAY...\"   Set the V0.3 overlays; \"\" removes them
+  cz-boot-config --resolve [ROOT]          Validate and print the Kali boot layout
 ";
 const WRONG_USAGE: u8 = 2;
 const NO_BASE_OVERLAY: u8 = 3;
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
+    if args.first().and_then(|a| a.to_str()) == Some("--resolve") {
+        if args.len() > 2 {
+            return usage();
+        }
+        let root = args.get(1).map_or(Path::new("/"), Path::new);
+        return match cz_os::boot::resolve(root) {
+            Ok(layout) => {
+                out::line(format!("mode\t{}", layout.mode.as_str()));
+                out::line(format!("active_os\t{}", layout.active_os.as_str()));
+                out::line(format!("boot_dir\t{}", layout.boot_dir.display()));
+                out::line(format!(
+                    "primary_config\t{}",
+                    layout.primary_config.display()
+                ));
+                out::line(format!("cmdline\t{}", layout.cmdline.display()));
+                out::line(format!("overlays_dir\t{}", layout.overlays_dir.display()));
+                for cfg in &layout.sync_configs {
+                    out::line(format!("sync_config\t{}", cfg.display()));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                out::error(format!("cz-boot-config: {why}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some((path, words)) = args.split_first() else {
         return usage();
     };

@@ -1,5 +1,6 @@
 //! What the system tools of `cz-sys` need from the system in the same way.
 
+pub mod boot;
 pub mod child;
 pub mod conf;
 pub mod files;
