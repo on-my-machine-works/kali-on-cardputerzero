@@ -47,20 +47,48 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR CARGO_TARGET_AARCH64_UN
 HOST_ARCH="$(uname -m)"
 CARGO_TARGET_ARGS=()
 TARGET_PREFIX=""
+CC_ARM="gcc"
 CXX_ARM="g++"
 OBJDUMP_ARM="objdump"
+READELF_ARM="readelf"
 STRIP_ARM="strip"
 
 if [[ "$HOST_ARCH" != "aarch64" ]]; then
     CARGO_TARGET_ARGS=(--target aarch64-unknown-linux-gnu)
     TARGET_PREFIX="aarch64-unknown-linux-gnu/"
+    CC_ARM="aarch64-linux-gnu-gcc"
     CXX_ARM="aarch64-linux-gnu-g++"
     OBJDUMP_ARM="aarch64-linux-gnu-objdump"
+    READELF_ARM="aarch64-linux-gnu-readelf"
     STRIP_ARM="aarch64-linux-gnu-strip"
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
     export CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc"
     export CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++"
 fi
+
+# Release-only flags go via --config so dev, test and dev-opt keep one Cargo fingerprint.
+release_rustflags_config() {
+    local flags=('"-C"' '"force-unwind-tables=no"')
+    if command -v "$CC_ARM" >/dev/null 2>&1 && command -v "$READELF_ARM" >/dev/null 2>&1; then
+        local probe
+        probe="$(mktemp "${TMPDIR:-/tmp}/cz-relr-probe.XXXXXX")"
+        if printf 'int x = 1; int *p = &x; int main(void){return *p - 1;}\n' \
+            | "$CC_ARM" -x c - -fPIE -pie -fuse-ld=lld -Wl,--pack-dyn-relocs=relr -o "$probe" >/dev/null 2>&1 && \
+           "$READELF_ARM" -d "$probe" 2>/dev/null | grep -q '(RELR)'; then
+            flags+=('"-C"' '"link-arg=-fuse-ld=lld"' '"-C"' '"link-arg=-Wl,--pack-dyn-relocs=relr"')
+        elif printf 'int x = 1; int *p = &x; int main(void){return *p - 1;}\n' \
+            | "$CC_ARM" -x c - -fPIE -pie -Wl,-z,pack-relative-relocs -o "$probe" >/dev/null 2>&1 && \
+           "$READELF_ARM" -d "$probe" 2>/dev/null | grep -q '(RELR)'; then
+            flags+=('"-C"' '"link-arg=-Wl,-z,pack-relative-relocs"')
+        else
+            echo "[!] Note: linker lacks ARM64 RELR support (install lld); building without DT_RELR" >&2
+        fi
+        rm -f "$probe"
+    fi
+    local joined
+    joined="$(IFS=,; echo "${flags[*]}")"
+    printf 'target.aarch64-unknown-linux-gnu.rustflags=[%s]' "$joined"
+}
 
 # Prints the first ARMv8.1 atomic instructions in a program that the Cortex-A53 would run.
 # Outline-atomics helpers (`libgcc` using `w16`, or Rust 1.101+ `compiler_builtins` using `w8`)
@@ -140,7 +168,11 @@ DECK_SRC="$REPO_ROOT/deck"
 UNLEASHED_SRC="$REPO_ROOT/emulation/cz-unleashed"
 UNLEASHED_CACHE="${CZ_UNLEASHED_CACHE_DIR:-$REPO_ROOT/cache/unleashed}"
 BIN_SUBDIR="$TARGET_PREFIX$PROFILE"
-CARGO_ARGS=(build --profile "$PROFILE" --locked "${CARGO_TARGET_ARGS[@]}")
+CARGO_RELEASE_ARGS=()
+if [[ "$PROFILE" == release ]]; then
+    CARGO_RELEASE_ARGS=(--config "$(release_rustflags_config)")
+fi
+CARGO_ARGS=(build --profile "$PROFILE" --locked "${CARGO_TARGET_ARGS[@]}" "${CARGO_RELEASE_ARGS[@]}")
 export CARGO_PROFILE_RELEASE_DEBUG=0
 export CFLAGS="${CFLAGS:-} -march=armv8-a+crc" CXXFLAGS="${CXXFLAGS:-} -march=armv8-a+crc"
 
@@ -168,7 +200,7 @@ if [[ -z "$ONLY" || "$ONLY" == cz-sys ]]; then
     (cd "$DECK_SRC" && CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo "${CARGO_ARGS[@]}" -p cz-sys)
 fi
 if [[ -z "$ONLY" ]]; then
-    (cd "$UNLEASHED_SRC" && cargo build --release --locked "${CARGO_TARGET_ARGS[@]}")
+    (cd "$UNLEASHED_SRC" && cargo build --profile release --locked "${CARGO_TARGET_ARGS[@]}" "${CARGO_RELEASE_ARGS[@]}")
     CZ_UNLEASHED_CACHE_DIR="$UNLEASHED_CACHE" "$UNLEASHED_SRC/tools/build-qemu.sh" "$UNLEASHED_CACHE/prebuilt"
 fi
 timing "Cargo and emulator"

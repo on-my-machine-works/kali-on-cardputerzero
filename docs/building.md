@@ -6,7 +6,7 @@ Building follows the [Kali custom Raspberry Pi image](https://www.kali.org/docs/
 
 ```bash
 sudo apt update && sudo apt install -y \
-  parted dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils \
+  parted dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils lld \
   dpkg curl git ca-certificates device-tree-compiler python3 mmdebstrap debootstrap \
   zerofree build-essential pkg-config ninja-build python3-venv cargo rustc \
   libglib2.0-dev libpixman-1-dev zlib1g-dev \
