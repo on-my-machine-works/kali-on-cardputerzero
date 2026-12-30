@@ -221,6 +221,9 @@ impl UsbArsenal {
     }
 
     fn current_lun_file() -> String {
+        if Self::active_mode() == "off" {
+            return String::new();
+        }
         std::fs::read_to_string(
             "/sys/kernel/config/usb_gadget/kali_cz/functions/mass_storage.0/lun.0/file",
         )
@@ -281,13 +284,9 @@ impl UsbArsenal {
                     if let Some(why) = issue {
                         self.show_note(format!("Cannot mount {name}"), vec![why.hint(&name)]);
                     } else {
-                        let is_loot = name.to_ascii_lowercase().contains("loot");
-                        let subcmd = if is_loot { "loot" } else { "iso" };
-                        self.spawn_job(
-                            format!("Mount {name}"),
-                            &gadget_bin,
-                            vec![subcmd.into(), path.to_string_lossy().into_owned()],
-                        );
+                        let mounted = Self::current_lun_file();
+                        let (title, vec_args) = iso_command_for(&path, &mounted);
+                        self.spawn_job(title, &gadget_bin, vec_args);
                     }
                 } else {
                     self.spawn_job(
@@ -382,7 +381,7 @@ impl App for UsbArsenal {
                         if let Some(why) = issue {
                             item(name).status(why.badge()).off()
                         } else {
-                            let active = !mounted.is_empty() && Path::new(&mounted) == p.as_path();
+                            let active = is_mounted_path(p, &mounted);
                             let st = if active {
                                 "MOUNTED".into()
                             } else {
@@ -424,6 +423,10 @@ impl App for UsbArsenal {
     }
 
     fn buttons(&self) -> [&str; 5] {
+        self.buttons_for(&Ui::default())
+    }
+
+    fn buttons_for(&self, ui: &Ui) -> [&str; 5] {
         let (running, is_payload) = self.running();
         // The key of the tab that is open would do nothing: it goes to the job that runs.
         let here = |name: &'static str| if running { "Log" } else { name };
@@ -434,7 +437,11 @@ impl App for UsbArsenal {
         };
         match self.tab {
             Tab::Modes => ["Close", here("[Modes]"), "ISOs", "BadUSB", act("Apply")],
-            Tab::Isos => ["Close", "Modes", here("[ISOs]"), "BadUSB", act("Mount")],
+            Tab::Isos => {
+                let mounted = if running { String::new() } else { Self::current_lun_file() };
+                let primary = iso_row_action(&self.isos, ui.selected(), &mounted);
+                ["Close", "Modes", here("[ISOs]"), "BadUSB", act(primary)]
+            }
             Tab::Payloads => {
                 let fire = if self.payloads.is_empty() { "" } else { "Fire" };
                 ["Close", "Modes", "ISOs", here("[BadUSB]"), act(fire)]
@@ -673,6 +680,33 @@ fn run_spawned_job(job: Arc<Mutex<JobState>>, prog: String, args: Vec<String>, i
     });
     if let (Ok(mut st), Some(status)) = (job.lock(), final_status) {
         st.end(status);
+    }
+}
+
+fn is_mounted_path(path: &Path, mounted: &str) -> bool {
+    !mounted.is_empty() && Path::new(mounted) == path
+}
+
+fn iso_row_action(
+    isos: &[(PathBuf, Option<ImageIssue>)],
+    sel: usize,
+    mounted: &str,
+) -> &'static str {
+    match isos.get(sel) {
+        Some((path, None)) if is_mounted_path(path, mounted) => "Unmount",
+        Some(_) => "Mount",
+        None => "Create",
+    }
+}
+
+fn iso_command_for(path: &Path, mounted: &str) -> (String, Vec<String>) {
+    let name = file_label(path);
+    if is_mounted_path(path, mounted) {
+        (format!("Unmount {name}"), vec!["off".into()])
+    } else {
+        let is_loot = name.to_ascii_lowercase().contains("loot");
+        let subcmd = if is_loot { "loot" } else { "iso" };
+        (format!("Mount {name}"), vec![subcmd.into(), path.to_string_lossy().into_owned()])
     }
 }
 
@@ -1110,5 +1144,42 @@ mod tests {
         drop(st2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_iso_switches_mount_action_and_command_to_unmount() {
+        let base = std::env::temp_dir().join("cz-iso-test");
+        let boot = base.join("kali-2026.1.iso");
+        let loot = base.join("kali-loot-64m.img");
+        let bad = base.join("link.iso");
+        let boot_s = boot.display().to_string();
+        let loot_s = loot.display().to_string();
+        let bad_s = bad.display().to_string();
+        let isos =
+            vec![(boot.clone(), None), (loot.clone(), None), (bad, Some(ImageIssue::Symlink))];
+
+        assert_eq!(iso_row_action(&isos, 0, ""), "Mount");
+        assert_eq!(iso_row_action(&isos, 0, &boot_s), "Unmount");
+        assert_eq!(iso_row_action(&isos, 1, &boot_s), "Mount");
+        assert_eq!(iso_row_action(&isos, 1, &loot_s), "Unmount");
+        assert_eq!(iso_row_action(&isos, 2, &bad_s), "Mount");
+        assert_eq!(iso_row_action(&isos, 3, &boot_s), "Create");
+
+        assert_eq!(
+            iso_command_for(&boot, ""),
+            ("Mount kali-2026.1.iso".into(), vec!["iso".into(), boot_s.clone()])
+        );
+        assert_eq!(
+            iso_command_for(&boot, &boot_s),
+            ("Unmount kali-2026.1.iso".into(), vec!["off".into()])
+        );
+        assert_eq!(
+            iso_command_for(&loot, ""),
+            ("Mount kali-loot-64m.img".into(), vec!["loot".into(), loot_s.clone()])
+        );
+        assert_eq!(
+            iso_command_for(&loot, &loot_s),
+            ("Unmount kali-loot-64m.img".into(), vec!["off".into()])
+        );
     }
 }

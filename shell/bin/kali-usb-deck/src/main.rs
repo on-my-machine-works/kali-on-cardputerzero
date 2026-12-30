@@ -41,6 +41,9 @@ impl App for DynApp {
     fn buttons(&self) -> [&str; 5] {
         self.0.buttons()
     }
+    fn buttons_for(&self, ui: &Ui) -> [&str; 5] {
+        self.0.buttons_for(ui)
+    }
     fn key(&mut self, key: Key, ui: &mut Ui) -> bool {
         self.0.key(key, ui)
     }

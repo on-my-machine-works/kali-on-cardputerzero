@@ -332,6 +332,12 @@ pub trait App {
     /// The five soft keys' labels, left to right; an empty one is a blank slot.
     fn buttons(&self) -> [&str; 5];
 
+    /// The five soft keys' labels for the current page state (`ui.selected()`, scroll).
+    fn buttons_for(&self, ui: &Ui) -> [&str; 5] {
+        let _ = ui;
+        self.buttons()
+    }
+
     /// A key as it goes down, after a soft key or a menu row has shown it pressed.
     /// Return true for a key the app used; one it leaves keeps its default: Escape
     /// closing when the first button says Close and otherwise sending the app to the
@@ -562,7 +568,8 @@ impl<A: App, S: Screen> Driver<A, S> {
                 self.screen.set_canvas(picture, texts, *dim, over.as_ref())
             }
         }
-        self.screen.set_buttons(self.app.buttons());
+        let ui = *self.state(here);
+        self.screen.set_buttons(self.app.buttons_for(&ui));
     }
 
     /// A key from the panel. Left and Right light their chevron while held; a soft key,
@@ -670,7 +677,7 @@ impl<A: App, S: Screen> Driver<A, S> {
             match key {
                 // What the key says it does: Close closes, and anything else is
                 // left to send the app to the background and the person home
-                Key::Escape if self.app.buttons()[0] == crate::CLOSE => ui.closing = true,
+                Key::Escape if self.app.buttons_for(&ui)[0] == crate::CLOSE => ui.closing = true,
                 Key::Escape => self.away = Some(Away::Home),
                 Key::Back => self.away = Some(Away::Back),
                 Key::Down => self.step(&mut ui, 1),
@@ -1237,5 +1244,33 @@ mod tests {
         d.app.kind = 2;
         d.draw();
         assert_eq!(seen(&d, |s| s.selected), 3, "the menu's cursor is where it was");
+    }
+
+    #[test]
+    fn buttons_for_follows_the_menu_cursor() {
+        struct MenuButtons;
+        impl App for MenuButtons {
+            fn page(&self) -> Page {
+                Page::menu(vec![item("Mounted"), item("Other"), item("Create")])
+            }
+            fn buttons(&self) -> [&str; 5] {
+                ["Close", "", "", "", "Mount"]
+            }
+            fn buttons_for(&self, ui: &Ui) -> [&str; 5] {
+                let act = match ui.selected() {
+                    0 => "Unmount",
+                    1 => "Mount",
+                    _ => "Create",
+                };
+                ["Close", "", "", "", act]
+            }
+        }
+        let mut d = Driver::new(MenuButtons, Fake::default());
+        d.draw();
+        assert_eq!(d.screen.0.borrow().buttons[4], "Unmount");
+        d.key(Key::Down, true);
+        assert_eq!(d.screen.0.borrow().buttons[4], "Mount");
+        d.key(Key::Down, true);
+        assert_eq!(d.screen.0.borrow().buttons[4], "Create");
     }
 }
