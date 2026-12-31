@@ -89,6 +89,7 @@ libc = "0.2"
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 png = "0.17"
+qrcodegen = "=1.8.0"
 
 [profile.release]
 opt-level = "s"

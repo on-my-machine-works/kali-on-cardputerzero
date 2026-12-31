@@ -14,7 +14,7 @@ Some parts are not crates, so the list does not include them:
 
 `shell/scripts/gen-third-party-licenses.sh` makes this file from `deck/Cargo.lock`. Do not edit it by hand.
 
-- **MIT License**: 375 crate(s)
+- **MIT License**: 376 crate(s)
 - **Unicode License v3**: 27 crate(s)
 - **Apache License 2.0**: 10 crate(s)
 - **GNU General Public License v3.0 only**: 10 crate(s)
@@ -5421,6 +5421,7 @@ Used by:
   * lyon_path 1.0.19 (https://github.com/nical/lyon)
   * profiling-procmacros 1.0.18 (https://github.com/aclysma/profiling)
   * profiling 1.0.18 (https://github.com/aclysma/profiling)
+  * qrcodegen 1.8.0 (https://github.com/nayuki/QR-Code-generator)
   * rspolib 0.1.2 (https://github.com/mondeja/rspolib)
   * simd_helpers 0.1.1 (https://github.com/lu-zero/simd_helpers)
   * taffy 0.10.1 (https://github.com/DioxusLabs/taffy)

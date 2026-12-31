@@ -20,6 +20,7 @@ shot = ["dep:png"]
 hub = []
 
 [dependencies]
+qrcodegen = { workspace = true }
 flipctl-app = { workspace = true }
 slint = { workspace = true }
 i-slint-common = { workspace = true }
