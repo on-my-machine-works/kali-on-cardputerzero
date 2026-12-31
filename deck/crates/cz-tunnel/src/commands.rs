@@ -259,7 +259,7 @@ impl Device {
                 };
                 // JSON can have a name inside, which is better than the one of the file.
                 let is_json = strip(&text).starts_with('{');
-                let name = name.or(Some(stem.as_str()).filter(|_| !is_json));
+                let name = name.or((!is_json).then_some(stem.as_str()));
                 from_content(&text, name, &stem)
             }
         }

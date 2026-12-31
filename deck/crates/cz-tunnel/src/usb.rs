@@ -37,10 +37,8 @@ impl Device {
                     self.resume(state)?;
                 }
             }
-            "pause-wait" => {
-                if is("lan", ["remove", "down"]) || (!has_lan && has_usb) {
-                    self.pause(state)?;
-                }
+            "pause-wait" if is("lan", ["remove", "down"]) || (!has_lan && has_usb) => {
+                self.pause(state)?;
             }
             _ => {}
         }
