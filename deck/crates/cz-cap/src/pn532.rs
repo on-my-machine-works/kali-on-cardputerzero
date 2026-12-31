@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::mfc::{suc_n, MfcCipher};
+use crate::mfc_codec::{
+    decode_mfc_access_bits, mfc_block_to_sector, mfc_is_trailer_block, mfc_sector_range, MfcSize,
+};
 use crate::passive_enabled;
 use crate::picc::{build_ats, is_pps_106k, PiccSession, TgInitParams};
 use crate::st25::{
@@ -2551,24 +2554,32 @@ pub fn cascade_uid(uid: &[u8]) -> Vec<u8> {
 enum MfcCardPhase {
     Idle,
     AwaitReaderAuth {
+        sector: usize,
+        is_key_b: bool,
         nt: [u8; 4],
         cipher: MfcCipher,
     },
     Authenticated {
+        sector: usize,
+        is_key_b: bool,
         cipher: MfcCipher,
     },
     PendingWrite {
+        sector: usize,
+        is_key_b: bool,
         block: u8,
         cipher: MfcCipher,
     },
     PendingValue {
+        sector: usize,
+        is_key_b: bool,
         op: u8,
         block: u8,
         cipher: MfcCipher,
     },
 }
 
-/// Deterministic virtual MIFARE Classic 1K card speaking real 9-bit encrypted parity Crypto1 frames.
+/// Deterministic virtual MIFARE Classic card speaking real 9-bit encrypted parity Crypto1 frames.
 #[derive(Clone, Debug)]
 pub struct VirtualMfcCard {
     pub blocks: Vec<[u8; 16]>,
@@ -2578,16 +2589,23 @@ pub struct VirtualMfcCard {
 }
 
 impl VirtualMfcCard {
-    pub fn new_1k(uid: &[u8]) -> Self {
-        let mut blocks = vec![[0u8; 16]; 64];
-        let u4 = Self::auth_uid(uid);
-        let bcc = u4[0] ^ u4[1] ^ u4[2] ^ u4[3];
-        blocks[0][..4].copy_from_slice(&u4);
-        blocks[0][4] = bcc;
-        blocks[0][5] = 0x08;
-        blocks[0][6] = 0x04;
-        for s in 0..16 {
-            let tr = &mut blocks[s * 4 + 3];
+    pub fn new_with_size(size: MfcSize, uid: &[u8]) -> Self {
+        let mut blocks = vec![[0u8; 16]; size.blocks()];
+        if uid.len() == 7 {
+            blocks[0][..7].copy_from_slice(uid);
+            blocks[0][7] = size.default_sak();
+            blocks[0][8..10].copy_from_slice(&[0x44, 0x00]);
+        } else {
+            let u4 = Self::auth_uid(uid);
+            let bcc = u4[0] ^ u4[1] ^ u4[2] ^ u4[3];
+            blocks[0][..4].copy_from_slice(&u4);
+            blocks[0][4] = bcc;
+            blocks[0][5] = size.default_sak();
+            blocks[0][6..8].copy_from_slice(&size.default_atqa());
+        }
+        for s in 0..size.sectors() {
+            let (first, count) = mfc_sector_range(s);
+            let tr = &mut blocks[first + count - 1];
             tr[..6].copy_from_slice(&[0xFF; 6]);
             tr[6..10].copy_from_slice(&[0xFF, 0x07, 0x80, 0x69]);
             tr[10..16].copy_from_slice(&[0xFF; 6]);
@@ -2600,10 +2618,41 @@ impl VirtualMfcCard {
         }
     }
 
+    pub fn new_mini(uid: &[u8]) -> Self {
+        Self::new_with_size(MfcSize::Mini, uid)
+    }
+
+    pub fn new_1k(uid: &[u8]) -> Self {
+        Self::new_with_size(MfcSize::Classic1K, uid)
+    }
+
+    pub fn new_4k(uid: &[u8]) -> Self {
+        Self::new_with_size(MfcSize::Classic4K, uid)
+    }
+
     pub fn set_sector_keys(&mut self, sector: usize, key_a: [u8; 6], key_b: [u8; 6]) {
-        let idx = sector * 4 + 3;
+        let (first, count) = mfc_sector_range(sector);
+        let idx = first + count - 1;
         if let Some(tr) = self.blocks.get_mut(idx) {
             tr[..6].copy_from_slice(&key_a);
+            tr[10..16].copy_from_slice(&key_b);
+        }
+    }
+
+    pub fn set_sector_trailer(
+        &mut self,
+        sector: usize,
+        key_a: [u8; 6],
+        access: [u8; 3],
+        gpb: u8,
+        key_b: [u8; 6],
+    ) {
+        let (first, count) = mfc_sector_range(sector);
+        let idx = first + count - 1;
+        if let Some(tr) = self.blocks.get_mut(idx) {
+            tr[..6].copy_from_slice(&key_a);
+            tr[6..9].copy_from_slice(&access);
+            tr[9] = gpb;
             tr[10..16].copy_from_slice(&key_b);
         }
     }
@@ -2655,14 +2704,56 @@ impl VirtualMfcCard {
         nt
     }
 
-    fn sector_key(&self, block: u8, is_key_b: bool) -> Option<[u8; 6]> {
+    fn sector_key(&self, block: u8, is_key_b: bool) -> Option<(usize, [u8; 6])> {
         let blk = usize::from(block);
         if blk >= self.blocks.len() {
             return None;
         }
-        let tr = &self.blocks[(blk / 4) * 4 + 3];
+        let (sec, _, cnt) = mfc_block_to_sector(blk);
+        let (first, _) = mfc_sector_range(sec);
+        let tr = self.blocks.get(first + cnt - 1)?;
         let slice = if is_key_b { &tr[10..16] } else { &tr[0..6] };
-        slice.try_into().ok()
+        Some((sec, slice.try_into().ok()?))
+    }
+
+    fn sector_access(&self, sector: usize) -> Option<crate::mfc_codec::DecodedAccessBits> {
+        let (first, count) = mfc_sector_range(sector);
+        let tr = self.blocks.get(first + count - 1)?;
+        decode_mfc_access_bits([tr[6], tr[7], tr[8], tr[9]]).ok()
+    }
+
+    fn can_read_block(&self, sector: usize, idx: usize, is_key_b: bool) -> bool {
+        let (blk_sec, off, cnt) = mfc_block_to_sector(idx);
+        if idx >= self.blocks.len() || blk_sec != sector {
+            return false;
+        }
+        let Some(acc) = self.sector_access(sector) else {
+            return false;
+        };
+        if off + 1 == cnt {
+            true
+        } else {
+            acc.data_perm_for_offset(off, cnt)
+                .is_some_and(|p| p.read.allows(is_key_b))
+        }
+    }
+
+    fn can_write_block(&self, sector: usize, idx: usize, is_key_b: bool) -> bool {
+        let (blk_sec, off, cnt) = mfc_block_to_sector(idx);
+        if idx == 0 || idx >= self.blocks.len() || blk_sec != sector {
+            return false;
+        }
+        let Some(acc) = self.sector_access(sector) else {
+            return false;
+        };
+        if off + 1 == cnt {
+            acc.trailer.key_a_write.allows(is_key_b)
+                || acc.trailer.access_write.allows(is_key_b)
+                || acc.trailer.key_b_write.allows(is_key_b)
+        } else {
+            acc.data_perm_for_offset(off, cnt)
+                .is_some_and(|p| p.write.allows(is_key_b))
+        }
     }
 
     fn handle_raw_frame(
@@ -2695,17 +2786,28 @@ impl VirtualMfcCard {
                 if !matches!(body[0], 0x60 | 0x61) {
                     return Err(Pn532Status::Timeout);
                 }
-                let Some(key) = self.sector_key(body[1], body[0] == 0x61) else {
+                let is_key_b = body[0] == 0x61;
+                let Some((sector, key)) = self.sector_key(body[1], is_key_b) else {
                     *halted = true;
                     return Err(Pn532Status::Timeout);
                 };
                 let nt = self.next_nt();
                 let mut cipher = MfcCipher::new(key);
                 cipher.init_uid_nt(uid4, nt);
-                self.phase = MfcCardPhase::AwaitReaderAuth { nt, cipher };
+                self.phase = MfcCardPhase::AwaitReaderAuth {
+                    sector,
+                    is_key_b,
+                    nt,
+                    cipher,
+                };
                 Ok((nt.to_vec(), 0))
             }
-            MfcCardPhase::AwaitReaderAuth { nt, mut cipher } => {
+            MfcCardPhase::AwaitReaderAuth {
+                sector,
+                is_key_b,
+                nt,
+                mut cipher,
+            } => {
                 if !req.raw_parity || req.tx_bits != 72 {
                     self.phase = MfcCardPhase::Idle;
                     *halted = true;
@@ -2724,10 +2826,19 @@ impl VirtualMfcCard {
                     return Ok((nack.to_vec(), 4));
                 }
                 let (at_air, _) = cipher.encrypt_bytes(&suc_n(nt, 96));
-                self.phase = MfcCardPhase::Authenticated { cipher };
+                self.phase = MfcCardPhase::Authenticated {
+                    sector,
+                    is_key_b,
+                    cipher,
+                };
                 Ok((at_air, 4))
             }
-            MfcCardPhase::PendingWrite { block, mut cipher } => {
+            MfcCardPhase::PendingWrite {
+                sector,
+                is_key_b,
+                block,
+                mut cipher,
+            } => {
                 if !req.raw_parity || req.tx_bits != 162 {
                     self.phase = MfcCardPhase::Idle;
                     *halted = true;
@@ -2738,18 +2849,45 @@ impl VirtualMfcCard {
                     *halted = true;
                     return Err(Pn532Status::Timeout);
                 };
-                if crc_a(&plain[..16]) != [plain[16], plain[17]] || block == 0 {
+                let idx = usize::from(block);
+                if crc_a(&plain[..16]) != [plain[16], plain[17]]
+                    || !self.can_write_block(sector, idx, is_key_b)
+                {
                     let (nack, _) = cipher.encrypt_nibble(0x04);
                     self.phase = MfcCardPhase::Idle;
                     *halted = true;
                     return Ok((nack.to_vec(), 4));
                 }
-                self.blocks[usize::from(block)].copy_from_slice(&plain[..16]);
+                if mfc_is_trailer_block(idx) {
+                    if let Some(acc) = self.sector_access(sector) {
+                        let mut cur = self.blocks[idx];
+                        if acc.trailer.key_a_write.allows(is_key_b) {
+                            cur[..6].copy_from_slice(&plain[..6]);
+                        }
+                        if acc.trailer.access_write.allows(is_key_b) {
+                            cur[6..10].copy_from_slice(&plain[6..10]);
+                        } else {
+                            cur[9] = plain[9];
+                        }
+                        if acc.trailer.key_b_write.allows(is_key_b) {
+                            cur[10..16].copy_from_slice(&plain[10..16]);
+                        }
+                        self.blocks[idx] = cur;
+                    }
+                } else {
+                    self.blocks[idx].copy_from_slice(&plain[..16]);
+                }
                 let (ack, _) = cipher.encrypt_nibble(0x0A);
-                self.phase = MfcCardPhase::Authenticated { cipher };
+                self.phase = MfcCardPhase::Authenticated {
+                    sector,
+                    is_key_b,
+                    cipher,
+                };
                 Ok((ack.to_vec(), 4))
             }
             MfcCardPhase::PendingValue {
+                sector,
+                is_key_b,
                 op,
                 block,
                 mut cipher,
@@ -2789,11 +2927,19 @@ impl VirtualMfcCard {
                     0xC0 => cur.wrapping_sub(delta),
                     _ => cur,
                 };
-                self.phase = MfcCardPhase::Authenticated { cipher };
+                self.phase = MfcCardPhase::Authenticated {
+                    sector,
+                    is_key_b,
+                    cipher,
+                };
                 // MIFARE Classic Phase 2 of Increment/Decrement/Restore sends no ACK on success.
                 Err(Pn532Status::Timeout)
             }
-            MfcCardPhase::Authenticated { mut cipher } => {
+            MfcCardPhase::Authenticated {
+                sector,
+                is_key_b,
+                mut cipher,
+            } => {
                 if !req.raw_parity || req.tx_bits != 36 {
                     self.phase = MfcCardPhase::Idle;
                     *halted = true;
@@ -2813,7 +2959,8 @@ impl VirtualMfcCard {
                 let blk = cmd[1];
                 match op {
                     0x60 | 0x61 => {
-                        let Some(key) = self.sector_key(blk, op == 0x61) else {
+                        let next_key_b = op == 0x61;
+                        let Some((next_sec, key)) = self.sector_key(blk, next_key_b) else {
                             self.phase = MfcCardPhase::Idle;
                             *halted = true;
                             return Err(Pn532Status::Timeout);
@@ -2822,6 +2969,8 @@ impl VirtualMfcCard {
                         let mut next_cipher = MfcCipher::new(key);
                         let (enc_nt, _) = next_cipher.encrypt_nested_nt(uid4, nt);
                         self.phase = MfcCardPhase::AwaitReaderAuth {
+                            sector: next_sec,
+                            is_key_b: next_key_b,
                             nt,
                             cipher: next_cipher,
                         };
@@ -2829,16 +2978,21 @@ impl VirtualMfcCard {
                     }
                     0x30 => {
                         let idx = usize::from(blk);
-                        if idx >= self.blocks.len() {
+                        if !self.can_read_block(sector, idx, is_key_b) {
                             let (nack, _) = cipher.encrypt_nibble(0x04);
                             self.phase = MfcCardPhase::Idle;
                             *halted = true;
                             return Ok((nack.to_vec(), 4));
                         }
                         let mut data = self.blocks[idx];
-                        if idx % 4 == 3 {
-                            // Key A always reads back as zeros from a sector trailer.
+                        if mfc_is_trailer_block(idx) {
                             data[..6].fill(0x00);
+                            let key_b_readable = self
+                                .sector_access(sector)
+                                .is_some_and(|acc| acc.trailer.key_b_read.allows(is_key_b));
+                            if !key_b_readable {
+                                data[10..16].fill(0x00);
+                            }
                         }
                         let crc = crc_a(&data);
                         let mut resp = [0u8; 18];
@@ -2846,23 +3000,35 @@ impl VirtualMfcCard {
                         resp[16] = crc[0];
                         resp[17] = crc[1];
                         let (air, _) = cipher.encrypt_bytes(&resp);
-                        self.phase = MfcCardPhase::Authenticated { cipher };
+                        self.phase = MfcCardPhase::Authenticated {
+                            sector,
+                            is_key_b,
+                            cipher,
+                        };
                         Ok((air, 2))
                     }
                     0xA0 => {
-                        if usize::from(blk) >= self.blocks.len() || blk == 0 {
+                        let idx = usize::from(blk);
+                        if !self.can_write_block(sector, idx, is_key_b) {
                             let (nack, _) = cipher.encrypt_nibble(0x04);
                             self.phase = MfcCardPhase::Idle;
                             *halted = true;
                             return Ok((nack.to_vec(), 4));
                         }
                         let (ack, _) = cipher.encrypt_nibble(0x0A);
-                        self.phase = MfcCardPhase::PendingWrite { block: blk, cipher };
+                        self.phase = MfcCardPhase::PendingWrite {
+                            sector,
+                            is_key_b,
+                            block: blk,
+                            cipher,
+                        };
                         Ok((ack.to_vec(), 4))
                     }
                     0xC0..=0xC2 => {
                         let idx = usize::from(blk);
+                        let (blk_sec, _, _) = mfc_block_to_sector(idx);
                         if idx >= self.blocks.len()
+                            || blk_sec != sector
                             || Self::decode_value_block(&self.blocks[idx]).is_none()
                         {
                             let (nack, _) = cipher.encrypt_nibble(0x04);
@@ -2872,6 +3038,8 @@ impl VirtualMfcCard {
                         }
                         let (ack, _) = cipher.encrypt_nibble(0x0A);
                         self.phase = MfcCardPhase::PendingValue {
+                            sector,
+                            is_key_b,
                             op,
                             block: blk,
                             cipher,
@@ -2880,7 +3048,12 @@ impl VirtualMfcCard {
                     }
                     0xB0 => {
                         let idx = usize::from(blk);
-                        if idx >= self.blocks.len() || blk == 0 || idx % 4 == 3 {
+                        let (blk_sec, _, _) = mfc_block_to_sector(idx);
+                        if idx >= self.blocks.len()
+                            || blk == 0
+                            || blk_sec != sector
+                            || mfc_is_trailer_block(idx)
+                        {
                             let (nack, _) = cipher.encrypt_nibble(0x04);
                             self.phase = MfcCardPhase::Idle;
                             *halted = true;
@@ -2891,7 +3064,11 @@ impl VirtualMfcCard {
                             .unwrap_or(blk);
                         self.blocks[idx] = Self::format_value_block(self.transfer_reg, addr);
                         let (ack, _) = cipher.encrypt_nibble(0x0A);
-                        self.phase = MfcCardPhase::Authenticated { cipher };
+                        self.phase = MfcCardPhase::Authenticated {
+                            sector,
+                            is_key_b,
+                            cipher,
+                        };
                         Ok((ack.to_vec(), 4))
                     }
                     0x50 if blk == 0x00 => {
