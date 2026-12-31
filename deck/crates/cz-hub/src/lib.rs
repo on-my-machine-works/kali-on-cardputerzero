@@ -18,8 +18,5 @@ pub mod target;
 pub mod time;
 pub mod vault;
 
-#[cfg(feature = "store")]
-pub mod store;
-
 pub use bus::{default_path, Hub, HubFile, Watcher, CAP};
 pub use target::{classify, extract, Kind, Target};
