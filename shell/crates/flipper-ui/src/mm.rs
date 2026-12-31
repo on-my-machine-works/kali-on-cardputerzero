@@ -148,38 +148,6 @@ mod watch {
 
     use crate::modem::{self, mm, Antennas, Bearer, Cell, Lte, Modem, Nr, Rat, Sim, Umts};
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// `busctl --json=short call .. GetCellInfo` as it answers, cut to two cells.
-        #[test]
-        fn cells_come_out_of_busctl_json() {
-            let reply: serde_json::Value = serde_json::from_str(
-                r#"{"type":"aa{sv}","data":[[
-                    {"cell-type":{"type":"u","data":5},"serving":{"type":"b","data":true},
-                     "earfcn":{"type":"u","data":6300},"physical-ci":{"type":"s","data":"14C"},
-                     "ci":{"type":"s","data":"1A2B3C"},"tac":{"type":"s","data":"7D"},
-                     "rsrp":{"type":"d","data":-101.5},"rsrq":{"type":"d","data":-3276.8}},
-                    {"cell-type":{"type":"u","data":6},"serving":{"type":"b","data":false},
-                     "nrarfcn":{"type":"u","data":632628}}
-                ]]}"#,
-            )
-            .unwrap();
-            let got = cells(&reply);
-            assert_eq!(got.len(), 2);
-            assert_eq!(got[0].rat, Rat::Lte);
-            assert!(got[0].serving);
-            assert_eq!(got[0].channel, Some(6300));
-            assert_eq!(got[0].pci, Some(332));
-            assert_eq!(got[0].tac, "7D");
-            assert_eq!(got[0].rsrp, Some(-101.5));
-            assert_eq!(got[0].rsrq, None, "MM's -3276.8 is no reading");
-            assert_eq!((got[1].rat, got[1].channel), (Rat::Nr, Some(632628)));
-            assert!(cells(&serde_json::Value::Null).is_empty());
-        }
-    }
-
     const BUS: &str = "org.freedesktop.ModemManager1";
     const ROOT: &str = "/org/freedesktop/ModemManager1";
     const MODEM: &str = "org.freedesktop.ModemManager1.Modem";
@@ -874,5 +842,37 @@ mod watch {
 
     fn dict_of(p: &Props, k: &str) -> Option<Props> {
         Props::try_from(p.get(k)?.try_clone().ok()?).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// `busctl --json=short call .. GetCellInfo` as it answers, cut to two cells.
+        #[test]
+        fn cells_come_out_of_busctl_json() {
+            let reply: serde_json::Value = serde_json::from_str(
+                r#"{"type":"aa{sv}","data":[[
+                    {"cell-type":{"type":"u","data":5},"serving":{"type":"b","data":true},
+                     "earfcn":{"type":"u","data":6300},"physical-ci":{"type":"s","data":"14C"},
+                     "ci":{"type":"s","data":"1A2B3C"},"tac":{"type":"s","data":"7D"},
+                     "rsrp":{"type":"d","data":-101.5},"rsrq":{"type":"d","data":-3276.8}},
+                    {"cell-type":{"type":"u","data":6},"serving":{"type":"b","data":false},
+                     "nrarfcn":{"type":"u","data":632628}}
+                ]]}"#,
+            )
+            .unwrap();
+            let got = cells(&reply);
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0].rat, Rat::Lte);
+            assert!(got[0].serving);
+            assert_eq!(got[0].channel, Some(6300));
+            assert_eq!(got[0].pci, Some(332));
+            assert_eq!(got[0].tac, "7D");
+            assert_eq!(got[0].rsrp, Some(-101.5));
+            assert_eq!(got[0].rsrq, None, "MM's -3276.8 is no reading");
+            assert_eq!((got[1].rat, got[1].channel), (Rat::Nr, Some(632628)));
+            assert!(cells(&serde_json::Value::Null).is_empty());
+        }
     }
 }
