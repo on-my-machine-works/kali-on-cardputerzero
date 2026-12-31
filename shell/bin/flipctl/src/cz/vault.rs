@@ -148,19 +148,11 @@ pub fn toggle(row: Row) {
     let _ = write_pref(name, if on { "off\n" } else { "on\n" });
 }
 
-fn wipe_pin_file(container: &std::path::Path) -> Option<std::path::PathBuf> {
+fn wipe_pin_file(container: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStrExt;
-    let mut child = Command::new("/usr/bin/sha256sum")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let sent = child.stdin.take()?.write_all(container.as_os_str().as_bytes());
-    let out = child.wait_with_output().ok()?;
-    sent.ok()?;
-    let sum = String::from_utf8(out.stdout).ok()?;
-    let name = format!("wipe-pin-{}.json", sum.get(..16)?);
-    Some(std::path::Path::new(cz_hub::vault::WIPE_PIN).with_file_name(name))
+    let sum = super::sha256::hex(super::sha256::sha256(container.as_os_str().as_bytes()));
+    let name = format!("wipe-pin-{}.json", &sum[..16]);
+    std::path::Path::new(cz_hub::vault::WIPE_PIN).with_file_name(name)
 }
 
 pub fn wipe_pin_set() -> bool {
@@ -170,7 +162,8 @@ pub fn wipe_pin_set() -> bool {
     };
     let mut known = EXTERNAL.lock().unwrap();
     if known.as_ref().is_none_or(|(of, _)| *of != container) {
-        *known = wipe_pin_file(&container).map(|file| (container, file));
+        let file = wipe_pin_file(&container);
+        *known = Some((container, file));
     }
     known.as_ref().is_some_and(|(_, file)| file.exists())
 }
@@ -575,7 +568,7 @@ mod tests {
 
     #[test]
     fn the_wipe_pin_file_of_a_container_is_the_one_cz_vault_uses() {
-        let file = wipe_pin_file(std::path::Path::new("/media/kali/USB/vault.img")).unwrap();
+        let file = wipe_pin_file(std::path::Path::new("/media/kali/USB/vault.img"));
         assert_eq!(file.to_str(), Some("/var/lib/cz-vault/wipe-pin-b98a559f07615698.json"));
     }
 

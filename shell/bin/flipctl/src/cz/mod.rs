@@ -56,6 +56,10 @@ pub mod search_engine;
 #[cfg(feature = "slint")]
 pub mod security;
 pub mod session;
+// Share the standalone, std-only implementation without importing the Deck workspace.
+#[rustfmt::skip]
+#[path = "../../../../../deck/crates/cz-os/src/sha256.rs"]
+mod sha256;
 #[cfg(feature = "slint")]
 pub mod soft_keys;
 #[cfg(feature = "slint")]
