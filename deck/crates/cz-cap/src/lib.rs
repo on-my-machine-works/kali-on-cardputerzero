@@ -9,6 +9,7 @@ pub mod lcd;
 pub mod loot;
 pub mod mesh;
 pub mod mfc;
+pub mod mfc_codec;
 pub mod nfc_deep;
 pub mod nfc_fmt;
 pub mod nfc_trace;
