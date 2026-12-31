@@ -271,7 +271,7 @@ This remix builds on open-source work from several hardware, firmware, and Linux
 
 ## License and Attribution
 
-Repository source code is MIT ([`LICENSE`](LICENSE)). `shell/` adapts [`flipctl`](https://github.com/flipperdevices/flipctl) (MIT, Copyright 2026 Flipper Devices, [`shell/LICENSE`](shell/LICENSE)). The prebuilt `czctl`, `kali-usb-deck`, and `cz-deck` binaries link Slint statically and ship under `GPL-3.0-only`. The `Flipper Zero Unleashed` virtual machine is built from QEMU (`GPL-2.0`), and no Flipper firmware ships in the repository, images, or updates. Fonts, icons, the Web KVM browser libraries, the boot emblem, and system packages keep their upstream licenses. [Licenses and Attribution](docs/licenses.md) lists each component.
+Repository source code is MIT ([`LICENSE`](LICENSE)). `shell/` adapts [`flipctl`](https://github.com/flipperdevices/flipctl) (MIT, Copyright 2026 Flipper Devices, [`shell/LICENSE`](shell/LICENSE)). The prebuilt `czctl` and `cz-deck` binaries link Slint statically and ship under `GPL-3.0-only`. The `Flipper Zero Unleashed` virtual machine is built from QEMU (`GPL-2.0`), and no Flipper firmware ships in the repository, images, or updates. Fonts, icons, the Web KVM browser libraries, the boot emblem, and system packages keep their upstream licenses. [Licenses and Attribution](docs/licenses.md) lists each component.
 
 ### Trademark Notice
 

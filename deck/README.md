@@ -41,6 +41,7 @@ Slint where possible. Then `cargo test` can cover them without a window.
 
 * **Launchers**: each `/usr/share/czctl/apps/<folder>/<app>.fap.sh` is a small script with the name and the icon for the menu. Its last line is, for example, `exec /usr/bin/cz-deck --netmap`. The sources are in [`overlays/apps/`](../overlays/apps/).
 * **Apps with a screen** are libraries with no `src/main.rs`. They run only through `cz-deck`. To try one on the build host, use `cargo run -p cz-deck -- --netmap`.
+* **`kali-usb-deck`** (also `cz-deck --usb-deck`) is a link to `cz-deck`. It opens `USB Arsenal`, or with a flag `--bt-hid` (`BT/USB HID Pad`), `--bt-deck` (`Bluetooth & BLE`), `--ir-deck` (`IR Arsenal`) or `--sysmon` (`System Monitor`). These apps draw the shell's own pages, from `@cz-kit/pages.slint`. `--badusb` opens no window: it is the program behind `cz-badusb`, and types a DuckyScript payload through `/dev/hidg0`. `--badusb --dry-run <payload.duck>` types nothing, and `--badusb --menu` opens the text menu for payloads, disk images and USB modes.
 * **Command only**, separate from `cz-deck`: `cz-timesync` and `cz-mesh-pipe`.
 
 A new app needs a library with `run()`, a line in `dispatch()` in `apps/cz-deck/src/main.rs`, and a launcher in `overlays/apps/`.
