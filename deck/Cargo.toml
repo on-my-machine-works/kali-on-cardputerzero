@@ -98,6 +98,10 @@ panic = "abort"
 strip = "symbols"
 debug = false
 
+# Keep the 960 kS/s demodulator optimized for throughput.
+[profile.release.package.cz-radio]
+opt-level = 2
+
 # Tests and dev builds: no debuginfo keeps target/ small on the 13 GB dev disk.
 [profile.dev]
 debug = 0
