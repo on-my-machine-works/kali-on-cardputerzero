@@ -85,8 +85,8 @@ impl Sha256 {
         tail[0] = 0x80;
         tail[pad..pad + 8].copy_from_slice(&bits.to_be_bytes());
         self.update(&tail[..pad + 8]);
-        for (to, word) in out.chunks_exact_mut(4).zip(&self.state) {
-            to.copy_from_slice(&word.to_be_bytes());
+        for (to, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
+            *to = word.to_be_bytes();
         }
     }
 

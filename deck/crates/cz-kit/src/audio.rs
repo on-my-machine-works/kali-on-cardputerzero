@@ -254,11 +254,9 @@ pub fn scale_s16le_in_place(pcm_even: &mut [u8], vol_pct: u16) {
         pcm_even.fill(0);
         return;
     }
-    for chunk in pcm_even.chunks_exact_mut(2) {
-        let s = i16::from_le_bytes([chunk[0], chunk[1]]);
-        let out = scale_s16le_sample(s, pct).to_le_bytes();
-        chunk[0] = out[0];
-        chunk[1] = out[1];
+    for chunk in pcm_even.as_chunks_mut::<2>().0 {
+        let s = i16::from_le_bytes(*chunk);
+        *chunk = scale_s16le_sample(s, pct).to_le_bytes();
     }
 }
 
@@ -886,8 +884,10 @@ mod tests {
         let written = relay_s16le_scaled(reader, &mut out, &vol, &stop).unwrap();
         assert_eq!(written, 8);
         let got: Vec<i16> = out
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| i16::from_le_bytes(c))
             .collect();
         assert_eq!(got, vec![5_000, -10_000, 16_384, -16_384]);
     }
