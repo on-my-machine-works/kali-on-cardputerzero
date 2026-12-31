@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 cz-kit = { workspace = true, features = ["hub", "window"] }
-cz-hub = { workspace = true, features = ["store"] }
+cz-hub = { workspace = true }
 cz-runner = { workspace = true }
 slint = { workspace = true }
 serde = { workspace = true }

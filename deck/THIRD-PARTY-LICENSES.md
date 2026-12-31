@@ -9,18 +9,17 @@ The source code in `deck/` is `MIT`.
 
 Some parts are not crates, so the list does not include them:
 
-- **SQLite**: `libsqlite3-sys` compiles the [SQLite](https://www.sqlite.org/copyright.html) source into `cz-deck` (for Net Map). SQLite is in the public domain.
 - **Fonts and icons**: they come from `shell/third_party/flipctl-fonts` and `shell/crates/flipper-ui/assets/icons`. `docs/licenses.md` gives their licenses.
 
 `shell/scripts/gen-third-party-licenses.sh` makes this file from `deck/Cargo.lock`. Do not edit it by hand.
 
-- **MIT License**: 376 crate(s)
+- **MIT License**: 369 crate(s)
 - **Unicode License v3**: 27 crate(s)
 - **Apache License 2.0**: 10 crate(s)
 - **GNU General Public License v3.0 only**: 10 crate(s)
 - **BSD 3-Clause "New" or "Revised" License**: 8 crate(s)
 - **BSD 2-Clause "Simplified" License**: 5 crate(s)
-- **zlib License**: 3 crate(s)
+- **zlib License**: 2 crate(s)
 - **ISC License**: 1 crate(s)
 
 --------------------------------------------------------------------------------
@@ -1968,36 +1967,6 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * libsqlite3-sys 0.35.0 (https://github.com/rusqlite/rusqlite)
-  * rusqlite 0.37.0 (https://github.com/rusqlite/rusqlite)
-
-```
-Copyright (c) 2014 The rusqlite developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-```
---------------------------------------------------------------------------------
-
-## MIT License (MIT)
-
-Used by:
   * nom 8.0.0 (https://github.com/rust-bakery/nom)
 
 ```
@@ -2301,35 +2270,6 @@ SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * fallible-iterator 0.3.0 (https://github.com/sfackler/rust-fallible-iterator)
-
-```
-Copyright (c) 2015 The rust-openssl-verify Developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-```
---------------------------------------------------------------------------------
-
-## MIT License (MIT)
-
-Used by:
   * dlib 0.5.3 (https://github.com/elinorbgr/dlib)
 
 ```
@@ -2439,7 +2379,6 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
   * hashbrown 0.14.5 (https://github.com/rust-lang/hashbrown)
-  * hashbrown 0.15.5 (https://github.com/rust-lang/hashbrown)
   * hashbrown 0.16.1 (https://github.com/rust-lang/hashbrown)
   * hashbrown 0.17.2 (https://github.com/rust-lang/hashbrown)
 
@@ -2504,35 +2443,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-```
---------------------------------------------------------------------------------
-
-## MIT License (MIT)
-
-Used by:
-  * fallible-streaming-iterator 0.1.9 (https://github.com/sfackler/fallible-streaming-iterator)
-
-```
-Copyright (c) 2016 The fallible-streaming-iterator Developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ```
 --------------------------------------------------------------------------------
@@ -2737,42 +2647,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
---------------------------------------------------------------------------------
-
-## MIT License (MIT)
-
-Used by:
-  * vcpkg 0.2.15 (https://github.com/mcgoo/vcpkg-rs)
-
-```
-Copyright (c) 2017 Jim McGrath
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
 ```
 --------------------------------------------------------------------------------
 
@@ -6811,41 +6685,6 @@ THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-  * hashlink 0.10.0 (https://github.com/kyren/hashlink)
-
-```
-This work is derived in part from the `linked-hash-map` crate, Copyright (c)
-2015 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
---------------------------------------------------------------------------------
-
-## MIT License (MIT)
-
-Used by:
   * loop9 0.1.5 (https://gitlab.com/kornelski/loop9.git)
 
 ```
@@ -7070,7 +6909,6 @@ the following restrictions:
 ## zlib License (Zlib)
 
 Used by:
-  * foldhash 0.1.5 (https://github.com/orlp/foldhash)
   * foldhash 0.2.0 (https://github.com/orlp/foldhash)
 
 ```

@@ -41,7 +41,7 @@ fn every_level_renders_inside_chrome() {
     assert_eq!(app.inspect(|m| m.level()).unwrap(), Level::Live);
     assert_eq!(s.table().unwrap().rows.len(), 4, "{}", s.text());
     assert!(cz_runner::running_pgids().is_empty());
-    assert!(!dir.join("captures/netmap/netmap.db-wal").exists());
+    assert!(dir.join("captures/netmap/netmap.json").is_file());
     save("live");
     shot::press(w, DeckKey::Soft(4));
     save("profiles");

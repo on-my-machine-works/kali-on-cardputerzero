@@ -247,11 +247,6 @@ impl Model {
         self.picker.refresh(f);
     }
 
-    /// Move a history from before `~/captures`. Slow, so not before the first frame.
-    pub fn adopt_old(&self) {
-        self.store.adopt_old();
-    }
-
     /// The kernel's neighbors now -> whether the list changed.
     pub fn set_neighbors(&mut self, now: Vec<Neighbor>) -> bool {
         if now == self.neighbors {

@@ -402,10 +402,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let app = App::new()?;
     let t = slint::Timer::default();
     t.start(slint::TimerMode::Repeated, Duration::from_secs(1), App::tick);
-    // After the first frame: moving an old history can take a while.
-    slint::Timer::single_shot(Duration::from_millis(300), || {
-        with(|i| i.model.adopt_old());
-    });
     app.ui.run()?;
     cz_kit::shutdown::cleanup();
     Ok(())
