@@ -13,7 +13,7 @@ pub mod clock;
 pub mod cz_hw;
 pub mod desktop;
 pub mod dropdown;
-#[cfg(feature = "device")]
+#[cfg(feature = "input")]
 pub mod evdev;
 pub mod fetch;
 pub mod font;

@@ -8,7 +8,9 @@ description = "Shared UI component library for the Kali Cyberdeck 320x170 panel"
 
 [features]
 default = []
-device = ["drm", "drm-ffi"]
+device = ["input", "drm", "drm-ffi"]
+# The keypad and the touchpad, without the display.
+input = []
 remote = ["dep:rustls", "dep:serde_json"]
 wayland = [
     "dep:serde",

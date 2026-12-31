@@ -18,7 +18,7 @@ publish = false
 # Off by default so the runtime library carries no build-time dependency.
 build = ["flipper-tokens", "slint-build"]
 # The touchpad and the vibration motor, read straight from evdev.
-device = ["flipper-ui/device"]
+device = ["flipper-ui/input"]
 # Drawing an app headlessly as the panel would get it, for an app's own tests.
 render = ["flipper-ui/slint", "dep:png"]
 
