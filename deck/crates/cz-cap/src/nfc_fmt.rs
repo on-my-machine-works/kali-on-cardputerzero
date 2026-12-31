@@ -6,6 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::atomic_write_private;
+use crate::mfc_codec::MfcSize;
 use crate::nfc_deep::{
     extract_ndef_from_classic_blocks, summarize_type2_security, MAX_TYPE4_NDEF_BYTES,
 };
@@ -92,15 +93,16 @@ fn is_mifare_classic_type(card_type: &str, sak: Option<u8>, has_blocks: bool) ->
     has_blocks
         || lower.contains("classic")
         || lower.contains("mifare mini")
-        || matches!(sak, Some(0x08 | 0x09 | 0x18 | 0x88))
+        || lower.contains("infineon mifare")
+        || matches!(sak, Some(0x08 | 0x09 | 0x18 | 0x28 | 0x38 | 0x88))
 }
 
 fn mfc_subtype_label(blocks_len: usize, sak: Option<u8>, card_type: &str) -> &'static str {
-    let lower = card_type.to_ascii_lowercase();
-    if blocks_len == 20 || sak == Some(0x09) || lower.contains("mini") {
-        "Mini"
-    } else if blocks_len == 256 || sak == Some(0x18) || lower.contains("4k") {
-        "4K"
+    if let Some(sz) = MfcSize::from_blocks_len(blocks_len)
+        .or_else(|| MfcSize::from_subtype_str(card_type))
+        .or_else(|| sak.and_then(MfcSize::from_sak))
+    {
+        sz.short_label()
     } else {
         "1K"
     }
@@ -396,23 +398,46 @@ pub fn parse_flipper_nfc(text: &str) -> Result<NfcTag, String> {
         pages_total = pages.len();
     }
 
+    let hinted_mfc_size = MfcSize::from_subtype_str(&mfc_subtype)
+        .or_else(|| MfcSize::from_subtype_str(&card_type))
+        .or_else(|| {
+            (ats.is_none() || !mfc_subtype.is_empty() || !blocks_indexed.is_empty())
+                .then(|| sak.and_then(MfcSize::from_sak))
+                .flatten()
+        });
+    let is_mfc_file = !blocks_indexed.is_empty()
+        || !mfc_subtype.is_empty()
+        || card_type.eq_ignore_ascii_case("mifare classic");
+
     let mut mfc_blocks = Vec::new();
     if !blocks_indexed.is_empty() {
         let max_idx = blocks_indexed.iter().map(|(i, _)| *i).max().unwrap_or(0);
-        let target_len = if max_idx >= 64 {
+        let min_by_idx = if max_idx >= 64 {
             256
         } else if max_idx >= 20 {
             64
-        } else if mfc_subtype.eq_ignore_ascii_case("mini") || max_idx < 20 && blocks_indexed.len() <= 20 && sak == Some(0x09) {
-            20
         } else {
-            64
+            20
         };
+        let declared_len = hinted_mfc_size.map_or(64, MfcSize::blocks);
+        let target_len = declared_len.max(min_by_idx);
         mfc_blocks = vec![MfcBlock::UNKNOWN; target_len];
         for (idx, blk) in blocks_indexed {
             if idx < mfc_blocks.len() {
                 mfc_blocks[idx] = blk;
             }
+        }
+    } else if is_mfc_file {
+        let sz = hinted_mfc_size.unwrap_or(MfcSize::Classic1K);
+        mfc_blocks = vec![MfcBlock::UNKNOWN; sz.blocks()];
+    }
+
+    if let Some(sz) = MfcSize::from_blocks_len(mfc_blocks.len()) {
+        if !mfc_subtype.is_empty()
+            || card_type.eq_ignore_ascii_case("mifare classic")
+            || card_type.is_empty()
+        {
+            card_type = sz.card_type().into();
         }
     }
 
@@ -579,6 +604,18 @@ pub fn parse_mfd(bytes: &[u8]) -> Result<NfcTag, String> {
     }
 }
 
+pub fn mfc_unknown_counts(tag: &NfcTag) -> (usize, usize) {
+    let mut incomplete_blocks = 0usize;
+    let mut unknown_bytes = 0usize;
+    for blk in &tag.mfc_blocks {
+        if !blk.is_fully_known() {
+            incomplete_blocks += 1;
+            unknown_bytes += (16u32 - blk.known_mask.count_ones()) as usize;
+        }
+    }
+    (incomplete_blocks, unknown_bytes)
+}
+
 pub fn tag_to_mfd(tag: &NfcTag) -> Result<(Vec<u8>, bool), String> {
     if !tag.mfc_blocks.is_empty() {
         if !matches!(tag.mfc_blocks.len(), 20 | 64 | 256) {
@@ -610,15 +647,37 @@ pub fn tag_to_mfd(tag: &NfcTag) -> Result<(Vec<u8>, bool), String> {
                 "unsupported Type 2 page count {total_pages} for .mfd export"
             ));
         }
-        let had_partial = tag.pages.len() < total_pages;
+        let had_partial = tag.pages.len() < total_pages || !tag.pages_missing.is_empty();
         let mut out = Vec::with_capacity(total_pages * 4);
         for idx in 0..total_pages {
-            let p = tag.pages.get(idx).copied().unwrap_or([0u8; 4]);
+            let p = if tag.pages_missing.contains(&idx) {
+                [0u8; 4]
+            } else {
+                tag.pages.get(idx).copied().unwrap_or([0u8; 4])
+            };
             out.extend_from_slice(&p);
         }
         return Ok((out, had_partial));
     }
     Err("tag has no Type 2 pages or MIFARE Classic blocks for .mfd export".into())
+}
+
+pub fn tag_to_mfd_complete(tag: &NfcTag) -> Result<Vec<u8>, String> {
+    let (bytes, partial) = tag_to_mfd(tag)?;
+    if partial {
+        if !tag.mfc_blocks.is_empty() {
+            let (inc_blks, unk_bytes) = mfc_unknown_counts(tag);
+            return Err(format!(
+                "refusing incomplete .mfd export: {inc_blks} block(s) ({unk_bytes} unknown byte(s)) are unread or locked; save as .nfc to preserve ??"
+            ));
+        }
+        let total_pages = tag.pages_total.max(tag.pages.len());
+        let missing = total_pages.saturating_sub(tag.pages_read());
+        return Err(format!(
+            "refusing incomplete .mfd export: {missing} of {total_pages} page(s) unread; save as .nfc to preserve partial memory"
+        ));
+    }
+    Ok(bytes)
 }
 
 pub fn validate_ndef_message(msg: &[u8]) -> Result<(), String> {
@@ -845,23 +904,41 @@ pub fn parse_tag_bytes(bytes: &[u8], fmt: Option<NfcFormat>) -> Result<(NfcTag, 
     Ok((tag, detected))
 }
 
-pub fn convert_nfc_bytes(
+pub fn convert_nfc_bytes_with_mode(
     input: &[u8],
     in_fmt: Option<NfcFormat>,
     out_fmt: NfcFormat,
+    strict_mfd: bool,
 ) -> Result<(Vec<u8>, Option<String>), String> {
     let (tag, _) = parse_tag_bytes(input, in_fmt)?;
     match out_fmt {
         NfcFormat::FlipperNfc => Ok((format_flipper_nfc(&tag).into_bytes(), None)),
+        NfcFormat::Mfd if strict_mfd => Ok((tag_to_mfd_complete(&tag)?, None)),
         NfcFormat::Mfd => {
             let (bytes, partial) = tag_to_mfd(&tag)?;
             let warn = partial.then(|| {
-                "note: unknown or unread bytes (??) were zero-filled in .mfd output".to_string()
+                if !tag.mfc_blocks.is_empty() {
+                    let (blks, unk) = mfc_unknown_counts(&tag);
+                    format!(
+                        "warning: {blks} incomplete/locked block(s) ({unk} unknown ?? byte(s)) were zero-filled in .mfd output (pass --strict to refuse)"
+                    )
+                } else {
+                    "warning: unknown or unread pages were zero-filled in .mfd output (pass --strict to refuse)"
+                        .to_string()
+                }
             });
             Ok((bytes, warn))
         }
         NfcFormat::Ndef => Ok((tag_to_ndef(&tag)?, None)),
     }
+}
+
+pub fn convert_nfc_bytes(
+    input: &[u8],
+    in_fmt: Option<NfcFormat>,
+    out_fmt: NfcFormat,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    convert_nfc_bytes_with_mode(input, in_fmt, out_fmt, false)
 }
 
 pub fn read_bounded_nofollow(path: &Path) -> io::Result<Vec<u8>> {
@@ -1091,5 +1168,97 @@ mod tests {
         assert_eq!(tag.pages[5], [1, 2, 3, 4]);
         assert_eq!(tag.pages[131], [4, 0, 0, 4], "CFG0");
         assert_eq!(tag.security.as_deref(), Some("R+W-Pwd p04"));
+    }
+
+    #[test]
+    fn round_trips_mini_1k_and_4k_nfc_and_mfd_and_guards_partial_mfd_exports() {
+        for (size, uid) in [
+            (MfcSize::Mini, vec![0x11, 0x22, 0x33, 0x44]),
+            (MfcSize::Classic1K, vec![0xAA, 0xBB, 0xCC, 0xDD]),
+            (
+                MfcSize::Classic4K,
+                vec![0x04, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC],
+            ),
+        ] {
+            let mut raw = vec![0u8; size.bytes()];
+            if uid.len() == 7 {
+                raw[0..7].copy_from_slice(&uid);
+                raw[7] = size.default_sak();
+                raw[8..10].copy_from_slice(&[0x44, 0x00]);
+            } else {
+                raw[0..4].copy_from_slice(&uid);
+                raw[4] = uid[0] ^ uid[1] ^ uid[2] ^ uid[3];
+                raw[5] = size.default_sak();
+                raw[6..8].copy_from_slice(&size.default_atqa());
+            }
+            for sec in 0..size.sectors() {
+                let (first, count) = crate::mfc_codec::mfc_sector_range(sec);
+                for off in 0..(count - 1) {
+                    let blk = first + off;
+                    if blk == 0 {
+                        continue;
+                    }
+                    for b in 0..16 {
+                        raw[blk * 16 + b] = ((blk as u8).wrapping_mul(13)).wrapping_add(b as u8);
+                    }
+                }
+                let tr_off = (first + count - 1) * 16;
+                raw[tr_off..tr_off + 6].copy_from_slice(&[0xFF; 6]);
+                raw[tr_off + 6..tr_off + 10].copy_from_slice(&[0xFF, 0x07, 0x80, 0x69]);
+                raw[tr_off + 10..tr_off + 16].copy_from_slice(&[0xFF; 6]);
+            }
+
+            let parsed_mfd = parse_mfd(&raw).unwrap();
+            assert_eq!(MfcSize::detect(&parsed_mfd), Some(size));
+            assert_eq!(parsed_mfd.uid, uid);
+            assert_eq!(parsed_mfd.sectors_total, size.sectors());
+            assert_eq!(parsed_mfd.sectors_read, size.sectors());
+
+            let nfc_txt = format_flipper_nfc(&parsed_mfd);
+            assert!(nfc_txt.contains(&format!("Mifare Classic type: {}", size.short_label())));
+            let from_nfc = parse_flipper_nfc(&nfc_txt).unwrap();
+            assert_eq!(from_nfc.mfc_blocks, parsed_mfd.mfc_blocks);
+            assert_eq!(tag_to_mfd_complete(&from_nfc).unwrap(), raw);
+
+            let mut partial = from_nfc.clone();
+            let locked_blk = if size == MfcSize::Classic4K { 131 } else { 4 };
+            partial.mfc_blocks[locked_blk] = MfcBlock::UNKNOWN;
+            partial.mfc_blocks[3].known_mask = 0x03FF;
+            let partial_txt = format_flipper_nfc(&partial);
+            let partial_rt = parse_flipper_nfc(&partial_txt).unwrap();
+            assert_eq!(partial_rt.mfc_blocks[locked_blk], MfcBlock::UNKNOWN);
+            assert_eq!(partial_rt.mfc_blocks[3].known_mask, 0x03FF);
+            assert!(tag_to_mfd_complete(&partial_rt).is_err());
+            assert!(convert_nfc_bytes_with_mode(
+                partial_txt.as_bytes(),
+                Some(NfcFormat::FlipperNfc),
+                NfcFormat::Mfd,
+                true,
+            )
+            .is_err());
+            let (_, warn) = convert_nfc_bytes(
+                partial_txt.as_bytes(),
+                Some(NfcFormat::FlipperNfc),
+                NfcFormat::Mfd,
+            )
+            .unwrap();
+            assert!(warn.unwrap().contains("22 unknown ?? byte(s)"));
+        }
+
+        let sparse_4k = "\
+Filetype: Flipper NFC device
+Version: 4
+Device type: Mifare Classic
+UID: 11 22 33 44
+ATQA: 02 00
+SAK: 18
+Mifare Classic type: 4K
+Data format version: 2
+Block 0: 11 22 33 44 00 18 02 00 00 00 00 00 00 00 00 00
+";
+        let sp = parse_flipper_nfc(sparse_4k).unwrap();
+        assert_eq!(sp.card_type, "MIFARE Classic 4K");
+        assert_eq!(sp.mfc_blocks.len(), 256);
+        assert_eq!((sp.sectors_read, sp.sectors_total), (1, 40));
     }
 }

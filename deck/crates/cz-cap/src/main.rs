@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use cz_cap::emulate::{memory_text, Card, Mode, Stats};
 use cz_cap::nfc_fmt::{
-    convert_nfc_bytes, parse_tag_bytes, read_bounded_nofollow, write_private_output, NfcFormat,
+    convert_nfc_bytes_with_mode, parse_tag_bytes, read_bounded_nofollow, write_private_output,
+    NfcFormat,
 };
 use cz_cap::pn532::{
     default_pty_path, BridgeEvent, BridgeTelemetry, MockNfcBackend, MockTargetChannel, Pn532Engine,
@@ -76,7 +77,7 @@ fn usage() {
   cz-cap nfc-bridge    [--idle-timeout N] [--pty PATH] [--mock]
   cz-cap nfc-exec      [--pty PATH] [--mock] [--] <cmd> [args...]
   cz-cap nfc-emulate-trace <file.nfc> [--seconds N]
-  cz-cap nfc-convert   <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef]
+  cz-cap nfc-convert   <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef] [--strict]
   cz-cap gpspipe       [-w | -r | -R] [-n count] [-x sec] [-o file] [server[:port[:device]]]"
     );
 }
@@ -716,13 +717,16 @@ fn run_nfc_convert(raw_args: &[String]) -> i32 {
     let mut output: Option<PathBuf> = None;
     let mut in_fmt: Option<NfcFormat> = None;
     let mut out_fmt: Option<NfcFormat> = None;
+    let mut strict = false;
     let mut it = raw_args.iter();
     while let Some(arg) = it.next() {
         if arg == "-h" || arg == "--help" {
             eprintln!(
-                "Usage: cz-cap nfc-convert <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef]"
+                "Usage: cz-cap nfc-convert <input> -o <output> [--from nfc|mfd|ndef] [--to nfc|mfd|ndef] [--strict]"
             );
             return 0;
+        } else if arg == "--strict" {
+            strict = true;
         } else if arg == "-o" || arg == "--output" {
             let Some(v) = it.next() else {
                 eprintln!("cz-cap nfc-convert: {arg} requires a file path");
@@ -757,7 +761,9 @@ fn run_nfc_convert(raw_args: &[String]) -> i32 {
                 return 2;
             };
             out_fmt = Some(f);
-        } else if let Some(v) = arg.strip_prefix("--to=").or_else(|| arg.strip_prefix("--format="))
+        } else if let Some(v) = arg
+            .strip_prefix("--to=")
+            .or_else(|| arg.strip_prefix("--format="))
         {
             let Some(f) = NfcFormat::parse(v) else {
                 eprintln!("cz-cap nfc-convert: unknown format '{v}' (expected nfc, mfd, or ndef)");
@@ -799,7 +805,7 @@ fn run_nfc_convert(raw_args: &[String]) -> i32 {
             return 1;
         }
     };
-    let (converted, warn) = match convert_nfc_bytes(&raw, in_hint, target_fmt) {
+    let (converted, warn) = match convert_nfc_bytes_with_mode(&raw, in_hint, target_fmt, strict) {
         Ok(pair) => pair,
         Err(e) => {
             eprintln!("cz-cap nfc-convert: {e}");
