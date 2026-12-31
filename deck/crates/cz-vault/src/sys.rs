@@ -22,37 +22,6 @@ pub enum Call<'a> {
     Space,
 }
 
-#[cfg(test)]
-pub mod seam {
-    use super::{Call, Result};
-    use std::cell::RefCell;
-
-    type Hook = Box<dyn FnMut(&Call) -> Result<()>>;
-
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    pub fn with<T>(hook: impl FnMut(&Call) -> Result<()> + 'static, work: impl FnOnce() -> T) -> T {
-        HOOK.with_borrow_mut(|h| *h = Some(Box::new(hook)));
-        let out = work();
-        HOOK.with_borrow_mut(|h| *h = None);
-        out
-    }
-
-    pub fn at(call: Call) -> Result<()> {
-        HOOK.with_borrow_mut(|h| h.as_mut().map_or(Ok(()), |hook| hook(&call)))
-    }
-}
-
-#[cfg(not(test))]
-mod seam {
-    #[inline(always)]
-    pub fn at(_: super::Call) -> super::Result<()> {
-        Ok(())
-    }
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Stat {
     pub dev: u64,
@@ -621,4 +590,35 @@ pub fn if_there<T>(done: Result<T>) -> Result<Option<T>> {
 
 pub fn exists_at(at: RawFd, name: &CStr) -> Result<bool, Error> {
     Ok(if_there(stat_at(at, name))?.is_some())
+}
+
+#[cfg(not(test))]
+mod seam {
+    #[inline(always)]
+    pub fn at(_: super::Call) -> super::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub mod seam {
+    use super::{Call, Result};
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&Call) -> Result<()>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub fn with<T>(hook: impl FnMut(&Call) -> Result<()> + 'static, work: impl FnOnce() -> T) -> T {
+        HOOK.with_borrow_mut(|h| *h = Some(Box::new(hook)));
+        let out = work();
+        HOOK.with_borrow_mut(|h| *h = None);
+        out
+    }
+
+    pub fn at(call: Call) -> Result<()> {
+        HOOK.with_borrow_mut(|h| h.as_mut().map_or(Ok(()), |hook| hook(&call)))
+    }
 }
