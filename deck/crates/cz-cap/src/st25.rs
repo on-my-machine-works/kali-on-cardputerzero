@@ -1909,11 +1909,26 @@ impl St25 {
         A: Fn() -> bool,
         F: FnMut(crate::nfc_deep::ReadEvent),
     {
+        self.poll_first_with_keys(&[], abort, on_event)
+    }
+
+    pub fn poll_first_with_keys<A, F>(
+        &mut self,
+        user_keys: &[[u8; 6]],
+        abort: &A,
+        on_event: &mut F,
+    ) -> Option<NfcTag>
+    where
+        A: Fn() -> bool,
+        F: FnMut(crate::nfc_deep::ReadEvent),
+    {
         if abort() || passive_enabled() {
             self.field_off();
             return None;
         }
-        if let Some(t) = crate::nfc_deep::poll_nfc_a_with_progress(self, abort, on_event) {
+        if let Some(t) =
+            crate::nfc_deep::poll_nfc_a_with_keys(self, user_keys, abort, on_event)
+        {
             return Some(t);
         }
         if abort() || passive_enabled() {
