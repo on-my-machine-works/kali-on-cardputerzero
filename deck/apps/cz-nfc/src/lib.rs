@@ -7,8 +7,10 @@ use std::time::Duration;
 
 #[cfg(feature = "gui")]
 use cz_cap::{
-    app_hidden, check_preflight, check_preflight_until, loot, passive_preflight,
-    set_app_background_active, BackgroundWork, ExpectedHardware, StorageMode, Worker, EXIT_WAIT,
+    app_hidden, check_preflight, check_preflight_until, loot,
+    mfc_keyring::{LoadedKeyring, MfcKeyStore},
+    passive_preflight, set_app_background_active, BackgroundWork, ExpectedHardware, StorageMode,
+    Worker, EXIT_WAIT,
 };
 use cz_cap::{emulate, exit_code_for_msg, passive_enabled};
 #[cfg(feature = "gui")]
@@ -288,6 +290,7 @@ mod gui {
         ui: slint::Weak<AppWindow>,
         model: Model,
         hub: Hub,
+        keystore: MfcKeyStore,
         toast_timer: slint::Timer,
         mock_timer: slint::Timer,
         bridge_timer: slint::Timer,
@@ -357,9 +360,19 @@ mod gui {
 
         fn check_passive(&mut self) {
             let on = cz_kit::system::passive_enabled();
+            let mut changed = false;
             if on != self.model.passive {
                 let eff = self.model.set_passive(on);
                 self.run_effects(eff);
+                changed = true;
+            }
+            let mode = loot::current_mode();
+            if self.model.loot.as_ref().map(|l| l.mode) != Some(mode) {
+                self.reload_vault();
+                self.reload_keyring();
+                changed = true;
+            }
+            if changed {
                 self.render();
             }
         }
@@ -420,6 +433,15 @@ mod gui {
                     }
                     Effect::SaveTag(tag) => self.save_tag(&tag),
                     Effect::ReloadVault => self.reload_vault(),
+                    Effect::ReloadKeyring => self.reload_keyring(),
+                    Effect::AddUserKey(key) => self.add_user_key(key),
+                    Effect::DeleteUserKey(idx) => self.delete_user_key(idx),
+                    Effect::ClearUserKeys => self.clear_user_keys(),
+                    Effect::OpenInput {
+                        title,
+                        prompt,
+                        initial,
+                    } => self.open_input(title, prompt, initial),
                     Effect::StartEmulate(tag) => self.start_emulate(tag),
                     Effect::StartBridge => self.start_bridge(),
                     Effect::PushHub(target) => match self.hub.push(target) {
@@ -467,6 +489,7 @@ mod gui {
                 return;
             }
             let no = self.work_no;
+            let user_keys = self.model.keyring.all_user_keys();
             WORKER.start(move |stop| {
                 let (mut session, mut st25) = match open_st25_session(APP) {
                     Ok(pair) => pair,
@@ -478,7 +501,8 @@ mod gui {
                     let mut saw_lost = false;
                     let mut last_post = std::time::Instant::now();
                     let abort = || stop.load(Ordering::Relaxed);
-                    let found = st25.poll_first_with_progress(&abort, &mut |ev| match ev {
+                    let found =
+                        st25.poll_first_with_keys(&user_keys, &abort, &mut |ev| match ev {
                         cz_cap::nfc_deep::ReadEvent::Progress(prog) => {
                             let immediate = !saw_progress
                                 || (prog.total > 0 && prog.done >= prog.total)
@@ -695,6 +719,98 @@ mod gui {
                 }
             }
         }
+
+        fn reload_keyring(&mut self) {
+            let mode = loot::current_mode();
+            match self.keystore.load(mode) {
+                Ok(kr) => self.model.set_keyring(kr),
+                Err(_) => {
+                    self.model.set_keyring(LoadedKeyring {
+                        mode: Some(mode),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        fn persist_managed_keys(&mut self, next: Vec<[u8; 6]>, action_note: &'static str) {
+            let mode = loot::current_mode();
+            match self.keystore.save_managed(mode, &next) {
+                Ok(_) => {
+                    self.reload_keyring();
+                    self.model.toast = if mode == StorageMode::TmpfsFallback {
+                        "Key staged in RAM".into()
+                    } else {
+                        action_note.into()
+                    };
+                    self.model.push_log(action_note);
+                }
+                Err(_) => {
+                    self.model.toast = "Keyring save error".into();
+                    self.model.push_log("keyring write failed");
+                }
+            }
+        }
+
+        fn add_user_key(&mut self, key: [u8; 6]) {
+            self.reload_keyring();
+            let mut next = self.model.keyring.managed_keys.clone();
+            if !next.contains(&key) {
+                next.push(key);
+            }
+            self.persist_managed_keys(next, "Saved user M1 key");
+        }
+
+        fn delete_user_key(&mut self, idx: usize) {
+            let mut next = self.model.keyring.managed_keys.clone();
+            if idx < next.len() {
+                next.remove(idx);
+                self.persist_managed_keys(next, "Removed user M1 key");
+            }
+        }
+
+        fn clear_user_keys(&mut self) {
+            if !self.model.keyring.managed_keys.is_empty() {
+                self.persist_managed_keys(Vec::new(), "Cleared user M1 keys");
+            }
+        }
+
+        fn open_input(&mut self, title: String, prompt: String, initial: String) {
+            if cz_kit::system::has_host_keyboard() {
+                let prompt_fb = prompt.clone();
+                let init_fb = initial.clone();
+                let _ = thread::Builder::new().name("cz-nfc-kbd".into()).spawn(move || {
+                    let res = cz_kit::system::request_host_keyboard(&title, &initial);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|i| {
+                            match res {
+                                Ok(Some(text)) => {
+                                    let eff = i.model.on_input_accepted(text);
+                                    i.run_effects(eff);
+                                }
+                                Ok(None) => {
+                                    i.model.on_input_cancelled();
+                                }
+                                Err(_) => {
+                                    if let Some(ui) = i.ui.upgrade() {
+                                        let c = ui.global::<DeckChrome>();
+                                        c.set_input_prompt(prompt_fb.into());
+                                        c.set_input_text(init_fb.into());
+                                        c.set_input_active(true);
+                                    }
+                                }
+                            }
+                            i.render();
+                        });
+                    });
+                });
+            } else if let Some(ui) = self.ui.upgrade() {
+                let c = ui.global::<DeckChrome>();
+                c.set_input_prompt(prompt.into());
+                c.set_input_text(initial.into());
+                c.set_input_active(true);
+            }
+        }
     }
 
     pub struct App {
@@ -720,8 +836,12 @@ mod gui {
                 cz_cap::PreflightCheck::ok(ExpectedHardware::Cc1101Nfc)
             };
             let loot = loot::resolve(APP).ok();
+            let keystore = MfcKeyStore::for_app(APP);
             let mut model = Model::new(demo, preflight, loot.clone());
             model.passive = cz_kit::system::passive_enabled();
+            if let Ok(kr) = keystore.load(loot::current_mode()) {
+                model.set_keyring(kr);
+            }
             if let Some(dir) = &loot {
                 let tags = saved_tags(dir);
                 if tags.is_empty() && demo {
@@ -738,6 +858,7 @@ mod gui {
                     ui: ui.as_weak(),
                     model,
                     hub: Hub::open(),
+                    keystore,
                     toast_timer: slint::Timer::default(),
                     mock_timer: slint::Timer::default(),
                     bridge_timer: slint::Timer::default(),
@@ -745,6 +866,26 @@ mod gui {
                     tick: slint::Timer::default(),
                     work_no: 0,
                     checking: false,
+                });
+            });
+
+            chrome.on_input_accepted(|text| {
+                with(|i| {
+                    if let Some(ui) = i.ui.upgrade() {
+                        ui.global::<DeckChrome>().set_input_active(false);
+                    }
+                    let eff = i.model.on_input_accepted(text.to_string());
+                    i.run_effects(eff);
+                    i.render();
+                });
+            });
+            chrome.on_input_cancelled(|| {
+                with(|i| {
+                    if let Some(ui) = i.ui.upgrade() {
+                        ui.global::<DeckChrome>().set_input_active(false);
+                    }
+                    i.model.on_input_cancelled();
+                    i.render();
                 });
             });
 

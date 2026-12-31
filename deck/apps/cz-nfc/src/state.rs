@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 
 use cz_cap::emulate::{as_type4, memory_text, padded, Mode, Stats};
 use cz_cap::loot::{LootDir, StorageMode};
-use cz_cap::mfc_codec::MfcSize;
+use cz_cap::mfc_codec::{is_builtin_public_key, MfcSize};
+use cz_cap::mfc_keyring::{
+    format_masked_user_key, parse_user_key_input, LoadedKeyring, MAX_USER_KEYS,
+};
 use cz_cap::nfc_deep::ReadProgress;
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
@@ -31,6 +34,7 @@ const RAW_KEY_W: u32 = 72;
 const EMUL_ROWS: usize = 7;
 const HOME_COLS: &[Col] = &[("Action", 6, 300, false)];
 const SAVED_COLS: &[Col] = &[("Saved Tag", 6, 238, false)];
+const KEYRING_COLS: &[Col] = &[("Known Key", 6, 244, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -43,8 +47,14 @@ pub enum View {
     Bridge,
     Raw,
     MfcSectors,
+    Keyring,
     Qr,
     Help,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InputField {
+    AddUserKey,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +66,15 @@ pub enum Effect {
     StopPoll,
     SaveTag(NfcTag),
     ReloadVault,
+    ReloadKeyring,
+    AddUserKey([u8; 6]),
+    DeleteUserKey(usize),
+    ClearUserKeys,
+    OpenInput {
+        title: String,
+        prompt: String,
+        initial: String,
+    },
     StartEmulate(NfcTag),
     StopEmulate,
     StartBridge,
@@ -465,6 +484,8 @@ pub struct Model {
     pub emul_target: Option<NfcTag>,
     /// Shows the NDEF message of a MIFARE Classic card as a Type 4 tag.
     pub emul_type4: bool,
+    pub keyring: LoadedKeyring,
+    pub pending_input: Option<InputField>,
     pub loot: Option<LootDir>,
     pub toast: String,
     pub logs: VecDeque<String>,
@@ -476,6 +497,7 @@ pub struct Model {
     pub bridge_nav: ListNav,
     pub raw_nav: ListNav,
     pub sector_nav: ListNav,
+    pub keyring_nav: ListNav,
     pub help_nav: ListNav,
     pub pre_nav: ListNav,
 }
@@ -483,7 +505,7 @@ pub struct Model {
 impl Model {
     pub fn new(demo: bool, preflight: PreflightCheck, loot: Option<LootDir>) -> Self {
         let mut home_nav = ListNav::table();
-        home_nav.set_len(4);
+        home_nav.set_len(5);
         let mut read_nav = ListNav::detail();
         read_nav.set_len(3);
         let mut pre_nav = ListNav::detail();
@@ -520,6 +542,8 @@ impl Model {
             qr_frame_idx: 0,
             emul_target: None,
             emul_type4: false,
+            keyring: LoadedKeyring::default(),
+            pending_input: None,
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
@@ -531,6 +555,7 @@ impl Model {
             bridge_nav,
             raw_nav: ListNav::detail(),
             sector_nav: ListNav::detail(),
+            keyring_nav: ListNav::table(),
             help_nav,
             pre_nav,
         }
@@ -678,6 +703,43 @@ impl Model {
     pub fn set_vault_tags(&mut self, tags: Vec<NfcTag>) {
         self.vault_tags = tags;
         self.saved_nav.set_len(self.vault_tags.len());
+    }
+
+    pub fn set_keyring(&mut self, keyring: LoadedKeyring) {
+        let len = keyring.managed_keys.len() + keyring.dict_keys.len();
+        self.keyring = keyring;
+        self.keyring_nav.set_len(len);
+    }
+
+    pub fn on_input_cancelled(&mut self) {
+        self.pending_input = None;
+    }
+
+    pub fn on_input_accepted(&mut self, raw: String) -> Vec<Effect> {
+        let Some(field) = self.pending_input.take() else {
+            return Vec::new();
+        };
+        match field {
+            InputField::AddUserKey => match parse_user_key_input(&raw) {
+                Ok(key) if is_builtin_public_key(&key) => {
+                    self.toast = "Already in public keys".into();
+                    Vec::new()
+                }
+                Ok(key) if self.keyring.all_user_keys().contains(&key) => {
+                    self.toast = "Key already in keyring".into();
+                    Vec::new()
+                }
+                Ok(_) if self.keyring.managed_keys.len() >= MAX_USER_KEYS => {
+                    self.toast = "Keyring full (64 max)".into();
+                    Vec::new()
+                }
+                Ok(key) => vec![Effect::AddUserKey(key)],
+                Err(msg) => {
+                    self.toast = msg.into();
+                    Vec::new()
+                }
+            },
+        }
     }
 
     fn toggle_help(&mut self) {
@@ -840,6 +902,16 @@ impl Model {
         if self.stack.current() != View::MfcSectors {
             self.stack.push(View::MfcSectors);
         }
+    }
+
+    fn open_keyring(&mut self) -> Vec<Effect> {
+        let len = self.keyring.managed_keys.len() + self.keyring.dict_keys.len();
+        self.keyring_nav.set_len(len);
+        self.keyring_nav.select(0);
+        if self.stack.current() != View::Keyring {
+            self.stack.push(View::Keyring);
+        }
+        vec![Effect::ReloadKeyring]
     }
 
     fn open_raw(&mut self, tag: NfcTag) {
@@ -1055,7 +1127,8 @@ impl Model {
                 vec![Effect::ReloadVault]
             }
             2 => self.quick_emulate(),
-            _ => self.start_bridge(),
+            3 => self.start_bridge(),
+            _ => self.open_keyring(),
         }
     }
 
@@ -1334,6 +1407,7 @@ impl Model {
                     }
                     Vec::new()
                 }
+                DeckKey::Soft(1) => self.open_keyring(),
                 DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
@@ -1342,6 +1416,33 @@ impl Model {
                     }
                 }
                 k if self.sector_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::Keyring => match key {
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    self.pending_input = Some(InputField::AddUserKey);
+                    vec![Effect::OpenInput {
+                        title: "Add Known M1 Key (12 hex)".into(),
+                        prompt: "Key Hex>".into(),
+                        initial: String::new(),
+                    }]
+                }
+                DeckKey::Soft(1) => vec![Effect::ReloadKeyring],
+                DeckKey::Soft(2) => {
+                    if self.keyring_nav.sel < self.keyring.managed_keys.len() {
+                        vec![Effect::DeleteUserKey(self.keyring_nav.sel)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                DeckKey::Soft(3) => {
+                    if !self.keyring.managed_keys.is_empty() {
+                        vec![Effect::ClearUserKeys]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                k if self.keyring_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Qr => match key {
@@ -1436,6 +1537,11 @@ impl Model {
                     Some(t) => format!("{} {}", plain_card_title(t), plain_uid(t)),
                     None => "Read a tag first".into(),
                 };
+                let keys_sub = format!(
+                    "{} user key(s) + {} public",
+                    self.keyring.all_user_keys().len(),
+                    self.keyring.builtin_count()
+                );
                 let rows = [
                     (
                         "Read Tag",
@@ -1453,6 +1559,7 @@ impl Model {
                         "Run nfc-list / libfreefare in terminal",
                         if self.bridging { "[ON]" } else { "" },
                     ),
+                    ("M1 Keyring", keys_sub.as_str(), ""),
                 ];
                 let table = Table::windowed(HOME_COLS, &self.home_nav, |i| {
                     let (title, sub, badge) = rows[i];
@@ -1787,7 +1894,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Keys"),
                         Softkey::none(),
                         Softkey::none(),
                         Softkey::new("Save").enabled(self.selected_tag.is_some()),
@@ -1796,6 +1903,48 @@ impl Model {
                     body: Body::Detail(
                         Detail::windowed(heading, &nav, &items).key_w(SECTOR_KEY_W),
                     ),
+                    ..Default::default()
+                }
+            }
+            View::Keyring => {
+                let managed_n = self.keyring.managed_keys.len();
+                let total_user = managed_n + self.keyring.dict_keys.len();
+                let mut nav = self.keyring_nav;
+                nav.set_len(total_user);
+                let table = Table::windowed(KEYRING_COLS, &nav, |i| {
+                    if i < managed_n {
+                        let k = &self.keyring.managed_keys[i];
+                        Row::new([format_masked_user_key(i, k)])
+                            .sub("User known key (6 bytes)")
+                            .badge("[USER]", Tone::Ok)
+                    } else {
+                        let di = i - managed_n;
+                        let k = &self.keyring.dict_keys[di];
+                        Row::new([format_masked_user_key(i, k)])
+                            .sub("Loaded from .keys file (read only)")
+                            .badge("[DICT]", Tone::Accent)
+                    }
+                })
+                .header(format!(
+                    "Known Keys: {} user + {} public",
+                    total_user,
+                    self.keyring.builtin_count()
+                ))
+                .badge(256, 54)
+                .empty("No user keys (10 public keys active)");
+                let can_del = nav.sel < managed_n && managed_n > 0;
+                Screen {
+                    title: "M1 Keyring".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Reload"),
+                        Softkey::new("Delete").enabled(can_del),
+                        Softkey::new("Clear").enabled(managed_n > 0),
+                        Softkey::new("Add Key"),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
                     ..Default::default()
                 }
             }
@@ -2706,5 +2855,33 @@ mod tests {
         assert!(s32_lines.contains("B0..4: Transport"), "{s32_lines}");
         assert!(s32_lines.contains("B5..9: R:A|B W:B"), "{s32_lines}");
         assert!(s32_lines.contains("B10..14: Val Dec:A|B Inc:B"), "{s32_lines}");
+    }
+
+    #[test]
+    fn keyring_keyboard_input_masks_keys_and_rejects_duplicates() {
+        let mut m = ready_model();
+        m.home_nav.select(4);
+        assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::ReloadKeyring]);
+        assert_eq!(m.view(), View::Keyring);
+
+        let eff = m.on_key(DeckKey::Soft(4));
+        assert!(matches!(&eff[..], [Effect::OpenInput { .. }]));
+        assert!(m.on_input_accepted("BADKEY999".into()).is_empty());
+        assert!(!m.toast.contains("BADKEY"));
+
+        m.on_key(DeckKey::Soft(4));
+        assert!(m.on_input_accepted("FFFFFFFFFFFF".into()).is_empty());
+        assert_eq!(m.toast, "Already in public keys");
+
+        m.on_key(DeckKey::Soft(4));
+        let add_eff = m.on_input_accepted("13579BDF2468".into());
+        assert_eq!(add_eff, vec![Effect::AddUserKey([0x13, 0x57, 0x9B, 0xDF, 0x24, 0x68])]);
+        m.set_keyring(LoadedKeyring {
+            managed_keys: vec![[0x13, 0x57, 0x9B, 0xDF, 0x24, 0x68]],
+            ..Default::default()
+        });
+        let kr_txt = m.render().text();
+        assert!(kr_txt.contains("********2468") && !kr_txt.contains("13579B"), "{kr_txt}");
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::DeleteUserKey(0)]);
     }
 }

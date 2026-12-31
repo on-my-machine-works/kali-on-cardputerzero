@@ -20,6 +20,7 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
         View::Home => "Read",
         View::ReadWait => "Pause",
         View::TagSummary | View::Raw | View::MfcSectors | View::Qr => "Save",
+        View::Keyring => "Add Key",
         View::Saved => "Open",
         View::Emulate | View::Bridge => "Stop",
         View::Help => "",
