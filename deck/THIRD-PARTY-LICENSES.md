@@ -2,7 +2,7 @@
 
 The programs in the `deck/` workspace use the Rust crates in the list below (resolved for `aarch64-unknown-linux-gnu`, including compile-time build and macro crates, excluding dev-dependencies):
 
-- `cz-deck` also links the [Slint](https://slint.dev) toolkit under the GNU General Public License v3.0. We have no other Slint license. Thus **`cz-deck` as a whole is `GPL-3.0-only`**.
+- `cz-deck` (which is also `kali-usb-deck`) links the [Slint](https://slint.dev) toolkit under the GNU General Public License v3.0. We have no other Slint license. Thus **`cz-deck` as a whole is `GPL-3.0-only`**.
 - `cz-cap`, `cz-sys` (which is also `cz-boot-config`, `cz-ota`, `cz-share`, `cz-stealth`, `cz-tunnel`, `cz-usb-gadget`, and `cz-vault`), `cz-wardrive-mon`, `cz-timesync`, and `cz-mesh-pipe` do not link Slint. They are `MIT`.
 
 The source code in `deck/` is `MIT`.
@@ -13,7 +13,7 @@ Some parts are not crates, so the list does not include them:
 
 `shell/scripts/gen-third-party-licenses.sh` makes this file from `deck/Cargo.lock`. Do not edit it by hand.
 
-- **MIT License**: 369 crate(s)
+- **MIT License**: 370 crate(s)
 - **Unicode License v3**: 27 crate(s)
 - **Apache License 2.0**: 10 crate(s)
 - **GNU General Public License v3.0 only**: 10 crate(s)
@@ -5270,6 +5270,7 @@ Used by:
   * cz-timesync 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-timesync-ui 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-wardrive 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
+  * kali-usb-deck 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-boot-config 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-cap 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-gadget 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)

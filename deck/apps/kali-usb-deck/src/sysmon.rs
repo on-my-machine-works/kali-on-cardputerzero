@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn the_last_row_of_every_page_can_be_seen() {
-        let window = flipctl_app::render::panel();
+        let _screen = cz_kit::shot::install();
         let ui = SysmonWindow::new().expect("create SysmonWindow");
         ui.show().expect("show");
         let mut m = Monitor::new();
@@ -740,7 +740,7 @@ mod tests {
                 let was = m.scroll;
                 draw(&ui, &mut m);
                 assert_eq!(m.scroll, was);
-                frames.push(flipctl_app::render::frame(&window));
+                frames.push(cz_kit::shot::capture().pixels);
             }
             assert_eq!(m.scroll + WINDOW, m.rows_last);
             assert!(frames[1] != frames[0], "it scrolls");
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn sysmon_renders_detail_and_graph_pages() {
-        let window = flipctl_app::render::panel();
+        let _screen = cz_kit::shot::install();
         let ui = SysmonWindow::new().expect("create SysmonWindow");
         let cur = flipctl_app::theme_choice::load();
         flipctl_app::apply_slint_palette!(ui.global::<FlipperTheme>(), cur.palette());
@@ -758,15 +758,11 @@ mod tests {
         m.tick();
         draw(&ui, &mut m);
         ui.show().expect("show");
-        let frame_bytes =
-            usize::from(flipctl_app::theme::PANEL_W) * usize::from(flipctl_app::theme::PANEL_H) * 3;
-        let frame = flipctl_app::render::frame(&window);
-        assert_eq!(frame.len(), frame_bytes);
+        let detail = cz_kit::shot::capture();
 
         m.show(View::Graph);
         draw(&ui, &mut m);
-        let graph_frame = flipctl_app::render::frame(&window);
-        assert_eq!(graph_frame.len(), frame_bytes);
+        assert!(detail.pixels != cz_kit::shot::capture().pixels);
     }
 
     #[test]

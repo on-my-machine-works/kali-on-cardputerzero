@@ -272,7 +272,7 @@ Install on Debian/Ubuntu/Kali with:
         [[ -x "$PREBUILT_SHELL_DIR/lib/cz-unleashed/$ub" ]] || need_shell=1
     done
     if (( need_shell )); then
-        log "Building Cortex-A53 czctl shell, kali-usb-deck & cz-term into $PREBUILT_SHELL_DIR"
+        log "Building Cortex-A53 czctl shell, cz-deck & cz-term into $PREBUILT_SHELL_DIR"
         mkdir -p "$WORK_DIR"
         if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
             chown "${SUDO_UID:-$SUDO_USER}:${SUDO_GID:-$SUDO_USER}" "$WORK_DIR" 2>/dev/null || true
@@ -1329,7 +1329,7 @@ rm -rf /usr/src/cz-kali
 CHROOT
 
     # Install Cortex-A53 prebuilt binaries + Flipper Zero Unleashed runtime + compatibility symlinks
-    local shell_bins=(czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
+    local shell_bins=(czctl cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real)
     for sb in "${shell_bins[@]}"; do
         install -m 755 "$PREBUILT_SHELL_DIR/bin/$sb" "$MNT_ROOT/usr/bin/$sb"
         [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$MNT_ROOT/usr/local/bin/$sb"
@@ -1347,6 +1347,7 @@ CHROOT
     [[ -f "$SCRIPT_DIR/docs/flipper-zero-unleashed.md" ]] && \
         install -m 644 "$SCRIPT_DIR/docs/flipper-zero-unleashed.md" "$MNT_ROOT/usr/share/doc/cz-unleashed/README.md"
     ln -sfn czctl "$MNT_ROOT/usr/bin/flipctl"
+    ln -sfn cz-deck "$MNT_ROOT/usr/bin/kali-usb-deck"
     ln -sfn cz-term "$MNT_ROOT/usr/bin/cz-flipper-term"
     ln -sfn ../../bin/cz-flipper-term "$MNT_ROOT/usr/local/bin/cz-flipper-term"
     for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do
@@ -1765,7 +1766,7 @@ for app in cz-term cz-splash; do
     fi
     rm -f /tmp/cz_verify.ppm
 done
-for sb in czctl kali-usb-deck cz-deck cz-term; do
+for sb in czctl cz-deck cz-term; do
     if ldd "/usr/bin/$sb" | grep -q 'not found'; then
         echo "LDD_FAIL:$sb"
     fi
@@ -1952,7 +1953,7 @@ CHROOT
     # Cortex-A53 czctl shell, ARMv8.0 binaries (unguarded LSE gate), 5 Wayland apps & :8899 Web KVM
     local objdump_bin="objdump"
     [[ "$HOST_ARCH" != "aarch64" ]] && objdump_bin="aarch64-linux-gnu-objdump"
-    local verify_bins=(/usr/bin/czctl /usr/bin/kali-usb-deck /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-sys /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
+    local verify_bins=(/usr/bin/czctl /usr/bin/cz-deck /usr/bin/cz-cap /usr/bin/cz-sys /usr/bin/cz-wardrive-mon /usr/bin/cz-timesync /usr/bin/cz-mesh-pipe /usr/bin/cz-term /usr/bin/zmx.real /usr/lib/cz-unleashed/panel /usr/lib/cz-unleashed/qemu-system-arm)
     for sb in "${verify_bins[@]}"; do
         vcheck "[[ -x '$MNT_ROOT$sb' ]]" "Missing Cortex-A53 binary: $sb"
         local bad_lse=""
@@ -1976,6 +1977,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/ov/config.yaml' && -f '$MNT_ROOT/usr/share/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/czctl/completion.zsh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/91cz-zcompdump' && -f '$MNT_ROOT/etc/systemd/system/cz-zcompdump.service' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, zsh completion setup, or the editor choice"
     vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/chawan/base.toml' && -f '$MNT_ROOT/home/kali/.config/chawan/config.toml' && -f '$MNT_ROOT/usr/share/czctl/browser/start.html' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-search' && -x '$MNT_ROOT/usr/lib/czctl/chawan/cgi-bin/cz-help' && -x '$MNT_ROOT/usr/bin/cz-pkg' ]]" "Missing the Chawan base/user config, start page, search/help CGI helpers, or cz-pkg (Settings > Apps & Updates > Extra Packages)"
     vcheck "[[ -L '$MNT_ROOT/usr/bin/flipctl' && -L '$MNT_ROOT/usr/bin/cz-flipper-term' && -L '$MNT_ROOT/usr/bin/cz-probe' && -L '$MNT_ROOT/usr/bin/cz-radio' && -L '$MNT_ROOT/usr/share/flipctl' ]]" "Missing compatibility symlinks for czctl/cz-term/cz-probe/cz-radio"
+    vcheck "[[ \"\$(readlink '$MNT_ROOT/usr/bin/kali-usb-deck')\" == cz-deck && -x '$MNT_ROOT/usr/bin/kali-usb-deck' ]]" "/usr/bin/kali-usb-deck does not start cz-deck"
     for fap in Network/lookglass.fap.sh Network/jack.fap.sh Network/netmap.fap.sh Network/pktlens.fap.sh \
                Tools/spiflash.fap.sh Tools/cz-probe.fap.sh Tools/field-camera.fap.sh \
                System/sysmon.fap.sh System/flipper-unleashed.fap.sh System/terminal.fap.sh USB/bt-hid-remote.fap.sh USB/usb-arsenal.fap.sh \

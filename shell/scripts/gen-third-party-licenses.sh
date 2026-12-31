@@ -19,7 +19,7 @@ fi
 # --fail: error out if any linked crate uses a license not in about.toml's
 # `accepted` list, so a new dependency can never silently ship unlicensed.
 # The whole workspace, because the image ships every binary in it: czctl
-# (flipctl), kali-usb-deck and cz-term.
+# (flipctl) and cz-term.
 cargo about generate --fail --workspace \
     --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland \
     -c about.toml about.hbs -o THIRD-PARTY-LICENSES.md

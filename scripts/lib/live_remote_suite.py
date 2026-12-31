@@ -377,8 +377,9 @@ def stage_binaries() -> None:
         )
 
     # kali-usb-deck starts the interactive app even with --help.
-    deck = sh("ldd /usr/bin/kali-usb-deck")
-    check(st, deck.returncode == 0 and "not found" not in deck.stdout, "kali-usb-deck libraries resolve")
+    deck = sh("readlink /usr/bin/kali-usb-deck && ldd /usr/bin/kali-usb-deck")
+    check(st, deck.returncode == 0 and deck.stdout.startswith("cz-deck\n") and "not found" not in deck.stdout,
+          "kali-usb-deck is cz-deck, and its libraries resolve", f"{deck.stdout}{deck.stderr}")
     for tool in ("cz-qr-scan", "cz-camera-engine"):
         ldd_out = sh(f"ldd /usr/bin/{tool}").stdout
         check(
@@ -1562,7 +1563,7 @@ def stage_native_helpers():
             menu.stdin.write(b"q\n")
             menu.stdin.close()
             menu.stdout.read()
-            check(st, exe == "/usr/bin/kali-usb-deck" and menu.wait(5) == 0, "cz-badusb --menu opens and quits",
+            check(st, exe == "/usr/bin/cz-deck" and menu.wait(5) == 0, "cz-badusb --menu opens and quits",
                   f"cz-badusb --menu: {exe}, {menu.returncode}")
 
         # Never send to a radio that is on: use :4403 only when nothing listens there.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-cz-shell.sh - Build & stage Cortex-A53 ARM64 `czctl` (with `flipctl` symlink),
-# unified `kali-usb-deck` (5 Wayland apps), and `cz-term` (`cz-flipper-term`)
+# the Wayland apps `cz-deck` (with `kali-usb-deck`), and `cz-term` (`cz-flipper-term`)
 # for M5Stack CardputerZero (Kali Dark 320x170 RGB565 + :8899 Web KVM).
 #
 # Enforces `-C target-cpu=cortex-a53` (ARMv8.0-A) and `-march=armv8-a+crc` plus an
@@ -181,11 +181,9 @@ export CFLAGS="${CFLAGS:-} -march=armv8-a+crc" CXXFLAGS="${CXXFLAGS:-} -march=ar
 shell_packages=()
 deck_packages=()
 case "$ONLY" in
-    ""|czctl) shell_packages+=(-p flipctl --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland) ;;
+    ""|czctl) shell_packages+=(-p flipctl --features flipctl/device,flipctl/slint,flipctl/remote,flipctl/wayland) ;;&
+    ""|cz-term) shell_packages+=(-p cz-term) ;;
 esac
-for package in kali-usb-deck cz-term; do
-    [[ -n "$ONLY" && "$ONLY" != "$package" ]] || shell_packages+=(-p "$package")
-done
 for package in cz-deck cz-cap cz-timesync cz-mesh-pipe; do
     if [[ -z "$ONLY" || "$ONLY" == "$package" || ( "$ONLY" == cz-wardrive-mon && "$package" == cz-cap ) ]]; then
         deck_packages+=(-p "$package")
@@ -328,7 +326,6 @@ timing "pinned tools"
 
 BIN_MAP=(
     "$SHELL_SRC/target/$BIN_SUBDIR/flipctl:czctl"
-    "$SHELL_SRC/target/$BIN_SUBDIR/kali-usb-deck:kali-usb-deck"
     "$DECK_SRC/target/$BIN_SUBDIR/cz-deck:cz-deck"
     "$DECK_SRC/target/$BIN_SUBDIR/cz-cap:cz-cap"
     "$DECK_SRC/target/$BIN_SUBDIR/cz-sys:cz-sys"
@@ -414,6 +411,9 @@ for pair in "${BIN_MAP[@]}"; do
     fi
     mv -fT "$tmp" "$PREBUILT_DIR/bin/$dst_name"
 done
+if [[ -z "$ONLY" || "$ONLY" == cz-deck ]]; then
+    ln -sfn cz-deck "$PREBUILT_DIR/bin/kali-usb-deck"
+fi
 
 if [[ -z "$ONLY" ]]; then
     install -m 755 "$UNLEASHED_SRC/packaging/cz-unleashed" "$PREBUILT_DIR/bin/cz-unleashed"

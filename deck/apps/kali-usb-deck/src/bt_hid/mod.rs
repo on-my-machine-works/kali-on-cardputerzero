@@ -666,19 +666,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
 mod tests {
     use super::*;
 
-    fn shot(s: &State) -> Vec<u8> {
-        let window = flipctl_app::render::panel();
+    fn shot(s: &State) {
+        let _screen = cz_kit::shot::install();
         let ui = BtHidWindow::new().expect("create BtHidWindow");
         let cur = flipctl_app::theme_choice::load();
         flipctl_app::apply_slint_palette!(ui.global::<FlipperTheme>(), cur.palette());
         apply(&ui, s);
         ui.show().expect("show");
-        let frame = flipctl_app::render::frame(&window);
-        assert_eq!(
-            frame.len(),
-            usize::from(flipctl_app::theme::PANEL_W) * usize::from(flipctl_app::theme::PANEL_H) * 3
-        );
-        frame
+        let frame = cz_kit::shot::capture();
+        assert!(frame.distinct_in(0, frame.width, 0, frame.height) > 1);
     }
 
     fn idle(passive: fn() -> bool) -> State {

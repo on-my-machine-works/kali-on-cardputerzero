@@ -252,7 +252,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
 
 timing "native helpers"
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."
-for sb in czctl kali-usb-deck cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
+for sb in czctl cz-deck cz-cap cz-sys cz-wardrive-mon cz-timesync cz-mesh-pipe cz-term cz-qr-scan cz-camera-engine cz-unleashed cz-jack-guard ov hev-socks5-tunnel zmx zmx.real; do
     install -m 755 "$PREBUILT_DIR/bin/$sb" "$PAYLOAD/usr/bin/$sb"
     [[ "$sb" == cz-* ]] && ln -sfn "../../bin/$sb" "$PAYLOAD/usr/local/bin/$sb"
 done
@@ -268,6 +268,7 @@ done
 [[ -f "$REPO_ROOT/docs/flipper-zero-unleashed.md" ]] && \
     install -m 644 "$REPO_ROOT/docs/flipper-zero-unleashed.md" "$PAYLOAD/usr/share/doc/cz-unleashed/README.md"
 ln -sfn czctl "$PAYLOAD/usr/bin/flipctl"
+ln -sfn cz-deck "$PAYLOAD/usr/bin/kali-usb-deck"
 ln -sfn cz-term "$PAYLOAD/usr/bin/cz-flipper-term"
 ln -sfn ../../bin/cz-flipper-term "$PAYLOAD/usr/local/bin/"
 for deck_app in cz-nfc cz-subghz cz-wardrive cz-loramon cz-mesh cz-probe cz-radio; do

@@ -51,6 +51,7 @@ esac
 """)
         self.release = root / "work/prebuilt-shell"
         (self.release / "bin/cz-deck").write_text("release")
+        (self.release / "bin/kali-usb-deck").write_text("a program")
         (self.release / "bin/cz-term").write_text("keep")
         (self.release / ".inputs.sha256").write_text("release stamp")
         self.env = dict(os.environ, ROOT=str(root), PREBUILT_SHELL_DIR=str(self.release),
@@ -62,7 +63,7 @@ esac
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
     def test_scope_keeps_other_programs_and_audit_passes(self):
-        for name in ("cz-nfc", "cz-ota", "cz-nfc"):
+        for name in ("cz-nfc", "cz-ota", "kali-usb-deck"):
             self.invoke("--fast", "--only", name)
         self.assertEqual((self.root / "audits").read_text().splitlines(), ["cz-deck", "cz-sys"])
         builds = (self.root / "builds").read_text().splitlines()
@@ -72,9 +73,11 @@ esac
         self.assertFalse((fast / ".inputs.sha256").exists())
         self.assertEqual((fast / "bin/cz-term").read_text(), "keep")
         self.assertEqual((fast / "bin/cz-deck").read_text().strip(), "cz-deck dev-opt")
+        self.assertEqual(os.readlink(fast / "bin/kali-usb-deck"), "cz-deck")
         self.invoke("--only", "cz-deck")
         self.assertEqual((self.release / ".inputs.sha256").read_text(), "release stamp")
         self.assertEqual((self.release / "bin/cz-deck").read_text(), "release")
+        self.assertEqual((self.release / "bin/kali-usb-deck").read_text(), "a program")
 
     def test_reject_unscoped_or_unsafe_input(self):
         for args in (("--only",), ("--only", "../czctl"), ("--only", "czctl", "--only", "cz-term")):
@@ -85,7 +88,7 @@ esac
         self.assertFalse((self.root / "builds").exists())
 
     def test_deploy_only_the_selected_executable(self):
-        self.invoke("mock", "--only", "cz-nfc", "--fast", deploy=True)
+        self.invoke("mock", "--only", "kali-usb-deck", "--fast", deploy=True)
         self.assertEqual((self.root / "sent").read_text().splitlines(), ["_deploy_remote.sh", "files/usr/bin/cz-deck"])
         manifest = (self.root / "manifest").read_text()
         self.assertRegex(manifest, r"^f\t0755\t[a-f0-9]{64}\tusr/bin/cz-deck\n$")

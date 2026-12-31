@@ -28,6 +28,7 @@ cz-loramon = { path = "../cz-loramon" }
 cz-mesh = { path = "../cz-mesh" }
 cz-probe = { path = "../cz-probe" }
 cz-radio = { path = "../cz-radio" }
+kali-usb-deck = { path = "../kali-usb-deck" }
 
 [dev-dependencies]
 cz-cap = { workspace = true }

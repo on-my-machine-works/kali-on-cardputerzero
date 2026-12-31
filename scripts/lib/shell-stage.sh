@@ -1,13 +1,13 @@
 # Map package aliases to the one deployed executable.
 shell_target() {
     case "$1" in
-        czctl|kali-usb-deck|cz-term|cz-deck|cz-cap|cz-wardrive-mon|cz-sys|cz-timesync|cz-mesh-pipe|cz-qr-scan|cz-camera-engine)
+        czctl|cz-term|cz-deck|cz-cap|cz-wardrive-mon|cz-sys|cz-timesync|cz-mesh-pipe|cz-qr-scan|cz-camera-engine)
             echo "$1" ;;
         flipctl) echo czctl ;;
         cz-flipper-term) echo cz-term ;;
         cz-boot-config|cz-flipper-gadget|cz-ota|cz-share|cz-stealth|cz-tunnel|cz-usb-gadget|cz-vault)
             echo cz-sys ;;
-        cz-lookglass|cz-jack|cz-netmap|cz-pktlens|cz-spiflash|cz-camera|cz-wardrive|cz-timesync-ui|cz-nfc|cz-subghz|cz-loramon|cz-mesh|cz-probe|cz-radio)
+        cz-lookglass|cz-jack|cz-netmap|cz-pktlens|cz-spiflash|cz-camera|cz-wardrive|cz-timesync-ui|cz-nfc|cz-subghz|cz-loramon|cz-mesh|cz-probe|cz-radio|kali-usb-deck)
             echo cz-deck ;;
         *) echo "Unknown shell target: $1" >&2; return 1 ;;
     esac

@@ -1,12 +1,12 @@
 # Third-party licenses
 
-The shell binaries (`czctl`, `kali-usb-deck`, and `cz-term`) use the Rust crates
+The shell binaries (`czctl` and `cz-term`) use the Rust crates
 listed below (resolved for `aarch64-unknown-linux-gnu`, including compile-time
 build and macro crates, excluding dev-dependencies). Our own source is
-MIT-licensed, but because `czctl` and `kali-usb-deck` link the
+MIT-licensed, but because `czctl` links the
 [Slint](https://slint.dev) GUI toolkit under the GNU General Public License v3.0
-(we hold no separate Slint license agreement), **those two distributed binaries
-as a whole are licensed under GPL-3.0-only**. `cz-term` does not link Slint and
+(we hold no separate Slint license agreement), **that distributed binary
+as a whole is licensed under GPL-3.0-only**. `cz-term` does not link Slint and
 is `MIT`. All sources remain publicly buildable.
 
 The panel's pixel fonts and icon assets are not crates and are not covered in
@@ -23,7 +23,7 @@ first-party (`MIT`) glyphs as listed in
 This file is generated from `Cargo.lock` by `scripts/gen-third-party-licenses.sh`.
 Do not edit it by hand.
 
-- **MIT License**: 366 crate(s)
+- **MIT License**: 365 crate(s)
 - **Unicode License v3**: 26 crate(s)
 - **ISC License**: 24 crate(s)
 - **BSD 3-Clause "New" or "Revised" License**: 13 crate(s)
@@ -7044,7 +7044,6 @@ Used by:
   * cz-hub 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * cz-term 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * flipctl 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
-  * kali-usb-deck 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * flipctl-app 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * flipper-tokens 0.1.0 (https://github.com/on-my-machine-works/kali-on-cardputerzero)
   * backhand 0.25.3 (https://github.com/wcampbell0x2a/backhand)

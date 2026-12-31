@@ -5,7 +5,6 @@ members = [
     "crates/flipper-ui",
     "crates/flipctl-app",
     "bin/flipctl",
-    "bin/kali-usb-deck",
     "bin/cz-term",
 ]
 

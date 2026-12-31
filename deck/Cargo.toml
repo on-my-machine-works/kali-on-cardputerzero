@@ -35,6 +35,7 @@ members = [
     "apps/cz-mesh",
     "apps/cz-probe",
     "apps/cz-radio",
+    "apps/kali-usb-deck",
     "apps/cz-deck",
 ]
 

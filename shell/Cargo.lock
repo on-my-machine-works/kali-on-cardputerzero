@@ -2480,17 +2480,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kali-usb-deck"
-version = "0.1.0"
-dependencies = [
- "cz-hub",
- "flipctl-app",
- "libc",
- "slint",
- "zbus",
-]
-
-[[package]]
 name = "keyboard-types"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

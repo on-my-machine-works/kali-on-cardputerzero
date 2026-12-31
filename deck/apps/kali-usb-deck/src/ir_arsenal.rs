@@ -835,10 +835,9 @@ mod tests {
         // The same row, once with something to send. The first row is selected.
         let [dimmed, plain] = [vec![], vec![562, 562, 562]].map(|pulses| {
             let signal = IrSignal { pulses, ..IrSignal::unsupported("Mute".into(), "RC5") };
-            let frame = crate::flipctl_pages::shot(self::app(vec![signal]), Default::default());
-            let (r, g, b) = flipctl_app::theme_choice::load().palette().disabled_fg;
-            let (r, g, b) = flipctl_app::pixel::Gray8::from_rgb(r, g, b).to_rgb8();
-            frame.as_chunks::<3>().0.iter().filter(|px| **px == [r, g, b]).count()
+            let frame = crate::shot(self::app(vec![signal]));
+            let dim = flipctl_app::theme_choice::load().palette().disabled_fg;
+            frame.pixels.iter().filter(|px| (px.r, px.g, px.b) == dim).count()
         });
         assert!(dimmed > plain + 20, "the label is dim: {dimmed}, {plain}");
     }
