@@ -140,13 +140,39 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     h.finalize()
 }
 
+pub fn hex(digest: [u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn hash_reader(mut input: impl std::io::Read) -> std::io::Result<([u8; 32], u64)> {
+    let mut hash = Sha256::new();
+    let mut buf = [0; 16 * 1024];
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) => {
+                let bytes = hash.len;
+                return Ok((hash.finalize(), bytes));
+            }
+            Ok(n) => hash.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub fn hash_file(path: &std::path::Path) -> std::io::Result<(String, u64)> {
+    let (digest, bytes) = hash_reader(std::fs::File::open(path)?)?;
+    Ok((hex(digest), bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
 
     #[test]
     fn sha256_of_the_fips_examples() {
@@ -164,11 +190,26 @@ mod tests {
                 "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
             ),
             (
+                &[b'a'; 55],
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            ),
+            (
+                &[b'a'; 56],
+                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+            ),
+            (
+                &[b'a'; 64],
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
                 &[b'a'; 1_000_000],
                 "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
             ),
         ] {
-            assert_eq!(hex(&sha256(data)), want);
+            assert_eq!(hex(sha256(data)), want);
+            let (digest, bytes) = hash_reader(data).unwrap();
+            assert_eq!(hex(digest), want);
+            assert_eq!(bytes, data.len() as u64);
         }
     }
 
