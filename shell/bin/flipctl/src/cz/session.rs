@@ -515,8 +515,8 @@ impl Sha256 {
 
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, &chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -1381,10 +1381,8 @@ fn summarize_mfd_bytes(prefix: &[u8], truncated: bool) -> Option<String> {
     if let Some((name, sectors)) = classic {
         let uid = format_colon_hex(&prefix[..4]);
         let mut blocks = Vec::with_capacity(len / 16);
-        for (idx, chunk) in prefix.chunks_exact(16).enumerate() {
-            let mut b = [0u8; 16];
-            b.copy_from_slice(chunk);
-            blocks.push((idx, b, true));
+        for (idx, &chunk) in prefix.as_chunks::<16>().0.iter().enumerate() {
+            blocks.push((idx, chunk, true));
         }
         let mut parts = vec![format!("{name} UID {uid}"), format!("{sectors}/{sectors} sectors")];
         if let Some((cnt, kind)) = extract_mfc_mad_ndef(&blocks) {
@@ -1408,8 +1406,8 @@ fn summarize_mfd_bytes(prefix: &[u8], truncated: bool) -> Option<String> {
     let uid = [prefix[0], prefix[1], prefix[2], prefix[4], prefix[5], prefix[6], prefix[7]];
     let total_pages = len / 4;
     let mut pages = Vec::with_capacity(total_pages);
-    for (idx, chunk) in prefix.chunks_exact(4).enumerate() {
-        pages.push((idx, [chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for (idx, &chunk) in prefix.as_chunks::<4>().0.iter().enumerate() {
+        pages.push((idx, chunk));
     }
     let mut parts =
         vec![format!("{tag_kind} UID {}", format_colon_hex(&uid)), format!("{total_pages}p")];
@@ -1803,7 +1801,7 @@ fn ingest_loramon_frame_obj(
     if !found_sender && (sync == Some(0x12) || kind == "MCORE") {
         if let Some(hex) = obj.get("payload_hex").and_then(|v| v.as_str()) {
             if hex.len() >= 4 {
-                mix.senders.insert(format!("mc:{}", &hex[2..4].to_ascii_lowercase()));
+                mix.senders.insert(format!("mc:{}", hex[2..4].to_ascii_lowercase()));
             }
         }
     }

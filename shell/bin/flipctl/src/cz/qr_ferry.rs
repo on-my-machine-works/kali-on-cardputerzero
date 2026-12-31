@@ -1139,8 +1139,8 @@ mod tests {
         let mut header = [0u32; 5];
         for code in codes {
             let bytes = base64_bytes(code);
-            for (n, four) in header.iter_mut().zip(bytes.chunks_exact(4)) {
-                *n = u32::from_le_bytes(four.try_into().unwrap());
+            for (n, &four) in header.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *n = u32::from_le_bytes(four);
             }
             assert_eq!(header[0], 1);
             parts.insert(header[1], bytes[20..].to_vec());
