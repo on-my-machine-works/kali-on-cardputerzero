@@ -1,3 +1,5 @@
+#![cfg(feature = "gui")]
+
 use std::fs;
 
 use cz_kit::keys::DeckKey;

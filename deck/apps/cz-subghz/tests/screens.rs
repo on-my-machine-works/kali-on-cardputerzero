@@ -1,3 +1,5 @@
+#![cfg(feature = "gui")]
+
 use std::fs;
 use std::time::Duration;
 

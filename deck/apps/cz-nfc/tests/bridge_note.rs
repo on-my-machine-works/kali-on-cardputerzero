@@ -1,4 +1,5 @@
 //! The `active-PID` note of the bridge: czctl does not freeze the app while it is there.
+#![cfg(feature = "gui")]
 
 use std::fs;
 use std::os::fd::AsRawFd;

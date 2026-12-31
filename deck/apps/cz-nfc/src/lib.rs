@@ -2,17 +2,19 @@
 use std::cell::RefCell;
 #[cfg(feature = "gui")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "gui")]
 use std::thread;
+#[cfg(feature = "gui")]
 use std::time::Duration;
 
 #[cfg(feature = "gui")]
 use cz_cap::{
-    app_hidden, check_preflight, check_preflight_until, loot,
+    app_hidden, check_preflight, check_preflight_until, emulate, loot,
     mfc_keyring::{LoadedKeyring, MfcKeyStore},
     passive_preflight, set_app_background_active, BackgroundWork, ExpectedHardware, StorageMode,
     Worker, EXIT_WAIT,
 };
-use cz_cap::{emulate, exit_code_for_msg, passive_enabled};
+use cz_cap::{exit_code_for_msg, passive_enabled};
 #[cfg(feature = "gui")]
 use cz_hub::Hub;
 #[cfg(feature = "gui")]
