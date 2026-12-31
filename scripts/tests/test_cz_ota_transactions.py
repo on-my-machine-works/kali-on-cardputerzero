@@ -195,6 +195,33 @@ exec "$CZ_OTA" "$last" """,
         self.assertEqual(stat.S_IMODE(rolled.st_mode), 0o700)
         self.assertEqual(rolled.st_gid, drifted_gid)
 
+    def test_a_program_becomes_a_link_and_a_rollback_brings_it_back(self):
+        old = {
+            "usr/bin/cz-deck": (b"deck 1\n", 0o755),
+            "usr/bin/kali-usb-deck": (b"\x7fELF usb deck\n" * 5000, 0o755),
+            "etc/cz-release": b'CZ_VERSION="v1.0"\nCZ_BUILD_NUM="100"\n',
+        }
+        new = {
+            "usr/bin/cz-deck": (b"deck 2\n", 0o755),
+            "etc/cz-release": b'CZ_VERSION="v1.1"\nCZ_BUILD_NUM="101"\n',
+        }
+        for full in (False, True):
+            with self.subTest(full=full):
+                self.device.install(old, full=full)
+                before = self.device.snapshot()
+                deck, usb = (self.root / "usr/bin" / name for name in ("cz-deck", "kali-usb-deck"))
+                self.assertFalse(usb.is_symlink())
+
+                self.device.install(new, {"usr/bin/kali-usb-deck": "cz-deck"}, full=full)
+                self.assertEqual(os.readlink(usb), "cz-deck")
+                self.assertEqual((deck.read_bytes(), usb.read_bytes()), (b"deck 2\n", b"deck 2\n"))
+                self.assertFalse(deck.is_symlink())
+
+                self.device.ok("rollback")
+                self.assertEqual(self.device.snapshot(), before)
+                self.assertTrue(stat.S_ISREG(usb.lstat().st_mode))
+                self.assertEqual(stat.S_IMODE(usb.lstat().st_mode), 0o755)
+
     def test_nofollow_rejects_symlinked_parent_and_plan_to_commit_toctou_swap(self):
         files = {
             "usr/share/sub/data.txt": (b"safe-v1\n", 0o644),
