@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cz-os = { workspace = true }
 cz-kit = { workspace = true, features = ["hub", "window"] }
 cz-hub = { workspace = true }
 cz-cap = { workspace = true }
@@ -16,7 +17,6 @@ cz-runner = { workspace = true }
 slint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 
 [dev-dependencies]
 cz-kit = { workspace = true, features = ["shot", "hub"] }

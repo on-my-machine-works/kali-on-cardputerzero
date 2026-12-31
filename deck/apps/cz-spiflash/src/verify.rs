@@ -1,11 +1,10 @@
 //! Dual-read SHA-256 verification for SPI flash dumps.
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+pub use cz_os::sha256::hash_file as sha256_file;
 
 /// Result of hashing two sequential flash reads (`read1.bin` and `read2.bin`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -33,29 +32,6 @@ impl DualReadReport {
             "MISMATCH: CHECK CLIP"
         }
     }
-}
-
-/// Compute lowercase hex SHA-256 and byte length of `path`.
-pub fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total += n as u64;
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    Ok((hex, total))
 }
 
 /// Hash both dump files and compare sizes and SHA-256 digests.
