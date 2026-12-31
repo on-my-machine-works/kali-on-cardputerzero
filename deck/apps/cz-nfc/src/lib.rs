@@ -23,6 +23,7 @@ use slint::ComponentHandle;
 
 pub mod an10833;
 pub mod flipper_nfc;
+pub mod mfc_diff;
 #[cfg(feature = "gui")]
 pub mod mfc_inspect;
 pub mod st25;

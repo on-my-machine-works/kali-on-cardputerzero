@@ -21,6 +21,16 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
         View::ReadWait => "Pause",
         View::TagSummary | View::Raw | View::MfcSectors | View::Qr => "Save",
         View::Keyring => "Add Key",
+        View::MfcDiffPick => "Compare",
+        View::MfcDiff => app
+            .inspect(|m| {
+                if m.diff_report.as_ref().is_some_and(|r| !r.diffs.is_empty()) {
+                    "Inspect"
+                } else {
+                    ""
+                }
+            })
+            .unwrap(),
         View::Saved => "Open",
         View::Emulate | View::Bridge => "Stop",
         View::Help => "",

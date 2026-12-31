@@ -20,6 +20,7 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 
 use crate::an10833::{format_hex_spaced, NfcProtocol, NfcTag};
+use crate::mfc_diff::{diff_mfc_dumps, inspect_mfc_diff_popup, tag_diff_label, MfcDiffReport};
 use crate::mfc_inspect::{
     build_mfc_sector_rows, inspect_mfc_mad_popup, inspect_mfc_sector_popup,
     inspect_mfc_security_or_hygiene_popup, raw_block_annotation, SECTOR_KEY_W,
@@ -35,6 +36,7 @@ const EMUL_ROWS: usize = 7;
 const HOME_COLS: &[Col] = &[("Action", 6, 300, false)];
 const SAVED_COLS: &[Col] = &[("Saved Tag", 6, 238, false)];
 const KEYRING_COLS: &[Col] = &[("Known Key", 6, 244, false)];
+const DIFF_PICK_COLS: &[Col] = &[("Baseline Dump", 6, 240, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -48,6 +50,8 @@ pub enum View {
     Raw,
     MfcSectors,
     Keyring,
+    MfcDiffPick,
+    MfcDiff,
     Qr,
     Help,
 }
@@ -486,6 +490,8 @@ pub struct Model {
     pub emul_type4: bool,
     pub keyring: LoadedKeyring,
     pub pending_input: Option<InputField>,
+    pub diff_target: Option<NfcTag>,
+    pub diff_report: Option<MfcDiffReport>,
     pub loot: Option<LootDir>,
     pub toast: String,
     pub logs: VecDeque<String>,
@@ -498,6 +504,8 @@ pub struct Model {
     pub raw_nav: ListNav,
     pub sector_nav: ListNav,
     pub keyring_nav: ListNav,
+    pub diff_pick_nav: ListNav,
+    pub diff_nav: ListNav,
     pub help_nav: ListNav,
     pub pre_nav: ListNav,
 }
@@ -505,7 +513,7 @@ pub struct Model {
 impl Model {
     pub fn new(demo: bool, preflight: PreflightCheck, loot: Option<LootDir>) -> Self {
         let mut home_nav = ListNav::table();
-        home_nav.set_len(5);
+        home_nav.set_len(6);
         let mut read_nav = ListNav::detail();
         read_nav.set_len(3);
         let mut pre_nav = ListNav::detail();
@@ -544,6 +552,8 @@ impl Model {
             emul_type4: false,
             keyring: LoadedKeyring::default(),
             pending_input: None,
+            diff_target: None,
+            diff_report: None,
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
@@ -556,6 +566,8 @@ impl Model {
             raw_nav: ListNav::detail(),
             sector_nav: ListNav::detail(),
             keyring_nav: ListNav::table(),
+            diff_pick_nav: ListNav::table(),
+            diff_nav: ListNav::detail(),
             help_nav,
             pre_nav,
         }
@@ -914,6 +926,99 @@ impl Model {
         vec![Effect::ReloadKeyring]
     }
 
+    fn default_mfc_target(&self) -> Option<NfcTag> {
+        self.selected_tag
+            .as_ref()
+            .filter(|t| MfcSize::detect(t).is_some() && !t.mfc_blocks.is_empty())
+            .cloned()
+            .or_else(|| {
+                self.read_tags
+                    .iter()
+                    .find(|t| MfcSize::detect(t).is_some() && !t.mfc_blocks.is_empty())
+                    .cloned()
+            })
+            .or_else(|| {
+                self.vault_tags
+                    .iter()
+                    .find(|t| MfcSize::detect(t).is_some() && !t.mfc_blocks.is_empty())
+                    .cloned()
+            })
+    }
+
+    pub fn diff_candidates(&self) -> Vec<NfcTag> {
+        let mut out = Vec::new();
+        let target_src = self
+            .diff_target
+            .as_ref()
+            .and_then(|t| t.source_file.as_deref());
+        let total_mfc_saved = self
+            .vault_tags
+            .iter()
+            .filter(|t| MfcSize::detect(t).is_some() && !t.mfc_blocks.is_empty())
+            .count();
+
+        for t in &self.vault_tags {
+            if MfcSize::detect(t).is_none() || t.mfc_blocks.is_empty() {
+                continue;
+            }
+            if total_mfc_saved > 1
+                && target_src.is_some()
+                && t.source_file.as_deref() == target_src
+            {
+                continue;
+            }
+            out.push(t.clone());
+        }
+        for t in &self.read_tags {
+            if MfcSize::detect(t).is_some()
+                && !t.mfc_blocks.is_empty()
+                && target_src.is_some()
+            {
+                out.push(t.clone());
+            }
+        }
+        out
+    }
+
+    fn open_diff_picker(&mut self, target: Option<NfcTag>) -> Vec<Effect> {
+        let Some(tgt) = target.or_else(|| self.default_mfc_target()) else {
+            self.toast = "Read or save an M1 dump first".into();
+            return Vec::new();
+        };
+        if MfcSize::detect(&tgt).is_none() || tgt.mfc_blocks.is_empty() {
+            self.toast = "Need captured M1 blocks".into();
+            return Vec::new();
+        }
+        self.diff_target = Some(tgt);
+        let cands = self.diff_candidates();
+        self.diff_pick_nav.set_len(cands.len());
+        self.diff_pick_nav.select(0);
+        if self.stack.current() != View::MfcDiffPick {
+            self.stack.push(View::MfcDiffPick);
+        }
+        vec![Effect::ReloadVault]
+    }
+
+    fn run_selected_diff(&mut self) {
+        let cands = self.diff_candidates();
+        let (Some(base), Some(target)) = (
+            cands.get(self.diff_pick_nav.sel),
+            self.diff_target.as_ref(),
+        ) else {
+            self.toast = "Save an M1 dump to compare".into();
+            return;
+        };
+        if let Err(e) = diff_mfc_dumps(base, target).map(|rep| {
+            let rows_len = rep.diffs.len().max(1) + usize::from(rep.skipped_locked_sectors > 0);
+            self.diff_nav.set_len(rows_len);
+            self.diff_nav.select(0);
+            self.diff_report = Some(rep);
+            self.stack.push(View::MfcDiff);
+        }) {
+            self.toast = e.to_string();
+        }
+    }
+
     fn open_raw(&mut self, tag: NfcTag) {
         self.selected_tag = Some(tag);
         let len = self.raw_rows().0.len();
@@ -1128,7 +1233,8 @@ impl Model {
             }
             2 => self.quick_emulate(),
             3 => self.start_bridge(),
-            _ => self.open_keyring(),
+            4 => self.open_keyring(),
+            _ => self.open_diff_picker(None),
         }
     }
 
@@ -1296,6 +1402,18 @@ impl Model {
                         Vec::new()
                     }
                 }
+                DeckKey::Soft(3) => {
+                    if let Some(tag) = self
+                        .vault_tags
+                        .get(self.saved_nav.sel)
+                        .filter(|t| MfcSize::detect(t).is_some() && !t.mfc_blocks.is_empty())
+                        .cloned()
+                    {
+                        self.open_diff_picker(Some(tag))
+                    } else {
+                        Vec::new()
+                    }
+                }
                 _ => Vec::new(),
             },
             View::Emulate => match key {
@@ -1408,6 +1526,7 @@ impl Model {
                     Vec::new()
                 }
                 DeckKey::Soft(1) => self.open_keyring(),
+                DeckKey::Soft(2) => self.open_diff_picker(self.selected_tag.clone()),
                 DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
@@ -1443,6 +1562,30 @@ impl Model {
                     }
                 }
                 k if self.keyring_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::MfcDiffPick => match key {
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    self.run_selected_diff();
+                    Vec::new()
+                }
+                k if self.diff_pick_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::MfcDiff => match key {
+                DeckKey::Enter | DeckKey::Soft(4) => {
+                    if let Some(rep) = &self.diff_report {
+                        if let Some(diff) = rep.diffs.get(self.diff_nav.sel) {
+                            self.popup = Some(inspect_mfc_diff_popup(
+                                &rep.old_label,
+                                &rep.new_label,
+                                diff,
+                            ));
+                        }
+                    }
+                    Vec::new()
+                }
+                k if self.diff_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Qr => match key {
@@ -1560,6 +1703,7 @@ impl Model {
                         if self.bridging { "[ON]" } else { "" },
                     ),
                     ("M1 Keyring", keys_sub.as_str(), ""),
+                    ("M1 Dump Diff", "Compare MIFARE Classic dumps", ""),
                 ];
                 let table = Table::windowed(HOME_COLS, &self.home_nav, |i| {
                     let (title, sub, badge) = rows[i];
@@ -1680,7 +1824,7 @@ impl Model {
                         if MfcSize::detect(t).is_some() {
                             rows.insert(
                                 4,
-                                Kv::new("Inspect", "Enter: Sectors, Access & MAD")
+                                Kv::new("Inspect", "Enter: Sectors, Access, MAD & Diff")
                                     .tone(Tone::Accent),
                             );
                         }
@@ -1724,6 +1868,10 @@ impl Model {
                 .header(format!("Saved Badges ({})", self.vault_tags.len()))
                 .badge(252, 58)
                 .empty("No saved tags yet");
+                let diff_ok = self
+                    .vault_tags
+                    .get(self.saved_nav.sel)
+                    .is_some_and(|t| MfcSize::detect(t).is_some() && !t.mfc_blocks.is_empty());
                 Screen {
                     title: "Saved Tags".into(),
                     chips,
@@ -1735,7 +1883,11 @@ impl Model {
                                 .get(self.saved_nav.sel)
                                 .is_some_and(NfcTag::emulatable),
                         ),
-                        Softkey::none(),
+                        if diff_ok {
+                            Softkey::new("Diff")
+                        } else {
+                            Softkey::none()
+                        },
                         Softkey::new("Open").enabled(!self.vault_tags.is_empty()),
                     ],
                     toast: self.toast.clone(),
@@ -1895,7 +2047,7 @@ impl Model {
                     softkeys: vec![
                         close,
                         Softkey::new("Keys"),
-                        Softkey::none(),
+                        Softkey::new("Diff"),
                         Softkey::none(),
                         Softkey::new("Save").enabled(self.selected_tag.is_some()),
                     ],
@@ -1945,6 +2097,119 @@ impl Model {
                     ],
                     toast: self.toast.clone(),
                     body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::MfcDiffPick => {
+                let cands = self.diff_candidates();
+                let mut nav = self.diff_pick_nav;
+                nav.set_len(cands.len());
+                let tgt_size = self.diff_target.as_ref().and_then(MfcSize::detect);
+                let header = match &self.diff_target {
+                    Some(t) => fit_px(&format!("Target: {}", tag_diff_label(t)), 304),
+                    None => "Select Baseline M1 Dump".into(),
+                };
+                let table = Table::windowed(DIFF_PICK_COLS, &nav, |i| {
+                    let c = &cands[i];
+                    let c_size = MfcSize::detect(c);
+                    let same_geom = c_size == tgt_size && c_size.is_some();
+                    let badge = match c_size {
+                        Some(sz) if same_geom => format!("[{}]", sz.short_label()),
+                        Some(sz) => format!("[{}!]", sz.short_label()),
+                        None => "[?]".into(),
+                    };
+                    let row = Row::new([fit_px(&tag_diff_label(c), 234)]).badge(
+                        badge,
+                        if same_geom { Tone::Ok } else { Tone::Warn },
+                    );
+                    if same_geom {
+                        row.sub(format!(
+                            "UID {} ({}/{} sec)",
+                            plain_uid(c),
+                            c.sectors_read,
+                            c.sectors_total
+                        ))
+                    } else {
+                        row.sub(format!("UID {} (size mismatch)", plain_uid(c)))
+                            .tone(Tone::Dim)
+                    }
+                })
+                .header(header)
+                .badge(252, 58)
+                .empty("No saved M1 dumps to compare");
+                Screen {
+                    title: "Diff Baseline".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Compare").enabled(!cands.is_empty()),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::MfcDiff => {
+                let mut items = Vec::new();
+                let mut heading = "M1 Dump Diff".to_string();
+                let mut has_diffs = false;
+                if let Some(rep) = &self.diff_report {
+                    heading = fit_px(&rep.summary(), 304);
+                    has_diffs = !rep.diffs.is_empty();
+                    if rep.diffs.is_empty() {
+                        items.push(
+                            Kv::new("Result", "All readable blocks match").tone(Tone::Ok),
+                        );
+                    } else {
+                        for d in &rep.diffs {
+                            let tone = if d.value_delta.is_some() {
+                                Tone::Accent
+                            } else if d.is_trailer {
+                                Tone::Warn
+                            } else {
+                                Tone::Fg
+                            };
+                            items.push(
+                                Kv::new(d.row_key(), fit_px(&d.row_value(), 236)).tone(tone),
+                            );
+                        }
+                    }
+                    if rep.skipped_locked_sectors > 0 {
+                        items.push(
+                            Kv::new(
+                                "Skipped",
+                                format!(
+                                    "{} locked sec ({} unknown blks)",
+                                    rep.skipped_locked_sectors, rep.skipped_unknown_blocks
+                                ),
+                            )
+                            .tone(Tone::Warn),
+                        );
+                    }
+                }
+                let mut nav = self.diff_nav;
+                nav.set_len(items.len());
+                Screen {
+                    title: "M1 Diff".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        if has_diffs {
+                            Softkey::new("Inspect")
+                        } else {
+                            Softkey::none()
+                        },
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed(heading, &nav, &items).key_w(RAW_KEY_W),
+                    ),
                     ..Default::default()
                 }
             }
@@ -2858,7 +3123,9 @@ mod tests {
     }
 
     #[test]
-    fn keyring_keyboard_input_masks_keys_and_rejects_duplicates() {
+    fn keyring_keyboard_input_and_m1_dump_diff_workflow() {
+        use cz_cap::mfc_codec::encode_mfc_value_block;
+
         let mut m = ready_model();
         m.home_nav.select(4);
         assert_eq!(m.on_key(DeckKey::Enter), vec![Effect::ReloadKeyring]);
@@ -2883,5 +3150,46 @@ mod tests {
         let kr_txt = m.render().text();
         assert!(kr_txt.contains("********2468") && !kr_txt.contains("13579B"), "{kr_txt}");
         assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::DeleteUserKey(0)]);
+
+        let mut base = crate::mock_tags()[1].clone();
+        base.source_file = Some("before.nfc".into());
+        base.mfc_blocks[4] = MfcBlock::known(encode_mfc_value_block(500, 4));
+        let mut updated = base.clone();
+        updated.source_file = None;
+        updated.mfc_blocks[4] = MfcBlock::known(encode_mfc_value_block(465, 4));
+        updated.mfc_blocks[8] = MfcBlock::UNKNOWN;
+        updated.mfc_blocks[9] = MfcBlock::UNKNOWN;
+        updated.mfc_blocks[10] = MfcBlock::UNKNOWN;
+        updated.mfc_blocks[11] = MfcBlock::UNKNOWN;
+
+        m.stack.reset(View::Home);
+        m.set_vault_tags(vec![base]);
+        m.open_mfc_sectors(updated);
+        assert_eq!(m.view(), View::MfcSectors);
+        assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::ReloadVault]);
+        assert_eq!(m.view(), View::MfcDiffPick);
+        assert!(m.render().text().contains("before.nfc"));
+
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert_eq!(m.view(), View::MfcDiff);
+        let diff_txt = m.render().text();
+        assert!(
+            diff_txt.contains("1 blocks differ across 1 sectors (1 locked skipped)"),
+            "{diff_txt}"
+        );
+        assert!(diff_txt.contains("Val 500 -> 465 (-35)"), "{diff_txt}");
+
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        let popup_txt: String = m
+            .popup
+            .take()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(popup_txt.contains("Value: 500 -> 465 (delta -35)"), "{popup_txt}");
+        assert!(popup_txt.contains("Old (before.nfc):") && popup_txt.contains("New (Live"), "{popup_txt}");
     }
 }
