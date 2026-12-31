@@ -26,7 +26,7 @@ use slint::ComponentHandle;
 
 use state::{ChatMessage, Effect, MeshNode, Model, View, TITLE};
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 #[derive(Serialize)]
 pub struct MeshStatus {
@@ -358,7 +358,7 @@ impl Inner {
             self.update_status(|s| s.unread = 0);
         }
         let screen = self.model.render();
-        cz_kit::apply_screen!(&ui, &screen);
+        ui.apply_screen(&screen);
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
             self.toast_timer
                 .start(slint::TimerMode::SingleShot, Duration::from_secs(2), || {

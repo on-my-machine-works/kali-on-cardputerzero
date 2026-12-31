@@ -44,7 +44,7 @@ use state::{Effect, Model, TITLE};
 pub const APP: &str = "cz-nfc";
 
 #[cfg(feature = "gui")]
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 #[derive(Serialize)]
 pub struct NfcProbeReport {
@@ -347,7 +347,7 @@ mod gui {
                 return;
             };
             let screen = self.model.render();
-            cz_kit::apply_screen!(&ui, &screen);
+            ui.apply_screen(&screen);
             if !screen.toast.is_empty() && screen.toast != self.shown_toast {
                 self.toast_timer.start(
                     slint::TimerMode::SingleShot,
