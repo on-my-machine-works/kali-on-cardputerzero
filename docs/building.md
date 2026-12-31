@@ -27,7 +27,8 @@ sudo M5_UPDATE_MODE=locked ./build.sh
 ```
 
 The AppImage reader in `czctl` uses the target system's `libzstd.so.1`.
-Cross builds look for `libzstd.pc` in the ARM64 multiarch directory by default.
+The shell build checks this dependency with `readelf`. Cross builds look for
+`libzstd.pc` in the ARM64 multiarch directory by default.
 
 ## Flash, Pre-Seed SSH Key, or Deploy Live Over SSH
 

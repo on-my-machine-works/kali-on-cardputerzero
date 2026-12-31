@@ -371,6 +371,13 @@ for BIN in "${AUDIT_BINS[@]}"; do
     fi
 done
 
+if [[ -z "$ONLY" || "$ONLY" == czctl ]]; then
+    if ! "$READELF_ARM" -d "$SHELL_SRC/target/$BIN_SUBDIR/flipctl" | grep -F '[libzstd.so.1]' >/dev/null; then
+        echo "ERROR: czctl must link the target system libzstd.so.1" >&2
+        exit 1
+    fi
+fi
+
 audit_binaries
 timing "ARMv8.0 audit"
 

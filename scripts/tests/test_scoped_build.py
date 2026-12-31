@@ -149,6 +149,10 @@ case "$*" in
     *) exit 1 ;;
 esac
 """)
+        executable(self.root / "tools/readelf", "echo 'Shared library: [libc.so.6]'")
+        self.invoke("--only", "flipctl", "--fast", success=False)
+        self.assertFalse((self.root / "work/prebuilt-shell-fast/bin/czctl").exists())
+        executable(self.root / "tools/readelf", "echo 'Shared library: [libzstd.so.1]'")
         self.invoke("mock", "--only", "flipctl", "--fast", deploy=True)
         fast_remote = self.root / "work/prebuilt-shell-fast/share/czctl/assets/remote"
         self.assertFalse((fast_remote / "mod.rs").exists())
