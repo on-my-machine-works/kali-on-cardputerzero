@@ -62,6 +62,8 @@ if [[ "$HOST_ARCH" != "aarch64" ]]; then
     READELF_ARM="aarch64-linux-gnu-readelf"
     STRIP_ARM="aarch64-linux-gnu-strip"
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
+    export PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu="${PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu:-/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig}"
+    export PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu=1
     export CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc"
     export CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++"
 fi
@@ -190,7 +192,7 @@ for package in cz-deck cz-cap cz-timesync cz-mesh-pipe; do
     fi
 done
 if (( ${#shell_packages[@]} )); then
-    (cd "$SHELL_SRC" && cargo "${CARGO_ARGS[@]}" "${shell_packages[@]}")
+    (cd "$SHELL_SRC" && ZSTD_SYS_USE_PKG_CONFIG=1 cargo "${CARGO_ARGS[@]}" "${shell_packages[@]}")
 fi
 if (( ${#deck_packages[@]} )); then
     (cd "$DECK_SRC" && cargo "${CARGO_ARGS[@]}" "${deck_packages[@]}")

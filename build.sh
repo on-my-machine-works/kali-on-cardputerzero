@@ -244,6 +244,7 @@ stage_check() {
                objdump readelf cargo rustc pkg-config)
     local missing=()
     for c in "${req[@]}"; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
+    pkg-config --exists libzstd || missing+=("libzstd-dev")
     if ! command -v mmdebstrap >/dev/null 2>&1 && ! command -v debootstrap >/dev/null 2>&1; then
         missing+=("mmdebstrap/debootstrap")
     fi
@@ -257,7 +258,7 @@ stage_check() {
     if [[ ${#missing[@]} -ne 0 ]]; then
         err "Missing host tools: ${missing[*]}
 Install on Debian/Ubuntu/Kali with:
-  sudo apt update && sudo apt install -y parted dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils dpkg curl git ca-certificates device-tree-compiler python3 mmdebstrap debootstrap zerofree pkg-config libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev libfontconfig1-dev cargo rustc$( [[ "$HOST_ARCH" != "aarch64" ]] && printf ' qemu-user-static binfmt-support arch-test gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu' )"
+  sudo apt update && sudo apt install -y parted dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils dpkg curl git ca-certificates device-tree-compiler python3 mmdebstrap debootstrap zerofree pkg-config libzstd-dev libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev libfontconfig1-dev cargo rustc$( [[ "$HOST_ARCH" != "aarch64" ]] && printf ' qemu-user-static binfmt-support arch-test gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu' )"
     fi
 
     # Build Cortex-A53 czctl shell & Wayland apps as invoking user before entering root stages

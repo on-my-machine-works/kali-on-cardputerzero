@@ -20,7 +20,7 @@ wayland = [
 ]
 slint = ["dep:slint", "dep:i-slint-common"]
 screens = ["slint", "dep:slint-build"]
-bundle = ["dep:backhand"]
+bundle = ["dep:backhand", "dep:zstd-sys"]
 tui = []
 modem = []
 gpu = []
@@ -51,6 +51,13 @@ optional = true
 version = "1.17"
 default-features = false
 features = ["compat-1-2", "renderer-software", "std", "unsafe-single-threaded"]
+optional = true
+
+# Use the distribution library for backhand's SquashFS decoder.
+[dependencies.zstd-sys]
+version = "2.1"
+default-features = false
+features = ["pkg-config"]
 optional = true
 
 [dependencies.backhand]

@@ -8,11 +8,13 @@ Building follows the [Kali custom Raspberry Pi image](https://www.kali.org/docs/
 sudo apt update && sudo apt install -y \
   parted dosfstools e2fsprogs util-linux rsync xz-utils zstd binutils lld \
   dpkg curl git ca-certificates device-tree-compiler python3 mmdebstrap debootstrap \
-  zerofree build-essential pkg-config ninja-build python3-venv cargo rustc \
+  zerofree build-essential pkg-config libzstd-dev ninja-build python3-venv cargo rustc \
   libglib2.0-dev libpixman-1-dev zlib1g-dev \
   libudev-dev libdrm-dev libgbm-dev libwayland-dev libxkbcommon-dev libfontconfig1-dev
 
-# Only needed when cross-building on x86_64:
+# For an x86_64 cross-build, enable arm64 package sources first.
+sudo dpkg --add-architecture arm64
+sudo apt update && sudo apt install -y libzstd-dev:arm64
 sudo apt install -y qemu-user-static binfmt-support arch-test \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu
 rustup target add aarch64-unknown-linux-gnu   # if using rustup
@@ -23,6 +25,9 @@ sudo ./build.sh
 # Optional: build from upstream.lock.json only, as the release workflow does, without looking for newer M5 packages:
 sudo M5_UPDATE_MODE=locked ./build.sh
 ```
+
+The AppImage reader in `czctl` uses the target system's `libzstd.so.1`.
+Cross builds look for `libzstd.pc` in the ARM64 multiarch directory by default.
 
 ## Flash, Pre-Seed SSH Key, or Deploy Live Over SSH
 
