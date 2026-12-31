@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use cz_cap::emulate::{as_type4, memory_text, padded, Mode, Stats};
 use cz_cap::loot::{LootDir, StorageMode};
+use cz_cap::mfc_codec::MfcSize;
 use cz_cap::nfc_deep::ReadProgress;
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
@@ -16,6 +17,10 @@ use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, InspectPopup, Screen, Table};
 
 use crate::an10833::{format_hex_spaced, NfcProtocol, NfcTag};
+use crate::mfc_inspect::{
+    build_mfc_sector_rows, inspect_mfc_mad_popup, inspect_mfc_sector_popup,
+    inspect_mfc_security_or_hygiene_popup, raw_block_annotation, SECTOR_KEY_W,
+};
 
 pub const APP: &str = "cz-nfc";
 pub const TITLE: &str = "NFC";
@@ -37,6 +42,7 @@ pub enum View {
     Emulate,
     Bridge,
     Raw,
+    MfcSectors,
     Qr,
     Help,
 }
@@ -411,8 +417,7 @@ pub fn plain_card_title(tag: &NfcTag) -> String {
 
 /// What the inspect window shows for a row of the raw view that does not have it all.
 enum Whole<'a> {
-    /// Bytes, with a bit for each one that is known.
-    Block(&'a [u8; 16], u16),
+    Block(usize, &'a [u8; 16], u16),
     Bytes(&'a [u8]),
     /// The memory from this page.
     Memory(usize),
@@ -470,6 +475,7 @@ pub struct Model {
     pub emul_nav: ListNav,
     pub bridge_nav: ListNav,
     pub raw_nav: ListNav,
+    pub sector_nav: ListNav,
     pub help_nav: ListNav,
     pub pre_nav: ListNav,
 }
@@ -524,6 +530,7 @@ impl Model {
             emul_nav: ListNav::detail(),
             bridge_nav,
             raw_nav: ListNav::detail(),
+            sector_nav: ListNav::detail(),
             help_nav,
             pre_nav,
         }
@@ -661,7 +668,8 @@ impl Model {
     }
 
     fn select_tag(&mut self, tag: NfcTag) {
-        self.summary_nav.set_len(6 + data_row(&tag).iter().len());
+        let extra = data_row(&tag).iter().len() + usize::from(MfcSize::detect(&tag).is_some());
+        self.summary_nav.set_len(6 + extra);
         self.summary_nav.select(0);
         self.selected_tag = Some(tag);
         self.record_idx = 0;
@@ -738,7 +746,7 @@ impl Model {
                 items.push(Kv::new(format!("Page {idx:03}"), format_hex_spaced(page)));
             }
             for (idx, blk) in t.mfc_blocks.iter().enumerate() {
-                whole.push((items.len(), Whole::Block(&blk.data, blk.known_mask)));
+                whole.push((items.len(), Whole::Block(idx, &blk.data, blk.known_mask)));
                 items.push(Kv::new(format!("Blk {idx:03}"), blk.format_hex()));
             }
             if t.pages.is_empty() && t.mfc_blocks.is_empty() && !t.ndef_raw.is_empty() {
@@ -767,9 +775,18 @@ impl Model {
         };
         let kv = &items[at];
         Some(match whole {
-            Whole::Block(data, mask) => {
+            Whole::Block(idx, data, mask) => {
                 let known: [bool; 16] = std::array::from_fn(|i| mask >> i & 1 == 1);
-                InspectPopup::bytes_masked(kv.key.as_str(), data, &known)
+                let popup = InspectPopup::bytes_masked(kv.key.as_str(), data, &known);
+                if let Some(note) = tag
+                    .mfc_blocks
+                    .get(idx)
+                    .and_then(|blk| raw_block_annotation(tag, idx, blk))
+                {
+                    popup.and_text(&note)
+                } else {
+                    popup
+                }
             }
             Whole::Bytes(all) => {
                 let name = if kv.key.starts_with("Sig") { "Signature" } else { "NDEF Message" };
@@ -800,8 +817,28 @@ impl Model {
                 };
                 Some(InspectPopup::text("Content", &text).and_bytes(&tag.ndef_raw, &[]))
             }
-            3 => Some(InspectPopup::text("Security", &tag_security(tag))),
+            3 => {
+                if MfcSize::detect(tag).is_some() {
+                    Some(inspect_mfc_security_or_hygiene_popup("Security", tag))
+                } else {
+                    Some(InspectPopup::text("Security", &tag_security(tag)))
+                }
+            }
             _ => None,
+        }
+    }
+
+    fn open_mfc_sectors(&mut self, tag: NfcTag) {
+        if MfcSize::detect(&tag).is_none() {
+            self.toast = "MIFARE Classic only".into();
+            return;
+        }
+        let rows = build_mfc_sector_rows(&tag);
+        self.sector_nav.set_len(rows.len());
+        self.sector_nav.select(0);
+        self.selected_tag = Some(tag);
+        if self.stack.current() != View::MfcSectors {
+            self.stack.push(View::MfcSectors);
         }
     }
 
@@ -1104,6 +1141,17 @@ impl Model {
             View::TagSummary => match key {
                 DeckKey::Soft(1) => self.start_read(),
                 DeckKey::Enter => {
+                    let is_m1_inspect_row = self.summary_nav.sel == 4
+                        && self
+                            .selected_tag
+                            .as_ref()
+                            .is_some_and(|t| MfcSize::detect(t).is_some());
+                    if is_m1_inspect_row {
+                        if let Some(tag) = self.selected_tag.clone() {
+                            self.open_mfc_sectors(tag);
+                        }
+                        return Vec::new();
+                    }
                     self.popup = self.inspect_summary();
                     if self.popup.is_none() && self.selected_tag.is_some() {
                         self.qr_frame_idx = 0;
@@ -1261,7 +1309,39 @@ impl Model {
                         Vec::new()
                     }
                 }
+                DeckKey::Soft(3) => {
+                    if let Some(tag) = self
+                        .selected_tag
+                        .as_ref()
+                        .filter(|t| MfcSize::detect(t).is_some())
+                        .cloned()
+                    {
+                        self.open_mfc_sectors(tag);
+                    }
+                    Vec::new()
+                }
                 k if self.raw_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::MfcSectors => match key {
+                DeckKey::Enter => {
+                    if let Some(tag) = &self.selected_tag {
+                        self.popup = Some(match self.sector_nav.sel {
+                            0 => inspect_mfc_security_or_hygiene_popup("Key Hygiene", tag),
+                            1 => inspect_mfc_mad_popup(tag),
+                            idx => inspect_mfc_sector_popup(tag, idx - 2),
+                        });
+                    }
+                    Vec::new()
+                }
+                DeckKey::Soft(4) => {
+                    if let Some(tag) = self.selected_tag.clone() {
+                        vec![Effect::SaveTag(tag)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                k if self.sector_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Qr => match key {
@@ -1490,6 +1570,13 @@ impl Model {
                             self.storage_row(),
                         ];
                         rows.splice(4..4, data_row(t));
+                        if MfcSize::detect(t).is_some() {
+                            rows.insert(
+                                4,
+                                Kv::new("Inspect", "Enter: Sectors, Access & MAD")
+                                    .tone(Tone::Accent),
+                            );
+                        }
                         rows
                     })
                     .unwrap_or_default();
@@ -1657,6 +1744,10 @@ impl Model {
                 let (items, _) = self.raw_rows();
                 let mut nav = self.raw_nav;
                 nav.set_len(items.len());
+                let is_m1 = self
+                    .selected_tag
+                    .as_ref()
+                    .is_some_and(|t| MfcSize::detect(t).is_some());
                 Screen {
                     title: "Raw Hex".into(),
                     chips,
@@ -1664,12 +1755,46 @@ impl Model {
                         close,
                         Softkey::new("QR").enabled(self.selected_tag.is_some()),
                         Softkey::new("ToHub"),
-                        Softkey::none(),
+                        if is_m1 {
+                            Softkey::new("Sectors")
+                        } else {
+                            Softkey::none()
+                        },
                         Softkey::new("Save"),
                     ],
                     toast: self.toast.clone(),
                     body: Body::Detail(
                         Detail::windowed("Advanced Tag Details", &nav, &items).key_w(RAW_KEY_W),
+                    ),
+                    ..Default::default()
+                }
+            }
+            View::MfcSectors => {
+                let items = self
+                    .selected_tag
+                    .as_ref()
+                    .map(build_mfc_sector_rows)
+                    .unwrap_or_default();
+                let mut nav = self.sector_nav;
+                nav.set_len(items.len());
+                let heading = self
+                    .selected_tag
+                    .as_ref()
+                    .map(|t| format!("{} ({})", t.card_type, plain_uid(t)))
+                    .unwrap_or_else(|| "M1 Sectors".into());
+                Screen {
+                    title: "M1 Sectors".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::none(),
+                        Softkey::new("Save").enabled(self.selected_tag.is_some()),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(
+                        Detail::windowed(heading, &nav, &items).key_w(SECTOR_KEY_W),
                     ),
                     ..Default::default()
                 }
@@ -2456,5 +2581,130 @@ mod tests {
         assert_eq!(m.on_key(DeckKey::Soft(4)), vec![Effect::StopPoll]);
         assert!(m.reading.is_none());
         assert!(m.render().text().contains("Scanner paused"));
+    }
+
+    #[test]
+    fn mfc_sector_inspector_decodes_4k_groups_mad_v2_value_blocks_bad_complements_and_hygiene() {
+        use cz_cap::mfc_codec::{
+            build_mfc_mad_v1, build_mfc_mad_v2, encode_mfc_access_bits, encode_mfc_value_block,
+            MAD_AID_NDEF, MAD_KEY_A, MAD_V2_GPB,
+        };
+
+        let mut blocks = vec![MfcBlock::known([0u8; 16]); 256];
+        let mut aids1 = [0u16; 15];
+        aids1[0] = MAD_AID_NDEF;
+        aids1[1] = 0x5120;
+        let (b1, b2) = build_mfc_mad_v1(0x00, &aids1);
+        blocks[1] = MfcBlock::known(b1);
+        blocks[2] = MfcBlock::known(b2);
+        let mut tr0 = [0xFFu8; 16];
+        tr0[..6].copy_from_slice(&MAD_KEY_A);
+        tr0[6..10].copy_from_slice(&[0x78, 0x77, 0x88, MAD_V2_GPB]);
+        blocks[3] = MfcBlock::known(tr0);
+        blocks[3].known_mask = 0x03FF;
+
+        let mut aids2 = [0u16; 23];
+        aids2[16] = MAD_AID_NDEF;
+        let (b64, b65, b66) = build_mfc_mad_v2(0x00, &aids2);
+        blocks[64] = MfcBlock::known(b64);
+        blocks[65] = MfcBlock::known(b65);
+        blocks[66] = MfcBlock::known(b66);
+        let mut tr16 = tr0;
+        tr16[9] = 0x00;
+        blocks[67] = MfcBlock::known(tr16);
+        blocks[67].known_mask = 0x03FF;
+
+        for s in 1..40 {
+            if s == 16 {
+                continue;
+            }
+            let (first, cnt) = cz_cap::mfc_codec::mfc_sector_range(s);
+            let mut tr = [0xFFu8; 16];
+            tr[6..10].copy_from_slice(&[0xFF, 0x07, 0x80, 0x69]);
+            blocks[first + cnt - 1] = MfcBlock::known(tr);
+        }
+        blocks[8] = MfcBlock::known(encode_mfc_value_block(-1250, 0x08));
+        blocks[11] = MfcBlock::known([
+            0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0x78, 0x77, 0x88, 0x00, 0x12, 0x34, 0x56, 0x78,
+            0x9A, 0xBC,
+        ]);
+        blocks[15].data[6] ^= 0x01;
+        for b in &mut blocks[16..20] {
+            *b = MfcBlock::UNKNOWN;
+        }
+        let acc_s32 = encode_mfc_access_bits((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 1), 0x40);
+        let mut tr32 = [0x11u8; 16];
+        tr32[6..10].copy_from_slice(&acc_s32);
+        blocks[143] = MfcBlock::known(tr32);
+
+        let tag = NfcTag {
+            protocol: NfcProtocol::NfcA,
+            card_type: "MIFARE Classic 4K".into(),
+            uid: vec![0x04, 0xA0, 0xB1, 0xC2, 0xD3, 0xE4, 0xF5],
+            atqa: Some([0x44, 0x00]),
+            sak: Some(0x18),
+            mfc_blocks: blocks,
+            sectors_read: 39,
+            sectors_total: 40,
+            ..Default::default()
+        };
+
+        let mut m = ready_model();
+        m.select_tag(tag);
+        m.stack.push(View::TagSummary);
+        m.summary_nav.select(4);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert_eq!(m.view(), View::MfcSectors);
+
+        let top_txt = m.render().text();
+        assert!(top_txt.contains("MAD v2 (CRC OK)"), "{top_txt}");
+        assert!(top_txt.contains("Val=-1250"), "{top_txt}");
+        assert!(top_txt.contains("BAD ACCESS BITS!"), "{top_txt}");
+        assert!(top_txt.contains("Locked (??)"), "{top_txt}");
+
+        m.sector_nav.select(0);
+        m.on_key(DeckKey::Enter);
+        let hyg_lines: String = m
+            .popup
+            .take()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(hyg_lines.contains("User known keys (2): S02, S32"), "{hyg_lines}");
+        assert!(hyg_lines.contains("Locked sectors (1): S04"), "{hyg_lines}");
+        assert!(hyg_lines.contains("Corrupted access bits (1): S03"), "{hyg_lines}");
+
+        m.sector_nav.select(1);
+        m.on_key(DeckKey::Enter);
+        let mad_lines: String = m
+            .popup
+            .take()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(mad_lines.contains("MAD1 CRC-8: VALID") && mad_lines.contains("MAD2 CRC-8: VALID"), "{mad_lines}");
+        assert!(mad_lines.contains("S01: NFC Forum NDEF (0xE103)"), "{mad_lines}");
+        assert!(mad_lines.contains("S02: Custom AID 0x5120"), "{mad_lines}");
+
+        m.sector_nav.select(2 + 32);
+        m.on_key(DeckKey::Enter);
+        let s32_lines: String = m
+            .popup
+            .take()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(s32_lines.contains("B0..4: Transport"), "{s32_lines}");
+        assert!(s32_lines.contains("B5..9: R:A|B W:B"), "{s32_lines}");
+        assert!(s32_lines.contains("B10..14: Val Dec:A|B Inc:B"), "{s32_lines}");
     }
 }

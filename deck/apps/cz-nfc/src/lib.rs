@@ -21,6 +21,8 @@ use slint::ComponentHandle;
 
 pub mod an10833;
 pub mod flipper_nfc;
+#[cfg(feature = "gui")]
+pub mod mfc_inspect;
 pub mod st25;
 #[cfg(feature = "gui")]
 pub mod state;
@@ -96,6 +98,19 @@ pub fn mock_tags() -> Vec<NfcTag> {
     }
     let ndef = parse_ndef_from_pages(&pages);
     pages.resize(135, [0; 4]);
+
+    let mut mfc_blocks = vec![cz_cap::st25::MfcBlock::known([0u8; 16]); 64];
+    mfc_blocks[0] = cz_cap::st25::MfcBlock::known([
+        0xDE, 0xAD, 0xBE, 0xEF, 0x22, 0x08, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    mfc_blocks[4] = cz_cap::st25::MfcBlock::known(cz_cap::mfc_codec::encode_mfc_value_block(250, 4));
+    for s in 0..16 {
+        mfc_blocks[s * 4 + 3] = cz_cap::st25::MfcBlock::known([
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 0x80, 0x69, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF,
+        ]);
+    }
+
     vec![
         NfcTag {
             protocol: NfcProtocol::NfcA,
@@ -116,6 +131,7 @@ pub fn mock_tags() -> Vec<NfcTag> {
             atqa: Some([0x04, 0x00]),
             sak: Some(0x08),
             security: Some("16/16 sectors (open)".into()),
+            mfc_blocks,
             sectors_read: 16,
             sectors_total: 16,
             ..Default::default()

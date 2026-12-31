@@ -19,7 +19,7 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
         View::Preflight => "Retry",
         View::Home => "Read",
         View::ReadWait => "Pause",
-        View::TagSummary | View::Raw | View::Qr => "Save",
+        View::TagSummary | View::Raw | View::MfcSectors | View::Qr => "Save",
         View::Saved => "Open",
         View::Emulate | View::Bridge => "Stop",
         View::Help => "",
