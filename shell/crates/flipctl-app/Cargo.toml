@@ -30,11 +30,12 @@ png = { version = "0.17", optional = true }
 
 # A window on a compositor, drawn by the software renderer: the same renderer
 # flipctl uses for the panel, so a widget is the same pixels either side. No GPU
-# and no fontconfig, which is what keeps an app's footprint to its own code.
+# and no fontconfig, which is what keeps an app's footprint to its own code. The app
+# turns on `backend-winit-wayland` in its own slint dependency.
 [dependencies.slint]
 version = "1.17"
 default-features = false
-features = ["compat-1-2", "backend-winit-wayland", "renderer-software", "std"]
+features = ["compat-1-2", "renderer-software", "std"]
 
 [dependencies.i-slint-common]
 version = "=1.17.1"
@@ -42,3 +43,7 @@ features = ["fontconfig-dlopen"]
 
 [build-dependencies]
 flipper-tokens = { path = "../flipper-tokens" }
+
+# Keeps the parts that only apps use in the checks of this workspace.
+[dev-dependencies]
+flipctl-app = { path = ".", features = ["build", "device", "render"] }
