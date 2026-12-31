@@ -91,7 +91,7 @@ esac
         self.invoke("mock", "--only", "kali-usb-deck", "--fast", deploy=True)
         self.assertEqual((self.root / "sent").read_text().splitlines(), ["_deploy_remote.sh", "files/usr/bin/cz-deck"])
         manifest = (self.root / "manifest").read_text()
-        self.assertRegex(manifest, r"^f\t0755\t[a-f0-9]{64}\tusr/bin/cz-deck\n$")
+        self.assertRegex(manifest, r"^f\t0755\t[a-f0-9]{64}\tusr/bin/cz-deck\nl\t-\tcz-deck\tusr/bin/kali-usb-deck\n$")
 
     def test_remote_restarts_only_for_changed_services(self):
         deploy = (SCRIPTS / "deploy-live.sh").read_text()
@@ -109,15 +109,24 @@ echo "$@" >> "$ROOT/restarts"
         env = dict(self.env, CZ_DEPLOY_ROOT=str(self.root / "device"))
         files = self.root / "files"
         (files / "usr/bin").mkdir(parents=True)
+        old = self.root / "device/usr/bin/kali-usb-deck"
+        old.parent.mkdir(parents=True)
+        executable(old, "exit 1")
+        link = files / "usr/bin/kali-usb-deck"
+        link.symlink_to("cz-deck")
         for name in ("cz-deck", "czctl", "cz-mesh-pipe"):
             program = files / "usr/bin" / name
             executable(program, "exit 0")
+            if name != "cz-deck":
+                link.unlink(missing_ok=True)
             manifest = subprocess.check_output(["python3", "-I", self.root / "live_files.py", "list", files])
             (self.root / "manifest").write_bytes(manifest)
             subprocess.run(["bash", script], check=True, env=env, capture_output=True)
             self.assertEqual((self.root / "device/usr/bin" / name).read_bytes(), program.read_bytes())
             program.unlink()
             subprocess.run(["bash", script], check=True, env=env, capture_output=True)
+        self.assertEqual(os.readlink(old), "cz-deck")
+        self.assertEqual(old.read_bytes(), (old.parent / "cz-deck").read_bytes())
         self.assertEqual((self.root / "restarts").read_text().splitlines(),
                          ["try-restart czctl.service", "try-restart cz-mesh-listen.service"])
 

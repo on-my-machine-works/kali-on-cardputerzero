@@ -187,6 +187,10 @@ send_bundle() {
 if [[ -n "$ONLY" ]]; then
     # No app/config pruning, package resolution, migrations, or version changes.
     install -D -m 755 "$PREBUILT_DIR/bin/$ONLY" "$FILES/usr/bin/$ONLY"
+    if [[ "$ONLY" == cz-deck ]]; then
+        # Old systems have a program with this name.
+        cp -a "$PREBUILT_DIR/bin/kali-usb-deck" "$FILES/usr/bin/"
+    fi
     if [[ "$ONLY" == czctl && -d "$PREBUILT_DIR/share/czctl/assets/remote" ]]; then
         mkdir -p "$FILES/usr/share/czctl/assets"
         cp -a "$PREBUILT_DIR/share/czctl/assets/remote" "$FILES/usr/share/czctl/assets/remote"
@@ -202,7 +206,8 @@ if [[ -n "$ONLY" ]]; then
     } > "$MANIFEST"
     cat > "$TMP_BUNDLE/_deploy_remote.sh" <<'SCOPED'
 #!/usr/bin/env bash
-# Runs under sudo on the device. Accepts one /usr/bin executable plus czctl remote assets.
+# Runs under sudo on the device. Accepts one /usr/bin executable, the link of cz-deck and the
+# remote assets of czctl.
 set -euo pipefail
 cd "$(dirname "$0")"
 exec 8>/run/cz-mtp-update.lock
@@ -213,12 +218,15 @@ if [[ -e /sys/kernel/config/usb_gadget/kali_cz/configs/c.1/ffs.mtp ]] ||
     exit 1
 fi
 bin_path=""
+has_deck_link=0
 has_remote_assets=0
 while IFS=$'\t' read -r kind mode digest path extra; do
     [[ -z "${extra:-}" ]]
     if [[ "$kind" == f && "$mode" == 0755 && "$path" =~ ^usr/bin/[a-z0-9-]+$ ]]; then
         [[ -z "$bin_path" ]]
         bin_path="$path"
+    elif [[ "$kind $mode $digest $path" == "l - cz-deck usr/bin/kali-usb-deck" ]]; then
+        has_deck_link=1
     elif [[ "$kind" == f && "$mode" == 0644 && "$path" =~ ^usr/share/czctl/assets/remote/[A-Za-z0-9._/-]+$ && "$path" != *..* ]]; then
         has_remote_assets=1
     elif [[ "$kind" == d && "$mode" == - && "$digest" == - && "$path" == usr/share/czctl/assets/remote ]]; then
@@ -238,6 +246,10 @@ while IFS=$'\t' read -r kind mode digest path extra; do
     fi
 done < manifest
 [[ -n "$bin_path" ]]
+if (( has_deck_link )) && [[ "$bin_path" != usr/bin/cz-deck ]]; then
+    echo "The kali-usb-deck link is only valid with usr/bin/cz-deck" >&2
+    exit 1
+fi
 if (( has_remote_assets )) && [[ "$bin_path" != usr/bin/czctl ]]; then
     echo "Remote assets are only valid for usr/bin/czctl scoped deploy" >&2
     exit 1
