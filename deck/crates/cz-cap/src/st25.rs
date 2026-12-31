@@ -577,6 +577,10 @@ pub fn parse_ndef_from_pages(pages: &[[u8; 4]]) -> Vec<NdefRecord> {
 }
 
 fn parse_ndef_message(msg: &[u8], out: &mut Vec<NdefRecord>) {
+    parse_ndef_message_depth(msg, out, 0);
+}
+
+fn parse_ndef_message_depth(msg: &[u8], out: &mut Vec<NdefRecord>, depth: u8) {
     let mut pos = 0;
     while pos < msg.len() {
         let hdr = msg[pos];
@@ -647,6 +651,17 @@ fn parse_ndef_message(msg: &[u8], out: &mut Vec<NdefRecord>) {
                     summary: text,
                     qr_payload: None,
                 });
+            }
+            0x01 if rec_type == b"Sp" && !payload.is_empty() && depth < 2 => {
+                let before = out.len();
+                parse_ndef_message_depth(payload, out, depth + 1);
+                if out.len() == before {
+                    out.push(NdefRecord {
+                        kind: "SmartPoster".into(),
+                        summary: format!("Smart Poster ({}B)", payload.len()),
+                        qr_payload: None,
+                    });
+                }
             }
             0x02 => {
                 if rec_type.eq_ignore_ascii_case(b"application/vnd.wfa.wsc") {
@@ -2852,6 +2867,27 @@ mod tests {
                 summary: "https://kali.org".into(),
                 qr_payload: None,
             }]
+        );
+
+        let sp_raw: [u8; 33] = [
+            0xD1, 0x02, 0x1C, b'S', b'p', 0x91, 0x01, 0x09, b'T', 0x02, b'e', b'n', b'L', b'i',
+            b'b', b'n', b'f', b'c', 0x51, 0x01, 0x0B, b'U', 0x03, b'l', b'i', b'b', b'n', b'f',
+            b'c', b'.', b'o', b'r', b'g',
+        ];
+        assert_eq!(
+            parse_ndef_records(&sp_raw),
+            vec![
+                NdefRecord {
+                    kind: "Text".into(),
+                    summary: "Libnfc".into(),
+                    qr_payload: None,
+                },
+                NdefRecord {
+                    kind: "URI".into(),
+                    summary: "http://libnfc.org".into(),
+                    qr_payload: None,
+                },
+            ]
         );
     }
 }
