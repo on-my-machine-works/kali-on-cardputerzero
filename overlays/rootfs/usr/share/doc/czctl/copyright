@@ -6,7 +6,6 @@ Source repository: https://github.com/on-my-machine-works/kali-on-cardputerzero
 - Compiled czctl and cz-deck (also kali-usb-deck) Slint Wayland binaries: GPL-3.0-only (links Slint; see /usr/share/common-licenses/GPL-3)
 - Compiled cz-term, cz-cap, cz-sys (cz-boot-config, cz-share, cz-stealth, cz-tunnel, cz-usb-gadget, and cz-vault), cz-wardrive-mon, cz-timesync, and cz-mesh-pipe binaries: MIT License (they do not link Slint)
 - Rust crates in these binaries: see /usr/share/doc/czctl/THIRD-PARTY-LICENSES.md (czctl, cz-term) and /usr/share/doc/czctl/THIRD-PARTY-LICENSES-deck.md (cz-deck and the other Deck programs)
-- SQLite in cz-deck: public domain (https://www.sqlite.org/copyright.html)
 - CardputerZero board drivers (/usr/lib/modules/*/extra/): GPL-2.0 (M5Stack and the Linux kernel authors, https://github.com/m5stack/m5stack-linux-dtoverlays; see /usr/share/common-licenses/GPL-2). src/powerfail_suo.c (GPL-2.0) comes from the source repository. The upstream source commit is in upstream.lock.json, and the source archive is on GitHub Releases
 - pigpio library and daemon (/usr/local/bin/pigpiod, /usr/lib/python3/dist-packages/pigpio.py): The Unlicense (Public Domain; https://github.com/joan2937/pigpio)
 - Flipper Zero Unleashed host wrapper (/usr/lib/cz-unleashed/panel): MIT License (separate process over pipes and Unix sockets; crate and font notices in /usr/share/doc/cz-unleashed/THIRD-PARTY-LICENSES.md)
