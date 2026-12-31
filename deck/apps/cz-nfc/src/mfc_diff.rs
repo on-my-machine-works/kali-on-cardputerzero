@@ -331,9 +331,7 @@ mod tests {
         let mut next = base.clone();
         next.mfc_blocks[4] = MfcBlock::known(encode_mfc_value_block(75, 0x04));
         next.mfc_blocks[8].data[0] = 0x99;
-        for b in 20..24 {
-            next.mfc_blocks[b] = MfcBlock::UNKNOWN;
-        }
+        next.mfc_blocks[20..24].fill(MfcBlock::UNKNOWN);
         let rep = diff_mfc_dumps(&base, &next).unwrap();
         assert_eq!(rep.diffs.len(), 2);
         assert_eq!(rep.changed_sectors, 2);

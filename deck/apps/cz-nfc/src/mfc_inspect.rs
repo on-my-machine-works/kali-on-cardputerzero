@@ -272,11 +272,11 @@ pub fn inspect_mfc_sector_popup(tag: &NfcTag, sector: usize) -> InspectPopup {
     }
     match decode_mfc_trailer_block(&tr_blk) {
         Ok(acc) => {
-            for grp in 0..3 {
+            for (grp, perm) in acc.data_groups.iter().enumerate() {
                 text.push_str(&format!(
                     "\n{}: {}",
                     mfc_group_label(grp, count),
-                    acc.data_groups[grp].detail_label()
+                    perm.detail_label()
                 ));
             }
             text.push_str(&format!("\nTrailer: {}", acc.trailer.detail_label()));
