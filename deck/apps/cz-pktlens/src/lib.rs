@@ -24,7 +24,7 @@ pub mod state;
 
 use state::{Effect, Model, Msg};
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 pub use state::{APP, TITLE};
 
@@ -126,7 +126,7 @@ impl Inner {
     fn render(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let screen = self.model.render();
-        cz_kit::apply_screen!(ui, &screen);
+        ui.apply_screen(&screen);
         let talkers = self.model.lens == state::Lens::Talkers && self.model.error.is_none();
         ui.set_show_spark(talkers);
         if talkers {
