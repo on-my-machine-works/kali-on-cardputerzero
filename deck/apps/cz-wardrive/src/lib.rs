@@ -27,7 +27,7 @@ pub mod wigle;
 use bt::Bt;
 use state::{CaptureMode, Effect, Gps, Model, APP, TITLE};
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 static ACTIVE_MON: Mutex<Option<String>> = Mutex::new(None);
 /// The helper that gives the adapter back after a capture. It takes a while.
@@ -361,7 +361,7 @@ impl Inner {
     fn render(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let screen = self.model.render();
-        cz_kit::apply_screen!(ui, &screen);
+        ui.apply_screen(&screen);
         if !self.model.toast.is_empty() && self.model.toast != self.shown_toast {
             self.toast_timer.start(
                 slint::TimerMode::SingleShot,

@@ -10,15 +10,12 @@ publish.workspace = true
 
 [dependencies]
 cz-cap = { workspace = true }
-cz-kit = { workspace = true, features = ["hub"] }
+cz-kit = { workspace = true, features = ["hub", "window"] }
 cz-hub = { workspace = true }
 cz-runner = { workspace = true }
 slint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[build-dependencies]
-cz-kit = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 cz-kit = { workspace = true, features = ["shot", "hub"] }

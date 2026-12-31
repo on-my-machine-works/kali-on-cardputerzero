@@ -20,7 +20,7 @@ pub mod state;
 
 use state::{Effect, Model, Msg};
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 pub use state::{APP, TITLE};
 
@@ -114,7 +114,7 @@ impl Inner {
         self.sync_background();
         let Some(ui) = self.ui.upgrade() else { return };
         let screen = self.model.render();
-        cz_kit::apply_screen!(ui, &screen);
+        ui.apply_screen(&screen);
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
             self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2500), || {
                 with(|i| {

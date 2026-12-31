@@ -28,7 +28,7 @@ pub mod state;
 
 use state::{Counters, Effect, Model, Msg};
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 pub use state::{APP, TITLE};
 
@@ -115,7 +115,7 @@ impl Inner {
             self.dumpcap = None;
         }
         let screen = self.model.render();
-        cz_kit::apply_screen!(ui, &screen);
+        ui.apply_screen(&screen);
         let live_ip = cz_kit::system::iface_ipv4(&self.model.iface).map(|a| a.addr.to_string());
         let ip = live_ip.or_else(|| self.model.active_lease_ip().map(str::to_string));
         ui.global::<DeckChrome>().set_iface_label(cz_kit::model::iface_label(&self.model.iface, ip.as_deref()).into());
