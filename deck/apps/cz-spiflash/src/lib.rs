@@ -21,7 +21,7 @@ pub mod verify;
 
 use state::{Action, ProgrammerPreset, State};
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 pub const APP: &str = "cz-spiflash";
 /// The name the panel shows in the breadcrumb, as on the launcher.
@@ -112,7 +112,7 @@ impl Inner {
         ui.global::<DeckChrome>()
             .set_iface_label(s.programmer.strip_label(s.speed).as_str().into());
         let screen = s.render();
-        cz_kit::apply_screen!(ui, &screen);
+        ui.apply_screen(&screen);
         if !s.toast.is_empty() && s.toast != self.shown_toast {
             self.toast_timer.start(
                 slint::TimerMode::SingleShot,

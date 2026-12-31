@@ -23,7 +23,7 @@ use state::{Effect, Model, Msg};
 pub use state::{APP, TITLE};
 use uart::UartSession;
 
-slint::include_modules!();
+pub use cz_kit::window::*;
 
 /// `cz-deck --probe [args...]`
 pub fn cli(args: &[String]) -> Option<i32> {
@@ -112,7 +112,7 @@ impl Inner {
             let _ = self.i2c_job.take();
         }
         let screen = self.model.render();
-        cz_kit::apply_screen!(ui, &screen);
+        ui.apply_screen(&screen);
         let label = match self.model.view {
             state::View::I2c | state::View::I2cDetail => {
                 format!("[i2c-{}]", self.model.current_bus_num())
