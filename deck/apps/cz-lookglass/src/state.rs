@@ -198,8 +198,8 @@ fn hop_items(h: &Hop) -> Vec<Kv> {
         Kv::new("Host", h.name.clone().unwrap_or_else(|| "-".into())),
         Kv::new("IP", h.ip.clone().unwrap_or_else(|| "??? (no reply)".into())),
         Kv::new("Loss", format!("{loss:.0}%  ({} sent, {} recv)", h.sent, h.recv)).tone(loss_tone),
-        Kv::new("Last", fmt((h.recv > 0).then(|| h.last_us as f32 / 1000.0))),
-        Kv::new("Best", fmt((h.recv > 0).then(|| h.best_us as f32 / 1000.0))),
+        Kv::new("Last", fmt((h.recv > 0).then_some(h.last_us as f32 / 1000.0))),
+        Kv::new("Best", fmt((h.recv > 0).then_some(h.best_us as f32 / 1000.0))),
         Kv::new("Avg", fmt(h.avg_ms())),
         Kv::new("Worst", fmt(h.worst_ms())),
     ]

@@ -155,11 +155,11 @@ impl Hop {
     }
 
     pub fn avg_ms(&self) -> Option<f32> {
-        (self.recv > 0).then(|| self.sum_us as f32 / self.recv as f32 / 1000.0)
+        (self.recv > 0).then_some(self.sum_us as f32 / self.recv as f32 / 1000.0)
     }
 
     pub fn worst_ms(&self) -> Option<f32> {
-        (self.recv > 0).then(|| self.worst_us as f32 / 1000.0)
+        (self.recv > 0).then_some(self.worst_us as f32 / 1000.0)
     }
 
     /// Hostname when mtr resolved one, else the IP, else `???`.
