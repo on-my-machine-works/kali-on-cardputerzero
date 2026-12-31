@@ -1067,8 +1067,8 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 }
                 let mut out = Vec::with_capacity(2 + args.len() / 2);
                 out.extend_from_slice(&[0xD5, resp_cmd]);
-                for pair in args.chunks_exact(2) {
-                    let addr = u16::from_be_bytes([pair[0], pair[1]]);
+                for &pair in args.as_chunks::<2>().0 {
+                    let addr = u16::from_be_bytes(pair);
                     out.push(self.reg(addr));
                 }
                 out
@@ -1078,9 +1078,8 @@ impl<B: NfcBackend> Pn532Engine<B> {
                 if args.is_empty() || !args.len().is_multiple_of(3) {
                     return Some(self.error_frame_reply(Pn532Status::InvalidCmd));
                 }
-                for trip in args.chunks_exact(3) {
-                    let addr = u16::from_be_bytes([trip[0], trip[1]]);
-                    let val = trip[2];
+                for &[hi, lo, val] in args.as_chunks::<3>().0 {
+                    let addr = u16::from_be_bytes([hi, lo]);
                     if addr == CIU_STATUS2 && (val & 0x08) == 0 {
                         self.mfc_cipher = None;
                     }
@@ -3917,7 +3916,7 @@ extern "C" fn on_bridge_signal(sig: libc::c_int) {
     SIGNAL_CAUGHT.store(sig, Ordering::Release);
     let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
     if fd >= 0 {
-        let b = [b'!'];
+        let b = *b"!";
         // SAFETY: `write` on a valid non-blocking pipe fd is async-signal-safe.
         unsafe {
             let _ = libc::write(fd, b.as_ptr().cast(), 1);
@@ -3972,7 +3971,7 @@ impl SignalPipe {
     }
 
     pub fn wake(&self) {
-        let b = [b'w'];
+        let b = *b"w";
         // SAFETY: `self._write_fd` is a valid non-blocking pipe descriptor.
         unsafe {
             let _ = libc::write(self._write_fd.as_raw_fd(), b.as_ptr().cast(), 1);

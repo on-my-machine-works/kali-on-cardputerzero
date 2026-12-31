@@ -758,18 +758,12 @@ pub fn decode_mfc_mad(blocks: &[MfcBlock]) -> Option<DecodedMad> {
     if blocks.len() < 4 || !blocks[1].is_fully_known() || !blocks[2].is_fully_known() {
         return None;
     }
-    let sectors_total = MfcSize::from_blocks_len(blocks.len()).map_or_else(
-        || {
-            if blocks.len() >= 256 {
-                40
-            } else if blocks.len() >= 64 {
-                16
-            } else {
-                blocks.len() / 4
-            }
-        },
-        MfcSize::sectors,
-    );
+    let sectors_total = match MfcSize::from_blocks_len(blocks.len()) {
+        Some(sz) => sz.sectors(),
+        None if blocks.len() >= 256 => 40,
+        None if blocks.len() >= 64 => 16,
+        None => blocks.len() / 4,
+    };
 
     let mut mad1 = [0u8; 32];
     mad1[..16].copy_from_slice(&blocks[1].data);
