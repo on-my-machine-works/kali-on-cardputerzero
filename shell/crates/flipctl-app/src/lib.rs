@@ -522,20 +522,37 @@ macro_rules! pages {
                 )
             }
 
-            /// The app's page as the panel would get it, RGB8 bytes at panel size, with
-            /// `status` on the bar.
-            #[cfg(test)]
-            pub fn shot(app: impl $crate::App, status: $crate::Status) -> Vec<u8> {
-                let window = $crate::render::panel();
-                let (page, screen) = open().expect("open the pages");
-                $crate::app::Screen::set_status(&screen, &status);
-                let mut driver = $crate::app::Driver::new(app, screen);
-                driver.draw();
-                page.show().expect("show");
-                $crate::render::frame(&window)
-            }
+            $crate::page_shot!();
         }
     };
+}
+
+/// `flipctl_pages::shot`, for the tests of an app that has the `render` feature.
+#[cfg(feature = "render")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! page_shot {
+    () => {
+        /// The app's page as the panel would get it, RGB8 bytes at panel size, with
+        /// `status` on the bar.
+        #[cfg(test)]
+        pub fn shot(app: impl $crate::App, status: $crate::Status) -> Vec<u8> {
+            let window = $crate::render::panel();
+            let (page, screen) = open().expect("open the pages");
+            $crate::app::Screen::set_status(&screen, &status);
+            let mut driver = $crate::app::Driver::new(app, screen);
+            driver.draw();
+            page.show().expect("show");
+            $crate::render::frame(&window)
+        }
+    };
+}
+
+#[cfg(not(feature = "render"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! page_shot {
+    () => {};
 }
 
 /// Run an [`App`] on the pages: the whole of an app's `main`.
