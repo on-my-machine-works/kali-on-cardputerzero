@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use cz_hub::loot;
 use serde::{Deserialize, Serialize};
@@ -35,12 +36,14 @@ struct Snapshot {
 
 pub struct Store {
     folder: Box<dyn Fn() -> io::Result<PathBuf>>,
+    old: Option<PathBuf>,
 }
 
 impl Default for Store {
     fn default() -> Self {
         Self {
             folder: Box::new(|| cz_kit::system::captures_dir("netmap")),
+            old: Some(cz_kit::system::home().join(".local/share/cz-deck/netmap.db")),
         }
     }
 }
@@ -58,7 +61,7 @@ impl Store {
             if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            let result = Db::load(dir).and_then(|mut db| f(&mut db));
+            let result = Db::load(dir, self.old.as_deref()).and_then(|mut db| f(&mut db));
             // Release explicitly: a concurrent fork can hold the same open
             // description until exec, even with close-on-exec set.
             // SAFETY: lock still owns the descriptor.
@@ -93,15 +96,74 @@ fn read(path: &Path) -> io::Result<Option<Vec<Snapshot>>> {
     Ok(Some(serde_json::from_slice(&data)?))
 }
 
+fn legacy(path: &Path) -> io::Result<Vec<Snapshot>> {
+    let out = Command::new("/usr/bin/timeout")
+        .args(["-s", "KILL", "3", "/usr/bin/python3", "-I", "-c", include_str!("legacy.py")])
+        .arg(path)
+        .arg(MAX_BYTES.to_string())
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other("legacy import unavailable"));
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
 pub struct Db {
     dir: PathBuf,
     scans: Vec<Snapshot>,
 }
 
 impl Db {
-    fn load(dir: PathBuf) -> io::Result<Self> {
-        let scans = read(&dir.join(FILE))?.unwrap_or_default();
-        Ok(Self { dir, scans })
+    fn load(dir: PathBuf, old: Option<&Path>) -> io::Result<Self> {
+        let mut db = Self { dir, scans: Vec::new() };
+        let current = read(&db.dir.join(FILE))?;
+        let initialized = current.is_some();
+        db.scans = current.unwrap_or_default();
+        let mut changed = false;
+        if !initialized {
+            let local = db.dir.join("netmap.db");
+            let old = old.filter(|_| cz_hub::session::active_session().is_none());
+            for source in std::iter::once(local.as_path()).chain(old) {
+                if !source.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    continue;
+                }
+                match legacy(source) {
+                    Ok(scans) => {
+                        db.merge(scans)?;
+                        changed = true;
+                    }
+                    Err(e) => eprintln!("cz-netmap: {} stays: {e}", source.display()),
+                }
+            }
+        }
+        if changed {
+            db.write()?;
+        }
+        Ok(db)
+    }
+
+    fn merge(&mut self, scans: Vec<Snapshot>) -> io::Result<()> {
+        if self.scans.is_empty() {
+            self.scans = scans;
+            return Ok(());
+        }
+        let mut id = self.next_id()?;
+        for mut s in scans {
+            if self.scans.iter().any(|known| {
+                let (a, b) = (&known.meta, &s.meta);
+                a.timestamp == b.timestamp
+                    && a.cidr == b.cidr
+                    && a.preset == b.preset
+                    && a.command == b.command
+                    && known.hosts == s.hosts
+            }) {
+                continue;
+            }
+            s.meta.id = id;
+            id = id.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
+            self.scans.push(s);
+        }
+        Ok(())
     }
 
     fn next_id(&self) -> io::Result<i64> {
@@ -219,6 +281,7 @@ pub mod tests {
                     loot::ensure_private_dir(&dir.0)?;
                     Ok(dir.0.to_path_buf())
                 }),
+                old: Some(self.0.join("old/netmap.db")),
             }
         }
     }
@@ -237,7 +300,7 @@ pub mod tests {
 
     pub fn locked_store() -> Store {
         let locked = || Err(io::Error::new(io::ErrorKind::PermissionDenied, cz_hub::vault::LOCKED));
-        Store { folder: Box::new(locked) }
+        Store { folder: Box::new(locked), old: None }
     }
 
     fn scan_of(name: &str) -> Vec<Host> {
@@ -271,7 +334,7 @@ pub mod tests {
     #[test]
     fn round_trip_history_and_prune() {
         let tmp = Temp::new();
-        let mut db = Db::load((tmp.store().folder)().unwrap()).unwrap();
+        let mut db = Db::load((tmp.store().folder)().unwrap(), None).unwrap();
         let (prev, _) =
             parse_document(&read_fixture("netmap/nmap_F_10.0.20.0_24_prev.xml").unwrap());
         let (cur, _) = parse_document(&read_fixture("netmap/nmap_F_10.0.20.0_24.xml").unwrap());
@@ -309,5 +372,38 @@ pub mod tests {
         fs::write(&path, b"{").unwrap();
         assert!(store.with(|d| d.save_scan(NET, "F", 1, "", &[])).is_err());
         assert_eq!(fs::read(path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn imports_both_legacy_locations_once_including_uncheckpointed_wal() {
+        let tmp = Temp::new();
+        let store = tmp.store();
+        let old = store.old.as_ref().unwrap();
+        fs::create_dir(old.parent().unwrap()).unwrap();
+        let local = tmp.0.join("netmap.db");
+        let status = Command::new("/usr/bin/python3").args(["-I", "-c", r#"
+import os, sqlite3, sys
+for ts, path in enumerate(sys.argv[1:], 1):
+    db = sqlite3.connect(path)
+    if ts == 2:
+        db.execute("PRAGMA journal_mode=WAL")
+    db.executescript("""
+        CREATE TABLE scans(id INTEGER PRIMARY KEY, network_cidr, preset, timestamp, command, hosts_up);
+        CREATE TABLE hosts(scan_id, host_ip, mac, vendor, hostname, open_ports_json);
+        INSERT INTO hosts VALUES(1,'10.0.20.3','','','host','[{"port":443,"proto":"tcp"}]');
+    """)
+    db.execute("INSERT INTO scans VALUES(1, '10.0.20.0/24','F',?,'nmap -F',1)", (ts,))
+    db.commit()
+os._exit(0)
+"#]).arg(&local).arg(old).status().unwrap();
+        assert!(status.success());
+        let wal = old.with_extension("db-wal");
+        let before = [&local, old, &wal].map(|p| fs::read(p).unwrap());
+        assert_eq!(store.with(times).unwrap(), [2, 1]);
+        let (_, hosts) = store.with(|d| d.baseline(NET, None)).unwrap();
+        assert_eq!(hosts[0].ports[0].port, 443);
+        assert_eq!(before, [&local, old, &wal].map(|p| fs::read(p).unwrap()));
+        fs::write(old, "changed").unwrap();
+        assert_eq!(store.with(times).unwrap(), [2, 1]);
     }
 }

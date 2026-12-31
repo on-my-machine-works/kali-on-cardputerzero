@@ -72,7 +72,7 @@ The first page lists the neighbors that the device already knows. It sends nothi
 | `Fast Top-100` | Tries the 100 most common ports (`nmap -F`) |
 | `Service Version` | Also finds the version of each service (`nmap -sV`) |
 
-The results show what changed since the last scan, such as `[+PORT]`, `[-PORT]`, or `[-GONE]`. `7` (`Hist`) lists the older scans. There, `Enter` opens a scan, `7` (`Mark`) selects one to compare with, and `8` (`Diff`) shows the difference. A scan that is not finished continues while you look at the older ones. Net Map keeps the latest 20 scans per network. Use `jq . ~/captures/netmap/netmap.json` to read the history outside a session.
+The results show what changed since the last scan, such as `[+PORT]`, `[-PORT]`, or `[-GONE]`. `7` (`Hist`) lists the older scans. There, `Enter` opens a scan, `7` (`Mark`) selects one to compare with, and `8` (`Diff`) shows the difference. A scan that is not finished continues while you look at the older ones. Net Map keeps the latest 20 scans per network. Use `jq . ~/captures/netmap/netmap.json` to read the history outside a session. On first history access, Net Map tries to import a legacy `netmap.db` with system Python and leaves the original intact.
 
 ## Jack Profiler
 
