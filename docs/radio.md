@@ -7,7 +7,7 @@ These apps receive radio signals with a USB dongle or with a Cap on the 14-pin h
 | App | Hardware | What it does |
 | :--- | :--- | :--- |
 | [`Radio SDR`](#radio-sdr) (experimental) | RTL-SDR USB dongle | Reads wireless sensors, sweeps a band, plays FM, airband, and NBFM audio in headphones or speaker, and streams radio samples to a computer |
-| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads full NTAG, MIFARE Classic, and Type 4 tags, saves and converts dumps, emulates NTAG, Ultralight, and Type 4 tags and card UIDs, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
+| [`NFC`](#nfc) | Cap CC1101 + NFC | Reads and inspects NTAG, MIFARE Classic (Mini, 1K, 4K), and Type 4 tags, formats NDEF and writes safe M1 blocks with known keys, compares dumps, emulates NTAG, Ultralight, Type 4 tags, and card UIDs, and connects [`libnfc` tools](#libnfc-tools) to the Cap |
 | [`Sub-GHz Scout`](#sub-ghz-scout) | Cap CC1101 + NFC, with an antenna | Shows live spectrum, FSK packets, and ASK/OOK pulse profiles with offline `rtl_433` decoding at 315, 433, 868, and 915 MHz, and replays captures |
 | [`GNSS & Time`](#gnss--time) | Cap LoRa-1262 | Shows your position and satellites, and sets the clock |
 | [`Mesh`](#mesh) | Cap LoRa-1262, or a USB Meshtastic node | Sends and receives Meshtastic messages, and saves node and chat logs |
@@ -51,7 +51,7 @@ A long value ends at the edge of the screen. Select its row, and press `Enter` t
 | App | Where `Enter` opens the window |
 | :--- | :--- |
 | `Radio SDR` | An open `ISM Sniff` event, and the rows of `IQ Server` |
-| `NFC` | The rows of `Raw` and `Bridge`, and `Content` and `Security` on the tag page |
+| `NFC` | The rows of `Raw`, `M1 Sectors`, `M1 Diff`, `Confirm Write`, and `Bridge`, and `Content` and `Security` on the tag page |
 | `Sub-GHz Scout` | An open packet or pulse burst, and the rows of `Adv` below `Preset` |
 | `Mesh` | An open node, and the rows of `Adv` |
 | `LoRa Inspector` | An open packet, and the rows of `Adv` without `< >` |
@@ -106,14 +106,50 @@ The server listens on one address only. It has no password, so anyone who can re
 1. Select `Read Tag`, and hold the tag flat and steady against the top of the Cap until the read progress finishes. Large NTAGs and multi-sector MIFARE Classic cards show live page or sector progress while they read. Press `8` (`Pause`) to stop scanning or cancel a slow read, and press `8` (`Scan`) to start scanning again.
 2. The `Tag Found` page shows the type, the UID, the protection state, and the decoded NDEF records.
    - **NTAG and Ultralight**: the app reads all pages (up to 231 pages on NTAG216) with `FAST_READ` and falls back to 4-page `READ` when needed. It reads `READ_SIG` and `READ_CNT` when supported, and summarizes lock bytes and `AUTH0` configuration as `Open`, `Locked/RO`, `Write-Pwd`, or `R+W-Pwd`. It never sends guessed `PWD_AUTH` commands, so tag retry counters stay untouched.
-   - **MIFARE Classic**: the app tests a built-in list of standard public keys across Mini, 1K, and 4K cards, reports readable sector coverage (`N/M sectors`), and decodes MAD NDEF data when present. Locked bytes save as `??`.
+   - **MIFARE Classic**: the app tests built-in public keys and user-supplied known keys across Mini (320 B, 5 sectors), 1K (1024 B, 16 sectors), and 4K (4096 B, 40 sectors, with 16-block upper sectors `32` to `39`). It reports readable sector coverage (`N/M sectors`) and decodes MAD v1 and MAD v2 NDEF data when present. Locked bytes save as `??`. If you press `8` (`Pause`), the reader stops within one sector step.
    - **ISO-DEP Type 4**: the app selects the NFC Forum NDEF application (`D2760000850101`), reads the Capability Container and NDEF file (up to 4 KB), and falls back to ATS and UID details on non-NDEF smartcards.
    - **NDEF records**: the app decodes URL, text, and Wi-Fi Simple Configuration (`application/vnd.wfa.wsc`) records. Left and Right step through all records on the tag.
    - **Content summaries**: when a tag has no NDEF record, `Content` shows `No data` only after the app reads all user pages or sectors and finds them empty. Non-NDEF user bytes show `Page data (no NDEF)` or `Sector data (no NDEF)`. Tags with unread or locked areas show `Partial / locked (no NDEF)`, `Locked (custom keys)`, `Header only (no user pages)`, or `UID only (0 sectors read)`.
-3. On the tag page, press `Enter` on `Content` or `Security` to open the full text and raw bytes in a window. Press `Enter` on any other row (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block, where `Enter` opens the full hex and text view of the selected row.
+3. On the tag page, press `Enter` on `Content` or `Security` to open the full text and raw bytes in a window. If the tag is MIFARE Classic, select `Inspect` and press `Enter` (or press `7` `Sectors` in `Raw`) to open `M1 Sectors`. Press `Enter` on any other row (or `5` `QR` in `Raw` or `Saved`) to show the selected NDEF record (including `WIFI:` credentials from a WSC tag) or the UID as a QR code. There, Up and Down change the record, Left and Right step through the parts of a long QR code, and `6` (`ToHub`) sends the shown record to the target list. Press `7` (`Raw`) to scroll through every captured page or block, where `Enter` opens the full hex and text view of the selected row.
 4. Press `8` (`Save`) to write a `.nfc` dump.
 
-`Saved` lists `.nfc`, `.mfd`, and `.ndef` files from `~/captures/cz-nfc` (or `/run/user/1000/cz-loot/cz-nfc` while the vault is locked). To convert dumps in a terminal, run `cz-cap nfc-convert <input> <output>` between `.nfc`, `.mfd`, and `.ndef`.
+`Saved` lists `.nfc`, `.mfd`, and `.ndef` files from `~/captures/cz-nfc` (or `/run/user/1000/cz-loot/cz-nfc` while the vault is locked). To convert dumps in a terminal, run `cz-cap nfc-convert <input> <output>` between `.nfc`, `.mfd`, and `.ndef`. If an input `.nfc` dump has unread or locked `??` bytes, exporting to raw `.mfd` prints a warning with the unknown block and byte counts. Pass `--strict` to refuse incomplete `.mfd` exports instead of writing zero bytes.
+
+### Inspect MIFARE Classic Sectors and Known Keys
+
+`M1 Sectors` inspects captured MIFARE Classic tags and opened `.nfc` or `.mfd` dumps:
+
+- `Hygiene` summarizes sectors opened by built-in public keys, user known keys, or left locked. Press `Enter` to list the sector numbers in each group, including corrupted trailers.
+- `MAD` decodes MIFARE Application Directory v1 (sector 0) and v2 (sector 0 and sector 16 on 4K). It checks the MAD CRC-8 byte and marks NFC Forum NDEF sectors (`0xE103`) and custom application IDs.
+- Each sector row (`S00` to `S39`) decodes trailer bytes `6` to `8` and GPB byte `9`. It checks the `~C1`, `~C2`, and `~C3` complement bits first and flags corrupted access bits instead of guessing permissions. Press `Enter` on a sector to view data-block permissions (or 4K groups `0..4`, `5..9`, and `10..14`) and trailer rules. That window also decodes valid MIFARE Value Blocks into a signed 32-bit value and backup address byte alongside raw hex.
+
+Select `M1 Keyring` on `Home` (or press `5` `Keys` in `M1 Sectors` or `7` `Keys` in `M1 Write`) to manage explicit user-supplied known keys. The app does not run cryptanalytic key-cracking attacks:
+
+- Press `8` (`Add Key`) to type a 12-hex-digit (6-byte) known key on the keyboard. Keys appear masked on the screen and never print to system logs or error messages.
+- Place `known_keys.txt` or `*.keys` files in `~/captures/cz-nfc`, with one 12-hex-digit key on each line. The parser ignores blank lines and `#` comments, and loads up to 64 deduplicated user keys alongside the built-in public keys.
+- While the vault is locked, added keys stage in `/run/user/1000/cz-loot/cz-nfc` in RAM. When you unlock the vault, the device moves them into `~/captures/cz-nfc`.
+
+### Format NDEF and Write Safe M1 Blocks
+
+Select `Format / Write M1` on `Home`, or press `7` (`Write`) in `M1 Sectors`, to write to a MIFARE Classic tag with known keys. Press `5` (`Mode`) to choose between two modes:
+
+- `Format NDEF (MAD)`: composes a URL, plain text, or Wi-Fi (`application/vnd.wfa.wsc`) record on the device, or takes a loaded NDEF message. The formatter writes the NDEF TLV (`0x03 ... 0xFE`) with NDEF Key A (`D3 F7 D3 F7 D3 F7`), access bits `7F 07 88`, and GPB `0x40`. It updates MAD v1 (and MAD v2 in sector 16 on 4K when needed) with a valid CRC-8 last.
+- `Safe Block Write`: writes 16 raw hex bytes or an encoded signed 32-bit MIFARE Value Block to one non-zero data block. Use Left and Right on `Target` to lock the write to the UID of the selected M1 tag.
+
+All MIFARE Classic writes enforce these anti-brick guards:
+
+- If `Passive` mode is on, all write controls lock and any running write stops at once.
+- Pressing `8` (`Next`) opens `Confirm Write` without turning on the RF field. You must press `8` (`Confirm`) to transmit.
+- Sector 0 Block 0 (manufacturer and UID block) is banned unconditionally in both the UI and the `cz-cap` driver.
+- `Safe Block Write` rejects all sector trailer blocks, including 4K trailers `143` to `255`. Only the NDEF formatter can write a trailer, after making sure that `C1`, `C2`, and `C3` complements are valid and recovery writes remain enabled.
+- Every written block runs an immediate Read-After-Write check. If the tag leaves the field mid-write, the screen reports the exact sector, block, and completed block count.
+
+### Compare Saved M1 Dumps
+
+Select `M1 Dump Diff` on `Home`, press `6` (`Diff`) in `M1 Sectors`, or press `7` (`Diff`) on an M1 dump in `Saved` to compare two M1 dumps of matching size:
+
+- The header reports `X blocks differ across Y sectors` and lists locked sectors separately instead of treating unknown `??` bytes as zeros.
+- Use Up, Down, Page Up, and Page Down to step through changed blocks. Press `Enter` on a row to compare old and new hex bytes and see the numeric delta for valid Value Blocks.
 
 ### Emulate a Tag
 
