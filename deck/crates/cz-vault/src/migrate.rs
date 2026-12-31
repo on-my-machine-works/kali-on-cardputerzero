@@ -40,7 +40,7 @@ fn digest(fd: RawFd) -> Result<[u8; 32]> {
     loop {
         signals::check()?;
         match sys::read(fd, &mut buf)? {
-            0 => return Ok(hash.finish()),
+            0 => return Ok(hash.finalize()),
             n => hash.update(&buf[..n]),
         }
     }

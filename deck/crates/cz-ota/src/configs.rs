@@ -145,7 +145,7 @@ pub fn hash(path: &Path) -> io::Result<String> {
 
 fn hex(hash: Sha256) -> String {
     let mut text = String::with_capacity(64);
-    for byte in hash.finish() {
+    for byte in hash.finalize() {
         let _ = write!(text, "{byte:02x}");
     }
     text

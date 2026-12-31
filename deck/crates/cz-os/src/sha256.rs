@@ -55,6 +55,10 @@ impl Drop for Sha256 {
 }
 
 impl Sha256 {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn update(&mut self, mut data: &[u8]) {
         self.len += data.len() as u64;
         if self.filled > 0 {
@@ -91,7 +95,7 @@ impl Sha256 {
     }
 
     /// For data that is not secret.
-    pub fn finish(mut self) -> [u8; 32] {
+    pub fn finalize(mut self) -> [u8; 32] {
         let mut out = [0; 32];
         self.digest(&mut out);
         out
@@ -131,9 +135,9 @@ fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
 }
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::default();
+    let mut h = Sha256::new();
     h.update(data);
-    h.finish()
+    h.finalize()
 }
 
 #[cfg(test)]
@@ -174,9 +178,9 @@ mod tests {
         for len in [0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 1000] {
             let whole = sha256(&data[..len]);
             for step in [1, 3, 63, 64, 65, 200] {
-                let mut h = Sha256::default();
+                let mut h = Sha256::new();
                 data[..len].chunks(step).for_each(|part| h.update(part));
-                assert_eq!(h.finish(), whole, "{len} bytes in parts of {step}");
+                assert_eq!(h.finalize(), whole, "{len} bytes in parts of {step}");
             }
         }
     }
