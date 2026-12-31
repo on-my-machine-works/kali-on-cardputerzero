@@ -1010,6 +1010,7 @@ name = "cz-mesh-pipe"
 version = "0.1.0"
 dependencies = [
  "cz-cap",
+ "cz-os",
  "libc",
  "serde",
  "serde_json",

@@ -13,6 +13,7 @@ name = "cz-mesh-pipe"
 path = "src/main.rs"
 
 [dependencies]
+cz-os = { workspace = true }
 cz-cap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
