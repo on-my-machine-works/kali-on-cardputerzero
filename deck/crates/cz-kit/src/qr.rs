@@ -576,25 +576,20 @@ pub fn build_qr_view(
         return Err(format!("Over 4 KB ({} B)", payload.len()));
     }
     let file_name = file_name.into();
-    let (total_frames, mode_str) =
-        if std::str::from_utf8(payload).is_ok() && !payload.is_empty() {
-            if let Some((m, scale)) = encode_fitting_canvas(payload) {
-                (1usize, format!("RAW V{} ({scale}px)", m.version))
-            } else {
-                let n = qrs_frames(&file_name, payload).len();
-                (n, format!("QRS {}/{n} (2px)", (frame_idx % n) + 1))
-            }
+    let (total_frames, mode_str) = if std::str::from_utf8(payload).is_ok() && !payload.is_empty() {
+        if let Some((m, scale)) = encode_fitting_canvas(payload) {
+            (1usize, format!("RAW V{} ({scale}px)", m.version))
         } else {
             let n = qrs_frames(&file_name, payload).len();
             (n, format!("QRS {}/{n} (2px)", (frame_idx % n) + 1))
-        };
+        }
+    } else {
+        let n = qrs_frames(&file_name, payload).len();
+        (n, format!("QRS {}/{n} (2px)", (frame_idx % n) + 1))
+    };
 
     let idx = frame_idx % total_frames.max(1);
-    let hint = if total_frames > 1 {
-        "L/R step frames"
-    } else {
-        "Scan with phone"
-    };
+    let hint = if total_frames > 1 { "L/R step frames" } else { "Scan with phone" };
     let items = vec![
         Kv::new("Type", kind_label).tone(Tone::Accent),
         Kv::new("Mode", mode_str).tone(Tone::Ok),
@@ -693,9 +688,8 @@ mod tests {
             }
             !c
         }
-        let synth = |n: usize| -> Vec<u8> {
-            (0..n).map(|k| ((k * 37 + 0x21) % 95 + 0x20) as u8).collect()
-        };
+        let synth =
+            |n: usize| -> Vec<u8> { (0..n).map(|k| ((k * 37 + 0x21) % 95 + 0x20) as u8).collect() };
         let vectors: &[(Vec<u8>, QrEcc, u8, u32)] = &[
             (b"https://kali.org".to_vec(), QrEcc::Medium, 2, 0x9D4F_43B5),
             (b"https://kali.org".to_vec(), QrEcc::Low, 1, 0x4152_B374),
