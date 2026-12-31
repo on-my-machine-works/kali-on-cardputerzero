@@ -73,7 +73,7 @@ OTA_VERSION=dev-local OUT_DIR="$(mktemp -d)" ./scripts/build-ota-bundle.sh --fas
 ## Check the Build
 
 ```bash
-# Shell: rustfmt, clippy, tests, a build without the device, colour tokens, and the OTA install plan:
+# Rustfmt, clippy across Shell, Deck and Unleashed (all CI features), shell tests, colour tokens, and the OTA install plan:
 sh shell/ci/cz-check.sh
 
 # All scripts, workflows, themes, and system files (about two minutes):
