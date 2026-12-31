@@ -31,6 +31,15 @@ fn assert_native_softkeys(app: &cz_nfc::App) {
                 }
             })
             .unwrap(),
+        View::MfcWrite => "Next",
+        View::MfcWriteConfirm => app
+            .inspect(|m| match &m.write_exec {
+                cz_nfc::mfc_write_ui::MfcWriteExecState::Confirm => "Confirm",
+                cz_nfc::mfc_write_ui::MfcWriteExecState::Running(_) => "Abort",
+                cz_nfc::mfc_write_ui::MfcWriteExecState::Done(Ok(_)) => "Done",
+                cz_nfc::mfc_write_ui::MfcWriteExecState::Done(Err(_)) => "Retry",
+            })
+            .unwrap(),
         View::Saved => "Open",
         View::Emulate | View::Bridge => "Stop",
         View::Help => "",

@@ -26,6 +26,8 @@ pub mod flipper_nfc;
 pub mod mfc_diff;
 #[cfg(feature = "gui")]
 pub mod mfc_inspect;
+#[cfg(feature = "gui")]
+pub mod mfc_write_ui;
 pub mod st25;
 #[cfg(feature = "gui")]
 pub mod state;
@@ -429,9 +431,10 @@ mod gui {
                         self.model.selected_tag = tags.first().cloned();
                     }
                     Effect::StartPoll => self.start_poll(),
-                    Effect::StopPoll | Effect::StopEmulate | Effect::StopBridge => {
-                        self.stop_worker()
-                    }
+                    Effect::StopPoll
+                    | Effect::StopEmulate
+                    | Effect::StopBridge
+                    | Effect::StopWrite => self.stop_worker(),
                     Effect::SaveTag(tag) => self.save_tag(&tag),
                     Effect::ReloadVault => self.reload_vault(),
                     Effect::ReloadKeyring => self.reload_keyring(),
@@ -443,6 +446,7 @@ mod gui {
                         prompt,
                         initial,
                     } => self.open_input(title, prompt, initial),
+                    Effect::StartWrite(job) => self.start_write(job),
                     Effect::StartEmulate(tag) => self.start_emulate(tag),
                     Effect::StartBridge => self.start_bridge(),
                     Effect::PushHub(target) => match self.hub.push(target) {
@@ -463,12 +467,142 @@ mod gui {
                 i.model.reading = None;
                 i.model.emulating = false;
                 i.model.bridging = false;
+                i.model.writing = false;
                 i.model.bridge_state.rf_state = cz_cap::pn532::BridgeRfState::Stopped;
                 i.model.bridge_state.client_connected = false;
                 i.model.bridge_state.active_target = None;
                 i.model.toast = "Cap unavailable".into();
                 i.model.push_log(e);
                 i.model.set_preflight(check);
+            });
+        }
+
+        fn start_write(&mut self, job: crate::mfc_write_ui::MfcWriteJob) {
+            use crate::mfc_write_ui::MfcWriteJob;
+            use cz_cap::mfc_write::{
+                format_mfc_ndef_on, write_mfc_data_block_on, MfcWriteError,
+            };
+
+            self.stop_worker();
+            if let Err(msg) = job.validate() {
+                self.model
+                    .on_write_finished(Err(MfcWriteError::InvalidNdef(msg)));
+                return;
+            }
+            let no = self.work_no;
+            let user_keys = self.model.keyring.all_user_keys();
+            let demo = self.model.demo;
+            WORKER.start(move |stop| {
+                let abort = || stop.load(Ordering::Relaxed);
+                let mut last_post = std::time::Instant::now();
+                let mut on_prog = |prog: cz_cap::mfc_write::MfcWriteProgress| {
+                    let immediate = prog.done_blocks == 0
+                        || (prog.total_blocks > 0 && prog.done_blocks >= prog.total_blocks)
+                        || last_post.elapsed() >= Duration::from_millis(60);
+                    if immediate {
+                        last_post = std::time::Instant::now();
+                        post_for(no, move |i| i.model.on_write_progress(prog));
+                    }
+                };
+
+                if demo {
+                    let mut mock = cz_cap::pn532::MockNfcBackend::classic_1k();
+                    let res = match &job {
+                        MfcWriteJob::FormatNdef {
+                            expected_uid,
+                            ndef_msg,
+                            ..
+                        } => format_mfc_ndef_on(
+                            &mut mock,
+                            expected_uid.as_deref(),
+                            ndef_msg,
+                            &user_keys,
+                            &abort,
+                            &mut on_prog,
+                        ),
+                        MfcWriteJob::WriteDataBlock {
+                            expected_uid,
+                            block,
+                            data,
+                            ..
+                        } => write_mfc_data_block_on(
+                            &mut mock,
+                            expected_uid.as_deref(),
+                            *block,
+                            *data,
+                            &user_keys,
+                            &abort,
+                            &mut on_prog,
+                        ),
+                    };
+                    if !stop.load(Ordering::Relaxed) {
+                        post_for(no, move |i| i.model.on_write_finished(res));
+                    }
+                    return;
+                }
+
+                let (mut session, mut st25) = match open_st25_session(APP) {
+                    Ok(pair) => pair,
+                    Err(e) => return Self::explain_failure(no, stop, e),
+                };
+                let mut final_res = Err(MfcWriteError::NoTagInField);
+                for attempt in 0..30 {
+                    if stop.load(Ordering::Relaxed) {
+                        final_res = Err(MfcWriteError::Aborted);
+                        break;
+                    }
+                    if passive_enabled() {
+                        final_res = Err(MfcWriteError::PassiveBlocked);
+                        break;
+                    }
+                    let res = match &job {
+                        MfcWriteJob::FormatNdef {
+                            expected_uid,
+                            ndef_msg,
+                            ..
+                        } => format_mfc_ndef_on(
+                            &mut st25,
+                            expected_uid.as_deref(),
+                            ndef_msg,
+                            &user_keys,
+                            &abort,
+                            &mut on_prog,
+                        ),
+                        MfcWriteJob::WriteDataBlock {
+                            expected_uid,
+                            block,
+                            data,
+                            ..
+                        } => write_mfc_data_block_on(
+                            &mut st25,
+                            expected_uid.as_deref(),
+                            *block,
+                            *data,
+                            &user_keys,
+                            &abort,
+                            &mut on_prog,
+                        ),
+                    };
+                    match res {
+                        Err(MfcWriteError::NoTagInField) if attempt < 29 => {
+                            for _ in 0..3 {
+                                if stop.load(Ordering::Relaxed) || passive_enabled() {
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(40));
+                            }
+                        }
+                        other => {
+                            final_res = other;
+                            break;
+                        }
+                    }
+                }
+                drop(st25);
+                session.restore();
+                if !stop.load(Ordering::Relaxed) {
+                    post_for(no, move |i| i.model.on_write_finished(final_res));
+                }
             });
         }
 

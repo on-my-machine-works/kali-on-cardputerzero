@@ -6,7 +6,9 @@ use cz_cap::mfc_codec::{is_builtin_public_key, MfcSize};
 use cz_cap::mfc_keyring::{
     format_masked_user_key, parse_user_key_input, LoadedKeyring, MAX_USER_KEYS,
 };
+use cz_cap::mfc_write::{MfcWriteError, MfcWriteProgress, MfcWriteReport};
 use cz_cap::nfc_deep::ReadProgress;
+use cz_cap::nfc_fmt::tag_to_ndef;
 use cz_cap::pn532::{
     pn532_opcode_name, BridgeRfState, BridgeState, BridgeTarget, BridgeTargetKind,
 };
@@ -24,6 +26,10 @@ use crate::mfc_diff::{diff_mfc_dumps, inspect_mfc_diff_popup, tag_diff_label, Mf
 use crate::mfc_inspect::{
     build_mfc_sector_rows, inspect_mfc_mad_popup, inspect_mfc_sector_popup,
     inspect_mfc_security_or_hygiene_popup, raw_block_annotation, SECTOR_KEY_W,
+};
+use crate::mfc_write_ui::{
+    build_write_confirm_rows, format_16_byte_hex_compact, parse_16_byte_hex_input, BlockDataKind,
+    MfcWriteDraft, MfcWriteExecState, MfcWriteJob, MfcWriteMode, NdefComposeKind,
 };
 
 pub const APP: &str = "cz-nfc";
@@ -52,6 +58,8 @@ pub enum View {
     Keyring,
     MfcDiffPick,
     MfcDiff,
+    MfcWrite,
+    MfcWriteConfirm,
     Qr,
     Help,
 }
@@ -59,6 +67,14 @@ pub enum View {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InputField {
     AddUserKey,
+    NdefUrl,
+    NdefText,
+    WifiSsid,
+    WifiPass,
+    WriteBlockNum,
+    WriteRawHex,
+    WriteValueI32,
+    WriteValueAddr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +95,8 @@ pub enum Effect {
         prompt: String,
         initial: String,
     },
+    StartWrite(MfcWriteJob),
+    StopWrite,
     StartEmulate(NfcTag),
     StopEmulate,
     StartBridge,
@@ -492,6 +510,10 @@ pub struct Model {
     pub pending_input: Option<InputField>,
     pub diff_target: Option<NfcTag>,
     pub diff_report: Option<MfcDiffReport>,
+    pub writing: bool,
+    pub write_draft: MfcWriteDraft,
+    pub write_job: Option<MfcWriteJob>,
+    pub write_exec: MfcWriteExecState,
     pub loot: Option<LootDir>,
     pub toast: String,
     pub logs: VecDeque<String>,
@@ -506,6 +528,8 @@ pub struct Model {
     pub keyring_nav: ListNav,
     pub diff_pick_nav: ListNav,
     pub diff_nav: ListNav,
+    pub write_nav: ListNav,
+    pub write_confirm_nav: ListNav,
     pub help_nav: ListNav,
     pub pre_nav: ListNav,
 }
@@ -513,7 +537,7 @@ pub struct Model {
 impl Model {
     pub fn new(demo: bool, preflight: PreflightCheck, loot: Option<LootDir>) -> Self {
         let mut home_nav = ListNav::table();
-        home_nav.set_len(6);
+        home_nav.set_len(7);
         let mut read_nav = ListNav::detail();
         read_nav.set_len(3);
         let mut pre_nav = ListNav::detail();
@@ -554,6 +578,10 @@ impl Model {
             pending_input: None,
             diff_target: None,
             diff_report: None,
+            writing: false,
+            write_draft: MfcWriteDraft::default(),
+            write_job: None,
+            write_exec: MfcWriteExecState::Confirm,
             loot,
             toast: String::new(),
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
@@ -568,6 +596,8 @@ impl Model {
             keyring_nav: ListNav::table(),
             diff_pick_nav: ListNav::table(),
             diff_nav: ListNav::detail(),
+            write_nav: ListNav::detail(),
+            write_confirm_nav: ListNav::detail(),
             help_nav,
             pre_nav,
         }
@@ -620,7 +650,7 @@ impl Model {
     /// Passive can come on at any time. A field or an emulation that runs then has to stop.
     pub fn set_passive(&mut self, on: bool) -> Vec<Effect> {
         self.passive = on;
-        if !on || !(self.polling || self.emulating || self.bridging) {
+        if !on || !(self.polling || self.emulating || self.bridging || self.writing) {
             return Vec::new();
         }
         self.toast = "Stopped: Passive ON".into();
@@ -638,6 +668,12 @@ impl Model {
             self.bridge_state.client_connected = false;
             self.bridge_state.active_target = None;
             eff.push(Effect::StopBridge);
+        }
+        if std::mem::take(&mut self.writing) {
+            self.write_exec = MfcWriteExecState::Done(Err(MfcWriteError::PassiveBlocked));
+            let (_, rows) = build_write_confirm_rows(self.write_job.as_ref(), &self.write_exec);
+            self.write_confirm_nav.set_len(rows.len());
+            eff.push(Effect::StopWrite);
         }
         eff
     }
@@ -751,6 +787,95 @@ impl Model {
                     Vec::new()
                 }
             },
+            InputField::NdefUrl => {
+                let trimmed = raw.trim();
+                match cz_cap::mfc_codec::encode_ndef_uri(trimmed) {
+                    Ok(_) => {
+                        self.write_draft.url = trimmed.to_string();
+                        self.sync_write_nav();
+                    }
+                    Err(msg) => self.toast = msg,
+                }
+                Vec::new()
+            }
+            InputField::NdefText => {
+                match cz_cap::mfc_codec::encode_ndef_text("en", &raw) {
+                    Ok(_) => {
+                        self.write_draft.text = raw;
+                        self.sync_write_nav();
+                    }
+                    Err(msg) => self.toast = msg,
+                }
+                Vec::new()
+            }
+            InputField::WifiSsid => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.len() > 32 {
+                    self.toast = "SSID must be 1..32 bytes".into();
+                } else {
+                    self.write_draft.wifi_ssid = trimmed.to_string();
+                    self.sync_write_nav();
+                }
+                Vec::new()
+            }
+            InputField::WifiPass => {
+                if raw.len() > 64 {
+                    self.toast = "Wi-Fi key max 64 bytes".into();
+                } else {
+                    self.write_draft.wifi_pass = raw;
+                    self.sync_write_nav();
+                }
+                Vec::new()
+            }
+            InputField::WriteBlockNum => {
+                let max_blks = MfcWriteDraft::max_blocks_for(self.active_m1_tag());
+                match raw.trim().parse::<usize>() {
+                    Ok(blk) => match self.write_draft.set_block_checked(blk, max_blks) {
+                        Ok(()) => self.sync_write_nav(),
+                        Err(msg) => self.toast = msg,
+                    },
+                    Err(_) => self.toast = "Enter block number".into(),
+                }
+                Vec::new()
+            }
+            InputField::WriteRawHex => {
+                match parse_16_byte_hex_input(&raw) {
+                    Ok(bytes) => {
+                        self.write_draft.raw_hex = bytes;
+                        self.sync_write_nav();
+                    }
+                    Err(msg) => self.toast = msg.into(),
+                }
+                Vec::new()
+            }
+            InputField::WriteValueI32 => {
+                match raw.trim().parse::<i32>() {
+                    Ok(val) => {
+                        self.write_draft.value_i32 = val;
+                        self.sync_write_nav();
+                    }
+                    Err(_) => self.toast = "Enter signed 32-bit integer".into(),
+                }
+                Vec::new()
+            }
+            InputField::WriteValueAddr => {
+                let s = raw.trim();
+                let parsed = if let Some(hex) =
+                    s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))
+                {
+                    u8::from_str_radix(hex, 16)
+                } else {
+                    s.parse::<u8>()
+                };
+                match parsed {
+                    Ok(addr) => {
+                        self.write_draft.value_addr = addr;
+                        self.sync_write_nav();
+                    }
+                    Err(_) => self.toast = "Addr must be 0..255 (or 0xNN)".into(),
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -1019,6 +1144,270 @@ impl Model {
         }
     }
 
+    fn active_m1_tag(&self) -> Option<&NfcTag> {
+        self.selected_tag
+            .as_ref()
+            .filter(|t| MfcSize::detect(t).is_some())
+    }
+
+    fn loaded_ndef_tag(&self) -> Option<&NfcTag> {
+        self.selected_tag
+            .as_ref()
+            .filter(|t| tag_to_ndef(t).is_ok())
+            .or_else(|| self.read_tags.iter().find(|t| tag_to_ndef(t).is_ok()))
+            .or_else(|| self.vault_tags.iter().find(|t| tag_to_ndef(t).is_ok()))
+    }
+
+    fn sync_write_nav(&mut self) {
+        let len = self
+            .write_draft
+            .form_rows(self.active_m1_tag(), self.loaded_ndef_tag())
+            .len();
+        self.write_nav.set_len(len);
+    }
+
+    fn open_mfc_write(&mut self) -> Vec<Effect> {
+        if self.blocked() {
+            return Vec::new();
+        }
+        self.sync_write_nav();
+        self.write_nav.select(0);
+        if self.stack.current() != View::MfcWrite {
+            self.stack.push(View::MfcWrite);
+        }
+        Vec::new()
+    }
+
+    fn write_row_input_field(&self, row: usize) -> Option<InputField> {
+        match self.write_draft.mode {
+            MfcWriteMode::FormatNdef => match (self.write_draft.ndef_kind, row) {
+                (NdefComposeKind::Url, 2) => Some(InputField::NdefUrl),
+                (NdefComposeKind::Text, 2) => Some(InputField::NdefText),
+                (NdefComposeKind::Wifi, 2) => Some(InputField::WifiSsid),
+                (NdefComposeKind::Wifi, 3) => Some(InputField::WifiPass),
+                _ => None,
+            },
+            MfcWriteMode::WriteDataBlock => match (self.write_draft.block_kind, row) {
+                (_, 1) => Some(InputField::WriteBlockNum),
+                (BlockDataKind::RawHex, 3) => Some(InputField::WriteRawHex),
+                (BlockDataKind::ValueBlock, 3) => Some(InputField::WriteValueI32),
+                (BlockDataKind::ValueBlock, 4) => Some(InputField::WriteValueAddr),
+                _ => None,
+            },
+        }
+    }
+
+    fn default_write_input_field(&self) -> Option<InputField> {
+        self.write_row_input_field(self.write_nav.sel).or(match self.write_draft.mode {
+            MfcWriteMode::FormatNdef => match self.write_draft.ndef_kind {
+                NdefComposeKind::Url => Some(InputField::NdefUrl),
+                NdefComposeKind::Text => Some(InputField::NdefText),
+                NdefComposeKind::Wifi => Some(InputField::WifiSsid),
+                NdefComposeKind::Loaded => None,
+            },
+            MfcWriteMode::WriteDataBlock => match self.write_draft.block_kind {
+                BlockDataKind::RawHex => Some(InputField::WriteRawHex),
+                BlockDataKind::ValueBlock => Some(InputField::WriteValueI32),
+            },
+        })
+    }
+
+    fn open_write_field_editor(&mut self, field: InputField) -> Vec<Effect> {
+        self.pending_input = Some(field);
+        let (title, prompt, initial) = match field {
+            InputField::AddUserKey => (
+                "Add Known M1 Key (12 hex)".into(),
+                "Key Hex>".into(),
+                String::new(),
+            ),
+            InputField::NdefUrl => (
+                "NDEF URL Payload".into(),
+                "URL>".into(),
+                self.write_draft.url.clone(),
+            ),
+            InputField::NdefText => (
+                "NDEF Plain Text".into(),
+                "Text>".into(),
+                self.write_draft.text.clone(),
+            ),
+            InputField::WifiSsid => (
+                "Wi-Fi SSID (1..32 chars)".into(),
+                "SSID>".into(),
+                self.write_draft.wifi_ssid.clone(),
+            ),
+            InputField::WifiPass => (
+                "Wi-Fi Key (blank = Open)".into(),
+                "Key>".into(),
+                self.write_draft.wifi_pass.clone(),
+            ),
+            InputField::WriteBlockNum => (
+                "Safe M1 Data Block (no Blk 0/trailer)".into(),
+                "Block>".into(),
+                self.write_draft.block.to_string(),
+            ),
+            InputField::WriteRawHex => (
+                "Block Data (32 hex digits)".into(),
+                "Hex16B>".into(),
+                format_16_byte_hex_compact(&self.write_draft.raw_hex),
+            ),
+            InputField::WriteValueI32 => (
+                "MIFARE Value Block (i32)".into(),
+                "Value>".into(),
+                self.write_draft.value_i32.to_string(),
+            ),
+            InputField::WriteValueAddr => (
+                "Value Block Backup Addr (0..255)".into(),
+                "Addr>".into(),
+                self.write_draft.value_addr.to_string(),
+            ),
+        };
+        vec![Effect::OpenInput {
+            title,
+            prompt,
+            initial,
+        }]
+    }
+
+    fn stage_write_confirm(&mut self) -> Vec<Effect> {
+        if self.blocked() {
+            return Vec::new();
+        }
+        match self
+            .write_draft
+            .build_job(self.active_m1_tag(), self.loaded_ndef_tag())
+        {
+            Ok(job) => {
+                self.writing = false;
+                self.write_exec = MfcWriteExecState::Confirm;
+                let (_, rows) = build_write_confirm_rows(Some(&job), &self.write_exec);
+                self.write_confirm_nav.set_len(rows.len());
+                self.write_confirm_nav.select(0);
+                self.write_job = Some(job);
+                self.stack.push(View::MfcWriteConfirm);
+            }
+            Err(msg) => {
+                self.toast = msg;
+            }
+        }
+        Vec::new()
+    }
+
+    fn handle_write_form_key(&mut self, key: DeckKey) -> Vec<Effect> {
+        let rows = self
+            .write_draft
+            .form_rows(self.active_m1_tag(), self.loaded_ndef_tag());
+        let target_row_idx = rows.len().saturating_sub(2);
+        let sel = self.write_nav.sel;
+        let max_blks = MfcWriteDraft::max_blocks_for(self.active_m1_tag());
+
+        match key {
+            DeckKey::Soft(1) => {
+                self.write_draft.mode = self.write_draft.mode.toggle();
+                self.sync_write_nav();
+                Vec::new()
+            }
+            DeckKey::Soft(2) => {
+                if let Some(field) = self.default_write_input_field() {
+                    self.open_write_field_editor(field)
+                } else {
+                    Vec::new()
+                }
+            }
+            DeckKey::Soft(3) => self.open_keyring(),
+            DeckKey::Soft(4) => self.stage_write_confirm(),
+            DeckKey::Left | DeckKey::Right => {
+                let fwd = key == DeckKey::Right;
+                if sel == 0 {
+                    self.write_draft.mode = self.write_draft.mode.toggle();
+                    self.sync_write_nav();
+                } else if sel == target_row_idx && self.active_m1_tag().is_some() {
+                    self.write_draft.lock_uid = !self.write_draft.lock_uid;
+                } else {
+                    match self.write_draft.mode {
+                        MfcWriteMode::FormatNdef if sel == 1 => {
+                            self.write_draft.ndef_kind = self.write_draft.ndef_kind.step(fwd);
+                            self.sync_write_nav();
+                        }
+                        MfcWriteMode::WriteDataBlock if sel == 1 => {
+                            self.write_draft.step_safe_block(fwd, max_blks);
+                        }
+                        MfcWriteMode::WriteDataBlock if sel == 2 => {
+                            self.write_draft.block_kind = self.write_draft.block_kind.toggle();
+                            self.sync_write_nav();
+                        }
+                        MfcWriteMode::WriteDataBlock
+                            if self.write_draft.block_kind == BlockDataKind::ValueBlock
+                                && sel == 3 =>
+                        {
+                            self.write_draft.value_i32 = if fwd {
+                                self.write_draft.value_i32.saturating_add(1)
+                            } else {
+                                self.write_draft.value_i32.saturating_sub(1)
+                            };
+                        }
+                        MfcWriteMode::WriteDataBlock
+                            if self.write_draft.block_kind == BlockDataKind::ValueBlock
+                                && sel == 4 =>
+                        {
+                            self.write_draft.value_addr = if fwd {
+                                self.write_draft.value_addr.wrapping_add(1)
+                            } else {
+                                self.write_draft.value_addr.wrapping_sub(1)
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+                Vec::new()
+            }
+            DeckKey::Enter => {
+                if let Some(field) = self.write_row_input_field(sel) {
+                    return self.open_write_field_editor(field);
+                }
+                if sel == 0 {
+                    self.write_draft.mode = self.write_draft.mode.toggle();
+                    self.sync_write_nav();
+                } else if sel == 1 && self.write_draft.mode == MfcWriteMode::FormatNdef {
+                    self.write_draft.ndef_kind = self.write_draft.ndef_kind.step(true);
+                    self.sync_write_nav();
+                } else if sel == 2 && self.write_draft.mode == MfcWriteMode::WriteDataBlock {
+                    self.write_draft.block_kind = self.write_draft.block_kind.toggle();
+                    self.sync_write_nav();
+                } else if sel == target_row_idx && self.active_m1_tag().is_some() {
+                    self.write_draft.lock_uid = !self.write_draft.lock_uid;
+                } else {
+                    self.popup = InspectPopup::row(&self.write_nav, &rows);
+                }
+                Vec::new()
+            }
+            k if self.write_nav.key(k) => Vec::new(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn on_write_progress(&mut self, prog: MfcWriteProgress) {
+        if self.writing {
+            self.write_exec = MfcWriteExecState::Running(Some(prog));
+        }
+    }
+
+    pub fn on_write_finished(&mut self, res: Result<MfcWriteReport, MfcWriteError>) {
+        self.writing = false;
+        match &res {
+            Ok(rep) => {
+                self.toast = "M1 write verified".into();
+                self.push_log(format!("m1 write ok: {}", rep.summary));
+            }
+            Err(err) => {
+                self.toast = fit_px(&err.to_string(), 144);
+                self.push_log(format!("m1 write err: {err}"));
+            }
+        }
+        self.write_exec = MfcWriteExecState::Done(res);
+        let (_, rows) = build_write_confirm_rows(self.write_job.as_ref(), &self.write_exec);
+        self.write_confirm_nav.set_len(rows.len());
+    }
+
     fn open_raw(&mut self, tag: NfcTag) {
         self.selected_tag = Some(tag);
         let len = self.raw_rows().0.len();
@@ -1234,7 +1623,8 @@ impl Model {
             2 => self.quick_emulate(),
             3 => self.start_bridge(),
             4 => self.open_keyring(),
-            _ => self.open_diff_picker(None),
+            5 => self.open_diff_picker(None),
+            _ => self.open_mfc_write(),
         }
     }
 
@@ -1258,6 +1648,11 @@ impl Model {
                     self.bridge_state.client_connected = false;
                     self.bridge_state.active_target = None;
                     vec![Effect::StopBridge]
+                }
+                View::MfcWriteConfirm if self.writing => {
+                    self.writing = false;
+                    self.write_exec = MfcWriteExecState::Confirm;
+                    vec![Effect::StopWrite]
                 }
                 _ => Vec::new(),
             }
@@ -1527,6 +1922,7 @@ impl Model {
                 }
                 DeckKey::Soft(1) => self.open_keyring(),
                 DeckKey::Soft(2) => self.open_diff_picker(self.selected_tag.clone()),
+                DeckKey::Soft(3) => self.open_mfc_write(),
                 DeckKey::Soft(4) => {
                     if let Some(tag) = self.selected_tag.clone() {
                         vec![Effect::SaveTag(tag)]
@@ -1586,6 +1982,68 @@ impl Model {
                     Vec::new()
                 }
                 k if self.diff_nav.key(k) => Vec::new(),
+                _ => Vec::new(),
+            },
+            View::MfcWrite => self.handle_write_form_key(key),
+            View::MfcWriteConfirm => match key {
+                DeckKey::Enter => {
+                    let (_, rows) =
+                        build_write_confirm_rows(self.write_job.as_ref(), &self.write_exec);
+                    self.popup = InspectPopup::row(&self.write_confirm_nav, &rows);
+                    Vec::new()
+                }
+                DeckKey::Soft(1) => match &self.write_exec {
+                    MfcWriteExecState::Done(Ok(_)) => {
+                        while matches!(
+                            self.stack.current(),
+                            View::MfcWriteConfirm | View::MfcWrite
+                        ) {
+                            self.stack.pop();
+                        }
+                        self.start_read()
+                    }
+                    MfcWriteExecState::Done(Err(_)) => self.open_keyring(),
+                    _ => Vec::new(),
+                },
+                DeckKey::Soft(4) => match &self.write_exec {
+                    MfcWriteExecState::Confirm | MfcWriteExecState::Done(Err(_)) => {
+                        if self.blocked() {
+                            return Vec::new();
+                        }
+                        let Some(job) = self.write_job.clone() else {
+                            return Vec::new();
+                        };
+                        if let Err(msg) = job.validate() {
+                            self.toast = msg;
+                            return Vec::new();
+                        }
+                        self.writing = true;
+                        self.write_exec = MfcWriteExecState::Running(None);
+                        let (_, rows) =
+                            build_write_confirm_rows(self.write_job.as_ref(), &self.write_exec);
+                        self.write_confirm_nav.set_len(rows.len());
+                        self.write_confirm_nav.select(0);
+                        vec![Effect::StartWrite(job)]
+                    }
+                    MfcWriteExecState::Running(_) => {
+                        self.writing = false;
+                        self.write_exec = MfcWriteExecState::Done(Err(MfcWriteError::Aborted));
+                        let (_, rows) =
+                            build_write_confirm_rows(self.write_job.as_ref(), &self.write_exec);
+                        self.write_confirm_nav.set_len(rows.len());
+                        vec![Effect::StopWrite]
+                    }
+                    MfcWriteExecState::Done(Ok(_)) => {
+                        while matches!(
+                            self.stack.current(),
+                            View::MfcWriteConfirm | View::MfcWrite
+                        ) {
+                            self.stack.pop();
+                        }
+                        Vec::new()
+                    }
+                },
+                k if self.write_confirm_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
             View::Qr => match key {
@@ -1704,6 +2162,11 @@ impl Model {
                     ),
                     ("M1 Keyring", keys_sub.as_str(), ""),
                     ("M1 Dump Diff", "Compare MIFARE Classic dumps", ""),
+                    (
+                        "Format / Write M1",
+                        "Compose NDEF or write safe data block",
+                        if self.writing { "[ON]" } else { "" },
+                    ),
                 ];
                 let table = Table::windowed(HOME_COLS, &self.home_nav, |i| {
                     let (title, sub, badge) = rows[i];
@@ -2048,7 +2511,7 @@ impl Model {
                         close,
                         Softkey::new("Keys"),
                         Softkey::new("Diff"),
-                        Softkey::none(),
+                        Softkey::probe("Write", self.passive),
                         Softkey::new("Save").enabled(self.selected_tag.is_some()),
                     ],
                     toast: self.toast.clone(),
@@ -2213,6 +2676,69 @@ impl Model {
                     ..Default::default()
                 }
             }
+            View::MfcWrite => {
+                let items = self
+                    .write_draft
+                    .form_rows(self.active_m1_tag(), self.loaded_ndef_tag());
+                let mut nav = self.write_nav;
+                nav.set_len(items.len());
+                let can_edit = self.default_write_input_field().is_some();
+                let heading = match self.write_draft.mode {
+                    MfcWriteMode::FormatNdef => "Compose & Format NDEF on M1",
+                    MfcWriteMode::WriteDataBlock => "Safe M1 Data-Block Writer",
+                };
+                Screen {
+                    title: "M1 Write".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Mode"),
+                        Softkey::new("Edit").enabled(can_edit),
+                        Softkey::new("Keys"),
+                        Softkey::probe("Next", self.passive),
+                    ],
+                    toast: self.toast.clone(),
+                    body: Body::Detail(Detail::windowed(heading, &nav, &items).key_w(64)),
+                    ..Default::default()
+                }
+            }
+            View::MfcWriteConfirm => {
+                let (heading, items) =
+                    build_write_confirm_rows(self.write_job.as_ref(), &self.write_exec);
+                let mut nav = self.write_confirm_nav;
+                nav.set_len(items.len());
+                let (sk1, sk4, busy) = match &self.write_exec {
+                    MfcWriteExecState::Confirm => (
+                        Softkey::none(),
+                        Softkey::probe("Confirm", self.passive),
+                        false,
+                    ),
+                    MfcWriteExecState::Running(_) => (
+                        Softkey::none(),
+                        Softkey::new("Abort").active(true),
+                        true,
+                    ),
+                    MfcWriteExecState::Done(Ok(_)) => (
+                        Softkey::probe("Read", self.passive),
+                        Softkey::new("Done"),
+                        false,
+                    ),
+                    MfcWriteExecState::Done(Err(_)) => (
+                        Softkey::new("Keys"),
+                        Softkey::probe("Retry", self.passive),
+                        false,
+                    ),
+                };
+                Screen {
+                    title: "Confirm Write".into(),
+                    chips,
+                    softkeys: vec![close, sk1, Softkey::none(), Softkey::none(), sk4],
+                    busy,
+                    toast: self.toast.clone(),
+                    body: Body::Detail(Detail::windowed(heading, &nav, &items).key_w(60)),
+                    ..Default::default()
+                }
+            }
             View::Qr => {
                 let body = self
                     .selected_tag
@@ -2277,6 +2803,7 @@ impl Model {
             View::ReadWait => self.polling,
             View::Emulate => self.emulating,
             View::Bridge => self.bridging,
+            View::MfcWriteConfirm => self.writing,
             _ => false,
         };
         screen.with_popup(&self.popup).keep_awake(waits)
@@ -3191,5 +3718,211 @@ mod tests {
             .join("\n");
         assert!(popup_txt.contains("Value: 500 -> 465 (delta -35)"), "{popup_txt}");
         assert!(popup_txt.contains("Old (before.nfc):") && popup_txt.contains("New (Live"), "{popup_txt}");
+    }
+
+    #[test]
+    fn mfc_write_composer_confirm_gate_passive_interlock_and_anti_brick_guards() {
+        use cz_cap::mfc_codec::MfcSize;
+
+        let mut m = ready_model();
+        let mut tag_4k = crate::mock_tags()[1].clone();
+        tag_4k.card_type = "MIFARE Classic 4K".into();
+        tag_4k.sak = Some(0x18);
+        tag_4k.mfc_blocks.resize(256, MfcBlock::known([0u8; 16]));
+        tag_4k.sectors_read = 40;
+        tag_4k.sectors_total = 40;
+        m.select_tag(tag_4k.clone());
+
+        m.set_passive(true);
+        m.home_nav.select(6);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert_eq!(m.view(), View::Home);
+        assert_eq!(m.toast, "Blocked: Passive ON");
+        m.open_mfc_sectors(tag_4k);
+        assert!(m.render().softkeys[3].locked);
+        assert!(m.on_key(DeckKey::Soft(3)).is_empty());
+        assert_eq!(m.view(), View::MfcSectors);
+
+        m.set_passive(false);
+        assert!(m.on_key(DeckKey::Soft(3)).is_empty());
+        assert_eq!(m.view(), View::MfcWrite);
+
+        m.write_nav.select(1);
+        m.on_key(DeckKey::Right);
+        assert_eq!(m.write_draft.ndef_kind, NdefComposeKind::Text);
+        m.write_nav.select(2);
+        assert!(matches!(
+            &m.on_key(DeckKey::Enter)[..],
+            [Effect::OpenInput { .. }]
+        ));
+        m.on_input_accepted("Hello M1 NDEF".into());
+        assert_eq!(m.write_draft.text, "Hello M1 NDEF");
+
+        m.write_nav.select(1);
+        m.on_key(DeckKey::Right);
+        assert_eq!(m.write_draft.ndef_kind, NdefComposeKind::Wifi);
+        m.write_nav.select(2);
+        m.on_key(DeckKey::Enter);
+        m.on_input_accepted("CardputerAP".into());
+        m.write_nav.select(3);
+        m.on_key(DeckKey::Enter);
+        m.on_input_accepted("wpa2pass123".into());
+        assert!(m.render().text().contains("11 char(s) set"));
+
+        m.write_nav.select(1);
+        m.on_key(DeckKey::Right);
+        assert_eq!(m.write_draft.ndef_kind, NdefComposeKind::Loaded);
+        let loaded_txt = m.render().text();
+        assert!(loaded_txt.contains("URI: https://kali.org"), "{loaded_txt}");
+
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(m.view(), View::MfcWriteConfirm);
+        assert!(!m.writing);
+        assert!(m.on_key(DeckKey::Enter).is_empty());
+        assert!(m.popup.take().is_some());
+        assert!(!m.writing);
+
+        m.set_passive(true);
+        assert!(m.render().softkeys[4].locked);
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert!(!m.writing);
+        m.set_passive(false);
+
+        let start_eff = m.on_key(DeckKey::Soft(4));
+        assert!(matches!(
+            &start_eff[..],
+            [Effect::StartWrite(MfcWriteJob::FormatNdef { .. })]
+        ));
+        assert!(m.writing);
+        assert!(m.render().keep_awake);
+
+        m.on_write_progress(MfcWriteProgress {
+            card_type: "MIFARE Classic 4K".into(),
+            sector: 1,
+            block: 5,
+            done_blocks: 2,
+            total_blocks: 7,
+            phase: "Verifying",
+        });
+        assert!(m.render().text().contains("Verifying S01 B005 (2/7)"));
+
+        assert_eq!(m.set_passive(true), vec![Effect::StopWrite]);
+        assert!(!m.writing);
+        assert!(!m.render().keep_awake);
+        assert!(m.render().text().contains("Passive mode is on"));
+        m.set_passive(false);
+
+        m.on_key(DeckKey::Soft(4));
+        assert!(m.writing);
+        m.on_write_finished(Err(MfcWriteError::TagLost {
+            sector: 1,
+            block: 6,
+            done_blocks: 2,
+            total_blocks: 7,
+        }));
+        let lost_txt = m.render().text();
+        assert!(
+            lost_txt.contains("Tag lost at S01 B006 (2/7 blks done)"),
+            "{lost_txt}"
+        );
+
+        m.on_write_finished(Err(MfcWriteError::VerifyMismatch {
+            sector: 1,
+            block: 5,
+        }));
+        assert!(m
+            .render()
+            .text()
+            .contains("Read-after-write mismatch at S01 B005"));
+
+        m.on_key(DeckKey::Back);
+        assert_eq!(m.view(), View::MfcWrite);
+        m.on_key(DeckKey::Soft(1));
+        assert_eq!(m.write_draft.mode, MfcWriteMode::WriteDataBlock);
+
+        m.write_nav.select(1);
+        assert_eq!(m.write_draft.block, 4);
+        m.on_key(DeckKey::Left);
+        assert_eq!(m.write_draft.block, 2);
+        m.on_key(DeckKey::Left);
+        assert_eq!(m.write_draft.block, 1);
+        m.on_key(DeckKey::Left);
+        assert_eq!(m.write_draft.block, 254);
+
+        for (bad_input, needle) in [
+            ("0", "Block 0 (manufacturer) is write-banned"),
+            ("3", "Sector 00 trailer"),
+            ("143", "Sector 32 trailer"),
+        ] {
+            m.on_key(DeckKey::Enter);
+            assert!(m.on_input_accepted(bad_input.into()).is_empty());
+            assert!(m.toast.contains(needle), "got toast: {}", m.toast);
+            assert_eq!(m.write_draft.block, 254);
+        }
+        assert!(
+            MfcWriteJob::WriteDataBlock {
+                expected_uid: None,
+                block: 0,
+                data: [0; 16],
+                preview: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            MfcWriteJob::WriteDataBlock {
+                expected_uid: None,
+                block: 143,
+                data: [0; 16],
+                preview: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+
+        m.on_key(DeckKey::Enter);
+        m.on_input_accepted("128".into());
+        assert_eq!(m.write_draft.block, 128);
+        m.write_nav.select(2);
+        m.on_key(DeckKey::Right);
+        m.write_nav.select(3);
+        m.on_key(DeckKey::Enter);
+        m.on_input_accepted("-4200".into());
+        m.write_nav.select(5);
+        m.on_key(DeckKey::Right);
+        assert!(m.write_draft.lock_uid);
+
+        m.on_key(DeckKey::Soft(4));
+        assert_eq!(m.view(), View::MfcWriteConfirm);
+        let eff = m.on_key(DeckKey::Soft(4));
+        let [Effect::StartWrite(MfcWriteJob::WriteDataBlock {
+            expected_uid,
+            block,
+            data,
+            ..
+        })] = &eff[..]
+        else {
+            panic!("expected WriteDataBlock job, got {eff:?}");
+        };
+        assert_eq!(expected_uid.as_deref(), Some(&[0xDE, 0xAD, 0xBE, 0xEF][..]));
+        assert_eq!(*block, 128);
+        assert_eq!(
+            cz_cap::mfc_codec::decode_mfc_value_block(data),
+            Some(cz_cap::mfc_codec::MfcValueBlock {
+                value: -4200,
+                addr: 4
+            })
+        );
+
+        m.on_write_finished(Ok(MfcWriteReport {
+            size: MfcSize::Classic4K,
+            uid: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            sectors_touched: 1,
+            blocks_written: 1,
+            summary: "Verified S32 B128 (16 B)".into(),
+        }));
+        assert!(m.render().text().contains("Verified S32 B128 (16 B)"));
+        assert!(m.on_key(DeckKey::Soft(4)).is_empty());
+        assert_eq!(m.view(), View::MfcSectors);
     }
 }
