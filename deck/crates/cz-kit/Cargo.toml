@@ -10,6 +10,8 @@ publish.workspace = true
 
 [features]
 default = []
+window = []
+gallery = []
 # Build-script half: `cz_kit::build::compile("ui/app.slint")` from an app's build.rs.
 build = ["dep:slint-build", "dep:flipper-tokens"]
 # Headless 320x170 software-renderer screenshots for app tests.
@@ -34,4 +36,4 @@ flipper-tokens = { workspace = true }
 
 [dev-dependencies]
 png = { workspace = true }
-cz-kit = { path = ".", features = ["shot", "hub", "build"] }
+cz-kit = { path = ".", features = ["shot", "hub", "build", "gallery"] }

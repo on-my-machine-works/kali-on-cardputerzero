@@ -18,6 +18,10 @@ your app crate, or report it to the integrator.
 
 ## 2. Crate layout of an app
 
+For a standard body, enable the `window` feature of `cz-kit`, use
+`pub use cz_kit::window::*;` in the library and call `ui.apply_screen(&screen)`.
+Only custom canvases need the build script, Slint file and generated bindings below.
+
 ```
 apps/cz-foo/
 ├── Cargo.toml        # library only. Deps: cz-kit (hub), cz-hub, cz-runner, slint, serde(_json)

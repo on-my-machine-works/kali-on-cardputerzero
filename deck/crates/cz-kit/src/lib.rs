@@ -18,7 +18,7 @@
 //!
 //! The Slint half lives in `ui/` and is imported by apps as
 //! `import { DeckScaffold, DeckTable, ... } from "@cz-kit/kit.slint";`.
-//! Because each app compiles its own copy of those components, the Rust glue
+//! Custom canvases compile their own copy of these components. The Rust glue
 //! that touches generated types is provided as macros ([`apply_theme!`],
 //! [`slint_rows!`], [`slint_softkeys!`], [`slint_kvs!`], [`slint_chips!`]).
 
@@ -32,6 +32,18 @@ pub mod screen;
 pub mod shutdown;
 pub mod system;
 pub mod theme;
+
+/// Generated bindings shared by apps that draw a standard DeckBody.
+#[cfg(feature = "window")]
+pub mod window {
+    slint::include_modules!();
+
+    impl AppWindow {
+        pub fn apply_screen(&self, screen: &crate::screen::Screen) {
+            crate::apply_screen!(self, screen);
+        }
+    }
+}
 
 #[cfg(feature = "build")]
 pub mod build;

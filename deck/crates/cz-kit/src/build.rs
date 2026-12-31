@@ -19,7 +19,7 @@
 //! runtime font engine and fontconfig scan, which is a large part of staying
 //! under the 18 MiB budget.
 //!
-//! cz-kit's own build script compiles its widget gallery with this same file.
+//! cz-kit's own build script compiles the shared window and test gallery with this same file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -7,7 +7,7 @@ use cz_kit::shot;
 use cz_kit::{Chip, Kv, Row, Softkey, Tone};
 use slint::ComponentHandle;
 
-slint::include_modules!();
+include!(concat!(env!("OUT_DIR"), "/gallery.rs"));
 
 fn gallery() -> Gallery {
     let ui = Gallery::new().unwrap();

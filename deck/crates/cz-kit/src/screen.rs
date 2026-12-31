@@ -593,7 +593,11 @@ mod tests {
         for app in std::fs::read_dir(apps).unwrap().map(|e| e.unwrap().path()) {
             let read = |f| std::fs::read_to_string(app.join(f)).unwrap_or_default();
             let opens = read("src/state.rs").contains("InspectPopup");
-            assert_eq!(opens, read("ui/app.slint").contains("DeckInspect { }"), "{app:?}");
+            if read("src/lib.rs").contains("cz_kit::window::") {
+                assert!(include_str!("../ui/app.slint").contains("DeckInspect { }"));
+            } else {
+                assert_eq!(opens, read("ui/app.slint").contains("DeckInspect { }"), "{app:?}");
+            }
         }
     }
 
