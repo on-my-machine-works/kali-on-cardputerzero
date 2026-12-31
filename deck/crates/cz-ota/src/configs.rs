@@ -2,14 +2,13 @@
 //! default next to it, and a retired file with an edit keeps its content under another name.
 
 use std::collections::BTreeMap;
-use std::fmt::Write;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use cz_os::{files, sha256::Sha256};
+use cz_os::{files, sha256};
 
 /// Settings that the tools write on the device.
 pub const KEEP_IF_PRESENT: [&str; 5] = [
@@ -114,24 +113,15 @@ pub fn hash_file(path: &Path) -> io::Result<String> {
     hash_open_file(file)
 }
 
-pub fn hash_open_file(mut file: File) -> io::Result<String> {
+pub fn hash_open_file(file: File) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    let mut hash = Sha256::default();
-    let mut buf = vec![0; 128 << 10];
-    loop {
-        match file.read(&mut buf)? {
-            0 => return Ok(hex(hash)),
-            n => hash.update(&buf[..n]),
-        }
-    }
+    sha256::hash_reader(file).map(|(digest, _)| sha256::hex(digest))
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
-    let mut hash = Sha256::default();
-    hash.update(bytes);
-    hex(hash)
+    sha256::hex(sha256::sha256(bytes))
 }
 
 /// The content of a file, or the target of a link.
@@ -141,14 +131,6 @@ pub fn hash(path: &Path) -> io::Result<String> {
         return hash_file(path);
     }
     Ok(hash_bytes(fs::read_link(path)?.as_os_str().as_bytes()))
-}
-
-fn hex(hash: Sha256) -> String {
-    let mut text = String::with_capacity(64);
-    for byte in hash.finalize() {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
 }
 
 /// A link counts, also when its target is a folder or gone.
