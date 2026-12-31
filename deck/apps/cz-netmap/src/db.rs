@@ -9,13 +9,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cz_hub::loot;
+use cz_hub::loot::{self, LootDir, StorageMode};
 use serde::{Deserialize, Serialize};
 
 use crate::scan::Host;
 
 pub const KEEP_PER_CIDR: usize = 20;
 const FILE: &str = "netmap.json";
+const RAM: &str = "pending.json";
 const MAX_BYTES: u64 = 16 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,14 +36,14 @@ struct Snapshot {
 }
 
 pub struct Store {
-    folder: Box<dyn Fn() -> io::Result<PathBuf>>,
+    folder: Box<dyn Fn() -> io::Result<LootDir>>,
     old: Option<PathBuf>,
 }
 
 impl Default for Store {
     fn default() -> Self {
         Self {
-            folder: Box::new(|| cz_kit::system::captures_dir("netmap")),
+            folder: Box::new(|| loot::resolve("netmap")),
             old: Some(cz_kit::system::home().join(".local/share/cz-deck/netmap.db")),
         }
     }
@@ -55,7 +56,7 @@ impl Store {
             let lock = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-                .open(&dir)?;
+                .open(&dir.path)?;
             // Serialize read/modify/rename across instances without a persistent lock file.
             // SAFETY: the directory descriptor stays open through the operation.
             if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -109,19 +110,30 @@ fn legacy(path: &Path) -> io::Result<Vec<Snapshot>> {
 }
 
 pub struct Db {
-    dir: PathBuf,
+    dir: LootDir,
     scans: Vec<Snapshot>,
 }
 
 impl Db {
-    fn load(dir: PathBuf, old: Option<&Path>) -> io::Result<Self> {
+    fn filename(&self) -> &'static str {
+        if self.dir.mode == StorageMode::TmpfsFallback {
+            RAM
+        } else {
+            FILE
+        }
+    }
+
+    fn load(dir: LootDir, old: Option<&Path>) -> io::Result<Self> {
         let mut db = Self { dir, scans: Vec::new() };
-        let current = read(&db.dir.join(FILE))?;
+        let current = read(&db.dir.path.join(db.filename()))?;
         let initialized = current.is_some();
         db.scans = current.unwrap_or_default();
+        if db.dir.mode == StorageMode::TmpfsFallback {
+            return Ok(db);
+        }
         let mut changed = false;
         if !initialized {
-            let local = db.dir.join("netmap.db");
+            let local = db.dir.path.join("netmap.db");
             let old = old.filter(|_| cz_hub::session::active_session().is_none());
             for source in std::iter::once(local.as_path()).chain(old) {
                 if !source.symlink_metadata().is_ok_and(|m| m.is_file()) {
@@ -136,17 +148,47 @@ impl Db {
                 }
             }
         }
+
+        // Vault adoption gives collisions numbered names. Merge before removing
+        // any pending file, and tolerate a crash between those two operations.
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(&db.dir.path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == RAM
+                || name
+                    .strip_prefix("pending-")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            {
+                pending.push(entry.path());
+            }
+        }
+        pending.sort();
+        for path in &pending {
+            if let Some(scans) = read(path)? {
+                db.merge(scans)?;
+                changed = true;
+            }
+        }
         if changed {
             db.write()?;
+            for path in pending {
+                fs::remove_file(path)?;
+            }
         }
         Ok(db)
     }
 
-    fn merge(&mut self, scans: Vec<Snapshot>) -> io::Result<()> {
+    fn merge(&mut self, mut scans: Vec<Snapshot>) -> io::Result<()> {
         if self.scans.is_empty() {
             self.scans = scans;
             return Ok(());
         }
+        // Pending files are newest first. Reassign IDs in original insertion
+        // order so a pair of scans in the same second stays in the same order.
+        scans.sort_by_key(|s| s.meta.id);
         let mut id = self.next_id()?;
         for mut s in scans {
             if self.scans.iter().any(|known| {
@@ -188,7 +230,7 @@ impl Db {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(io::Error::other("history too large"));
         }
-        loot::atomic_write_private(&self.dir, FILE, &bytes)?;
+        loot::atomic_write_private(&self.dir.path, self.filename(), &bytes)?;
         Ok(())
     }
 
@@ -279,7 +321,7 @@ pub mod tests {
             Store {
                 folder: Box::new(move || {
                     loot::ensure_private_dir(&dir.0)?;
-                    Ok(dir.0.to_path_buf())
+                    Ok(LootDir { path: dir.0.to_path_buf(), mode: StorageMode::Local })
                 }),
                 old: Some(self.0.join("old/netmap.db")),
             }
@@ -405,5 +447,32 @@ os._exit(0)
         assert_eq!(before, [&local, old, &wal].map(|p| fs::read(p).unwrap()));
         fs::write(old, "changed").unwrap();
         assert_eq!(store.with(times).unwrap(), [2, 1]);
+    }
+
+    #[test]
+    fn locked_scans_are_isolated_and_merge_after_vault_adoption() {
+        let disk = Temp::new();
+        let ram = Temp::new();
+        let store = disk.store();
+        store.with(|d| d.save_scan(NET, "F", 1, "", &[])).unwrap();
+        let pending = Store {
+            folder: Box::new({
+                let dir = ram.0.clone();
+                move || Ok(LootDir { path: dir.to_path_buf(), mode: StorageMode::TmpfsFallback })
+            }),
+            old: None,
+        };
+        assert!(pending.with(times).unwrap().is_empty());
+        pending.with(|d| d.save_scan(NET, "F", 2, "", &[])).unwrap();
+        pending.with(|d| d.save_scan(NET, "sn", 2, "", &[])).unwrap();
+        assert_eq!(pending.with(times).unwrap(), [2, 2]);
+        assert_eq!(store.with(times).unwrap(), [1]);
+        for name in [RAM, "pending-1.json"] {
+            fs::copy(ram.0.join(RAM), disk.0.join(name)).unwrap();
+        }
+        assert_eq!(store.with(times).unwrap(), [2, 2, 1]);
+        assert_eq!(store.with(|d| d.history(NET)).unwrap()[0].preset, "sn");
+        assert!(!disk.0.join(RAM).exists());
+        assert!(!disk.0.join("pending-1.json").exists());
     }
 }

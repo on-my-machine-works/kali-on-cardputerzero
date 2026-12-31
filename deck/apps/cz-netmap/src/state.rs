@@ -719,6 +719,7 @@ impl Model {
         let (cidr, preset, command, hosts) = (r.cidr.clone(), r.preset.clone(), r.command.clone(), r.hosts.clone());
         let saved = self.store.with(|d| d.save_scan(&cidr, &preset, self.now_unix, &command, &hosts));
         self.toast(match saved {
+            Ok(_) if cz_hub::loot::is_vault_locked() => "Saved to temp RAM".into(),
             Ok(_) => format!("Saved: {} up", hosts.len()),
             Err(e) => cz_kit::system::save_error("Save", &e, TOAST),
         });
