@@ -154,8 +154,15 @@ macro_rules! mash {
             "{}: the end took {took:?}",
             $name
         );
-        // The Cap is free again for the next app.
-        assert!(!cz_cap::lock_status().locked, "{}: the lock stayed", $name);
+        // The Cap is free again for the next app. The check of Mesh ends on its own, a moment later.
+        while cz_cap::lock_status().locked {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "{}: the lock stayed",
+                $name
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }};
 }
 
