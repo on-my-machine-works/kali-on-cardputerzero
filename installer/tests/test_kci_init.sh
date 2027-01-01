@@ -161,6 +161,16 @@ p1_file() {
     umount "$WORK/p1"
 }
 
+echo "[*] 0. The tool check names what the host lacks"
+mount "$LOOP2" "$WORK/p2"
+chroot "$WORK/p2" "$LIBDIR/kci-init" --check || fail "the check refused a complete host"
+mv "$WORK/p2/usr/sbin/sfdisk" "$WORK/sfdisk"
+if out="$(chroot "$WORK/p2" "$LIBDIR/kci-init" --check 2>&1)"; then fail "the check missed sfdisk"; fi
+[[ "$out" == 'Tools missing on this OS: sfdisk' ]] || fail "unexpected message: $out"
+mv "$WORK/sfdisk" "$WORK/p2/usr/sbin/sfdisk"
+umount "$WORK/p2"
+echo "[PASS] missing tools named"
+
 echo "[*] 1. kci-init pivots into a tmpfs and unmounts the host root"
 reset_p1 plan
 run_kci_init

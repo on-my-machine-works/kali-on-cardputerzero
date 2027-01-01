@@ -45,6 +45,21 @@ drm drm_kms_helper drm_dma_helper drm_client_lib \
 drm_mipi_dbi panel_mipi_dbi_m \
 matrix_keymap tca8418_keypad tca8418_keypad_m5stack"
 
+# The helper runs this as "kci-init --check" while the host OS is still up.
+check_tools() {
+    missing=""
+    for tool in $KCI_TOOLS date readlink chroot pivot_root; do
+        [ "$tool" = partprobe ] && continue
+        case "$(command -v "$tool" 2>/dev/null)" in
+            /*) ;;
+            *)  missing="$missing $tool" ;;
+        esac
+    done
+    [ -z "$missing" ] && return 0
+    echo "Tools missing on this OS:$missing" >&2
+    return 1
+}
+
 kci_log() {
     if [ -w /dev/kmsg ]; then
         echo "kci-init: $*" > /dev/kmsg 2>/dev/null || true
@@ -279,6 +294,7 @@ stage2() {
 
 case "${1:-}" in
     --stage2) stage2 ;;
+    --check)  check_tools; exit ;;
     *)        stage1 "$@" ;;
 esac
 final_reboot
