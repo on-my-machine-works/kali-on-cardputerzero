@@ -32,6 +32,7 @@ mod proxy;
 mod terminal;
 mod tls;
 pub use approval::{Answer, Ticket};
+use netif::Private;
 use tls::Wire;
 pub mod vnc;
 use crate::{FlipperKey, KeyEvent};
@@ -270,7 +271,9 @@ pub struct RemoteView {
     raw_events: Receiver<(u32, RawKeyEvent)>,
     addr: std::net::SocketAddr,
     doors: Vec<Arc<Door>>,
-    usb_index: u32,
+    /// Interfaces that refused a listener, so that the log says it once.
+    refused: Vec<Private>,
+    service: Arc<Service>,
     last_viewers: usize,
     /// Each key that is down, with the id of the viewer that holds it.
     held: Vec<(u32, u16)>,
@@ -293,17 +296,25 @@ impl Drop for RemoteView {
 /// A listener with the connections that came in through it.
 struct Door {
     socket: TcpListener,
+    /// The interface it is bound to, in USB mode.
+    place: Option<Private>,
     is_closed: AtomicBool,
     connections: Mutex<Vec<std::sync::Weak<TcpStream>>>,
 }
 
 impl Door {
-    fn new(socket: TcpListener) -> Arc<Self> {
+    fn new(socket: TcpListener, place: Option<Private>) -> Arc<Self> {
         Arc::new(Self {
             socket,
+            place,
             is_closed: AtomicBool::new(false),
             connections: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The kernel let only packets from a tunnel in. Their source can be any address.
+    fn is_tunnel(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.is_tunnel)
     }
 
     /// `false` when the door closed in the meantime.
@@ -332,10 +343,6 @@ impl Door {
     }
 }
 
-fn usb_index() -> u32 {
-    unsafe { libc::if_nametoindex(c"usb0".as_ptr()) }
-}
-
 struct Service {
     shared: Arc<Shared>,
     tx: Sender<KeyEvent>,
@@ -355,23 +362,16 @@ impl Service {
 }
 
 // Linux accepts packets for local IPs on other interfaces too. Apply the
-// ingress restriction before listen(), even for a peer with a USB source IP.
-fn private_listener(addr: &str) -> std::io::Result<TcpListener> {
-    use std::io::{Error, ErrorKind};
-    use std::net::SocketAddrV4;
+// ingress restriction before listen(), even for a peer with a private source IP.
+fn private_listener(place: &Private, port: u16) -> std::io::Result<TcpListener> {
+    use std::io::Error;
     use std::os::fd::FromRawFd;
 
-    let denied = || Error::new(ErrorKind::InvalidInput, "invalid USB listener address");
-    let addr = addr.parse::<SocketAddrV4>().map_err(|_| denied())?;
-    let device = match addr.ip().octets() {
-        [127, 0, 0, 1] => c"lo",
-        [10, 55, 0, 1] => c"usb0",
-        _ => return Err(denied()),
-    };
+    let device = place.device.as_bytes_with_nul();
     let sock = libc::sockaddr_in {
         sin_family: libc::AF_INET as _,
-        sin_port: addr.port().to_be(),
-        sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(addr.ip().octets()) },
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(place.ip.octets()) },
         sin_zero: [0; 8],
     };
     // SAFETY: fd is owned by listener immediately on success. All option
@@ -388,7 +388,7 @@ fn private_listener(addr: &str) -> std::io::Result<TcpListener> {
             libc::SOL_SOCKET,
             libc::SO_BINDTODEVICE,
             device.as_ptr().cast(),
-            device.to_bytes_with_nul().len() as _,
+            device.len() as _,
         ) != 0
             || libc::setsockopt(
                 fd,
@@ -407,13 +407,27 @@ fn private_listener(addr: &str) -> std::io::Result<TcpListener> {
     }
 }
 
+/// USB mode starts on loopback. [`RemoteView::follow_interfaces`] opens the rest.
+fn loopback_listener(addr: &str) -> std::io::Result<TcpListener> {
+    match addr.parse::<std::net::SocketAddrV4>() {
+        Ok(addr) if *addr.ip() == std::net::Ipv4Addr::LOCALHOST => {
+            private_listener(&Private::loopback(), addr.port())
+        }
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "USB mode starts on 127.0.0.1 only",
+        )),
+    }
+}
+
 impl RemoteView {
     /// Bind and start serving (unauthenticated; used by local tests and explicit `--remote`).
     pub fn bind(addr: &str, assets: PathBuf) -> std::io::Result<Self> {
         Self::bind_secured(&[addr], assets, None)
     }
 
-    /// Bind one or more addresses with optional PIN/cookie authentication and USB-only filtering.
+    /// Bind one or more addresses with optional PIN/cookie authentication. In USB mode, give only
+    /// the loopback address: the USB port and the tunnels use the same port.
     pub fn bind_secured(
         addrs: &[&str],
         assets: PathBuf,
@@ -425,12 +439,11 @@ impl RemoteView {
         // A Desktop tab left open by an earlier czctl has nobody serving it now.
         vnc::reset();
         let private = auth.as_ref().is_some_and(|cfg| cfg.usb_only);
-        let index = if private { usb_index() } else { 0 };
         let mut doors = Vec::new();
         let mut last_err = None;
         for addr in addrs {
-            match if private { private_listener(addr) } else { TcpListener::bind(addr) } {
-                Ok(l) => doors.push(Door::new(l)),
+            match if private { loopback_listener(addr) } else { TcpListener::bind(addr) } {
+                Ok(l) => doors.push(Door::new(l, private.then(Private::loopback))),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -463,17 +476,20 @@ impl RemoteView {
         for door in &doors {
             service.open(door)?;
         }
-        Ok(Self {
+        let mut view = Self {
             https,
             shared,
             events,
             raw_events,
             addr,
             doors,
-            usb_index: index,
+            refused: Vec::new(),
+            service,
             last_viewers: 0,
             held: Vec::new(),
-        })
+        };
+        view.follow_interfaces();
+        Ok(view)
     }
 
     pub fn https(&self) -> bool {
@@ -484,11 +500,47 @@ impl RemoteView {
         self.doors.len()
     }
 
-    /// A USB switch cycle can recreate usb0 with a different kernel index.
-    pub fn usb_binding_changed(&self) -> bool {
-        let now = usb_index();
-        now != self.usb_index
-            || (now != 0 && self.doors.len() < 2 && TcpListener::bind("10.55.0.1:8899").is_ok())
+    /// In USB mode, listens on the USB port and on each tunnel that came up since, and no longer
+    /// on the ones that are gone. Browsers on the other interfaces stay connected.
+    pub fn follow_interfaces(&mut self) {
+        if self.service.auth.as_ref().is_some_and(|cfg| cfg.usb_only) {
+            self.follow(netif::private_addresses());
+        }
+    }
+
+    fn follow(&mut self, now: Vec<Private>) {
+        self.doors.retain(|door| {
+            let Some(place) = door.place.as_ref().filter(|p| **p != Private::loopback()) else {
+                return true;
+            };
+            let stays = now.contains(place);
+            if !stays {
+                door.close();
+                eprintln!("remote view    closed on {}", place.device.to_string_lossy());
+            }
+            stays
+        });
+        self.refused.retain(|place| now.contains(place));
+        for place in now {
+            if self.doors.iter().any(|door| door.place.as_ref() == Some(&place)) {
+                continue;
+            }
+            let name = place.device.to_string_lossy().into_owned();
+            let door = private_listener(&place, self.addr.port())
+                .map(|socket| Door::new(socket, Some(place.clone())));
+            match door.and_then(|door| self.service.open(&door).map(|()| door)) {
+                Ok(door) => {
+                    eprintln!("remote view    open on {name} at {}", place.ip);
+                    self.refused.retain(|refused| *refused != place);
+                    self.doors.push(door);
+                }
+                Err(e) if !self.refused.contains(&place) => {
+                    eprintln!("remote view    not open on {name}: {e}");
+                    self.refused.push(place);
+                }
+                Err(_) => {}
+            }
+        }
     }
 
     /// Pop the next direct PC keyboard event (`{"evdev": code, "down": bool, "ch": "..."}`).
@@ -788,9 +840,11 @@ fn has_valid_cookie(cookie_hdr: &str, name: &str, expected_token: &str) -> bool 
 fn serve(mut stream: TcpStream, door: &Door, service: &Service) -> std::io::Result<()> {
     let Service { shared, tx, raw_tx, assets, auth } = service;
     let auth = auth.as_ref();
-    let peer_usb_or_local = stream.peer_addr().is_ok_and(is_usb_or_loopback_peer);
+    // A peer in a tunnel can have any address, also one of the USB network.
+    let peer_usb_or_local =
+        !door.is_tunnel() && stream.peer_addr().is_ok_and(is_usb_or_loopback_peer);
     if let Some(cfg) = auth {
-        if cfg.usb_only && !peer_usb_or_local {
+        if cfg.usb_only && !peer_usb_or_local && !door.is_tunnel() {
             return write_response(&mut stream, "403 Forbidden", "text/plain", b"usb/local only");
         }
     }
@@ -1135,8 +1189,9 @@ fn serve(mut stream: TcpStream, door: &Door, service: &Service) -> std::io::Resu
             ),
         },
         ("GET", "/terminal/ws") => {
-            // Require the managed USB listener, which is bound to lo or usb0
-            // before listen(). Never trust a source address on the LAN listener.
+            // Require a listener of USB mode, which is bound to lo, usb0 or a tunnel before
+            // listen(). Never trust a source address on the LAN listener. A tunnel gets no
+            // rule of its own: its network can reach SSH on the device as well.
             let scheme = if secure { "https" } else { "http" };
             if !auth.is_some_and(|cfg| cfg.usb_only)
                 || origin_hdr != format!("{scheme}://{host_hdr}")
@@ -1147,7 +1202,7 @@ fn serve(mut stream: TcpStream, door: &Door, service: &Service) -> std::io::Resu
                     &mut stream,
                     "403 Forbidden",
                     "text/plain",
-                    b"Use Web KVM USB mode and log in from the device or USB host.",
+                    b"Use Web KVM USB mode and log in over USB-C or a tunnel.",
                 );
             }
             let session = target.strip_prefix("/terminal/ws?session=").unwrap_or_default();
@@ -1999,7 +2054,7 @@ mod tests {
         );
         assert!(usb.contains("<html lang=\"en\" data-mode=\"usb\">"));
         assert!(lan.contains("<html lang=\"en\" data-mode=\"lan\">"));
-        assert!(lan.contains("Terminal works only over USB-C"));
+        assert!(lan.contains("Terminal is closed in LAN mode"));
     }
 
     #[test]
@@ -2043,13 +2098,69 @@ mod tests {
     }
 
     #[test]
-    fn private_bind_rejects_other_interfaces_and_wildcards() {
-        for addr in ["0.0.0.0:8899", "[::]:8899", "10.55.0.2:8899", "192.168.1.1:8899"] {
-            assert_eq!(
-                private_listener(addr).unwrap_err().kind(),
-                std::io::ErrorKind::InvalidInput
-            );
+    fn usb_mode_starts_on_loopback_only() {
+        for addr in
+            ["0.0.0.0:8899", "[::]:8899", "10.55.0.1:8899", "127.0.0.2:8899", "192.168.1.1:8899"]
+        {
+            let error = loopback_listener(addr).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn a_tunnel_opens_and_closes_without_a_new_login() {
+        let auth = Some(AuthConfig::new("135790".into(), true));
+        let mut view =
+            RemoteView::bind_secured(&["127.0.0.1:0"], PathBuf::new(), auth).expect("bind");
+        view.follow(Vec::new());
+        let port = view.addr().port();
+        let cookie =
+            format!("cz_kvm={}", view.service.auth.as_ref().unwrap().session_token.clone());
+        let ask = |ip: &str, path: &str, cookie: &str| -> std::io::Result<BufReader<TcpStream>> {
+            let mut stream = TcpStream::connect(format!("{ip}:{port}"))?;
+            stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: {ip}:{port}\r\nCookie: {cookie}\r\n\r\n")?;
+            Ok(BufReader::new(stream))
+        };
+        let status = |ip: &str, path: &str, cookie: &str| {
+            let mut line = String::new();
+            ask(ip, path, cookie)
+                .and_then(|mut r| r.read_line(&mut line))
+                .map(|_| line[9..12].into())
+        };
+        let is = |got: std::io::Result<String>, want: &str| assert_eq!(got.unwrap(), want);
+
+        // Another loopback address stands in for a tunnel.
+        let tunnel = Private { ip: [127, 0, 0, 2].into(), is_tunnel: true, ..Private::loopback() };
+        assert!(status("127.0.0.2", "/", "").is_err(), "not open yet");
+        view.follow(vec![tunnel.clone()]);
+        assert_eq!(view.bound_count(), 2);
+        is(status("127.0.0.2", "/net/interfaces", ""), "401");
+        is(status("127.0.0.2", "/net/interfaces", &cookie), "200");
+        is(status("127.0.0.1", "/proxy.pac", ""), "200");
+        is(status("127.0.0.2", "/proxy.pac", ""), "401");
+
+        // The same address on a new interface is a new listener.
+        let again = Private { index: 9, ..tunnel };
+        let mut old = ask("127.0.0.2", "/stream", &cookie).unwrap();
+        let mut usb = ask("127.0.0.1", "/stream", &cookie).unwrap();
+        for stream in [&mut old, &mut usb] {
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            assert!(line.contains("200"), "{line}");
+        }
+        view.follow(vec![again]);
+        assert_eq!(view.bound_count(), 2);
+        old.read_to_end(&mut Vec::new()).expect("the stream on the old one ends");
+        is(status("127.0.0.2", "/net/interfaces", &cookie), "200");
+
+        view.follow(Vec::new());
+        assert_eq!(view.bound_count(), 1);
+        assert!(status("127.0.0.2", "/", "").is_err(), "closed again");
+        is(status("127.0.0.1", "/net/interfaces", &cookie), "200");
+        let mut line = String::new();
+        usb.read_line(&mut line).expect("the stream on the other one goes on");
+        assert!(!line.is_empty());
     }
 
     #[test]

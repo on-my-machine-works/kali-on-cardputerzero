@@ -1,5 +1,8 @@
-//! The network interfaces that Wireshark on the host can capture from.
+//! The network interfaces that Wireshark on the host can capture from, and the ones that the
+//! Web KVM listens on in USB mode.
 
+use std::ffi::{CStr, CString};
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 use serde_json::json;
@@ -11,6 +14,66 @@ pub fn is_valid_iface_name(name: &str) -> bool {
         return false;
     }
     bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+const USB_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 55, 0, 1);
+
+/// An address of an interface that USB mode trusts. With a new index or address it is another
+/// one, as a socket stays bound to the interface that is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Private {
+    pub device: CString,
+    pub index: u32,
+    pub ip: Ipv4Addr,
+    pub is_tunnel: bool,
+}
+
+impl Private {
+    pub fn loopback() -> Self {
+        Self { device: c"lo".into(), index: 1, ip: Ipv4Addr::LOCALHOST, is_tunnel: false }
+    }
+
+    /// `None` for Wi-Fi, Ethernet and modems. They stay closed in USB mode.
+    fn new(device: &CStr, index: u32, ip: Ipv4Addr, is_hardware: bool) -> Option<Self> {
+        let name = device.to_str().ok()?;
+        let is_tunnel = ["wg", "tun", "tailscale", "ligolo"].iter().any(|t| name.starts_with(t));
+        let is_trusted = match name {
+            "usb0" => ip == USB_ADDRESS,
+            _ => is_tunnel && !is_hardware,
+        };
+        is_trusted.then(|| Self { device: device.into(), index, ip, is_tunnel })
+    }
+}
+
+/// The USB port and each tunnel that is up. Loopback is not in it.
+pub fn private_addresses() -> Vec<Private> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list` on success, and freeifaddrs below takes it back.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut next = list;
+    // SAFETY: each node, its name and its address stay valid until freeifaddrs. An address is
+    // read as IPv4 only when its family says so.
+    while let Some(node) = unsafe { next.as_ref() } {
+        next = node.ifa_next;
+        let is_up = node.ifa_flags & libc::IFF_UP as libc::c_uint != 0;
+        let is_ipv4 = !node.ifa_addr.is_null()
+            && i32::from(unsafe { (*node.ifa_addr).sa_family }) == libc::AF_INET;
+        if !is_up || !is_ipv4 {
+            continue;
+        }
+        let device = unsafe { CStr::from_ptr(node.ifa_name) };
+        let address = unsafe { (*node.ifa_addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr };
+        let index = unsafe { libc::if_nametoindex(node.ifa_name) };
+        let hardware = Path::new("/sys/class/net").join(&*device.to_string_lossy()).join("device");
+        let ip = Ipv4Addr::from(address.to_ne_bytes());
+        found.extend(Private::new(device, index, ip, hardware.exists()).filter(|_| index != 0));
+    }
+    // SAFETY: `list` came from getifaddrs, and nothing points into it any more.
+    unsafe { libc::freeifaddrs(list) };
+    found
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +218,23 @@ mod tests {
         for bad in ["", ".", "..", "-i", "wlan0;id", "eth0$(id)", "a/b", "wlan 0", "eth0'"] {
             assert!(!is_valid_iface_name(bad), "should reject {bad}");
         }
+    }
+
+    #[test]
+    fn usb_mode_trusts_the_usb_port_and_tunnels_only() {
+        let role = |name: &CStr, ip: [u8; 4], is_hardware| {
+            Private::new(name, 7, ip.into(), is_hardware).map(|p| p.is_tunnel)
+        };
+        assert_eq!(role(c"usb0", [10, 55, 0, 1], true), Some(false));
+        assert_eq!(role(c"usb0", [192, 168, 1, 5], true), None, "an address of somebody else");
+        for name in [c"wg0", c"wg-home", c"tun0", c"tun66", c"tailscale0", c"ligolo1"] {
+            assert_eq!(role(name, [10, 9, 0, 2], false), Some(true), "{name:?}");
+            assert_eq!(role(name, [10, 9, 0, 2], true), None, "{name:?} is a network card");
+        }
+        for name in [c"wlan0", c"wlx00", c"lan0", c"eth0", c"enp1s0", c"wwan0", c"ppp0", c"usb1"] {
+            assert_eq!(role(name, [10, 55, 0, 1], false), None, "{name:?}");
+        }
+        assert_eq!(role(c"lo", [127, 0, 0, 1], false), None);
     }
 
     #[test]

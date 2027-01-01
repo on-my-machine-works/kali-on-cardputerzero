@@ -5183,7 +5183,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         }
         None => {
             let mut managed = None;
-            sync_managed_web_kvm(&mut managed, &mut cz.active_kvm_cfg, &assets_dir, false);
+            sync_managed_web_kvm(&mut managed, &mut cz.active_kvm_cfg, &assets_dir);
             managed
         }
     };
@@ -8210,16 +8210,15 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                 }
             }
         } else {
-            let need_usb_upgrade = cz
+            let follows_interfaces = cz
                 .active_kvm_cfg
                 .as_ref()
-                .is_some_and(|(m, _, _)| *m == flipper_ui::leds::cz::WebKvmMode::Usb)
+                .is_some_and(|(m, _)| *m == flipper_ui::leds::cz::WebKvmMode::Usb)
                 && rebind.elapsed() >= Duration::from_secs(5);
-            if cz.kvm_sync_now || fs_changed || need_usb_upgrade {
-                let try_usb = need_usb_upgrade && !cz.kvm_sync_now && !fs_changed;
+            if cz.kvm_sync_now || fs_changed || follows_interfaces {
                 cz.kvm_sync_now = false;
                 rebind = Instant::now();
-                sync_managed_web_kvm(&mut web, &mut cz.active_kvm_cfg, &assets_dir, try_usb);
+                sync_managed_web_kvm(&mut web, &mut cz.active_kvm_cfg, &assets_dir);
                 if web.is_none() {
                     app_frame_seen.clear();
                 }

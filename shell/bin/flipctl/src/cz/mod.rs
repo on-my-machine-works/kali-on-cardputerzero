@@ -87,7 +87,7 @@ pub struct CzState {
     pub uinput: Option<flipper_ui::uinput::UinputInjector>,
     pub desktop_hid: Option<flipper_ui::uinput::DesktopHidInjector>,
     #[cfg(feature = "remote")]
-    pub active_kvm_cfg: Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
+    pub active_kvm_cfg: Option<(flipper_ui::leds::cz::WebKvmMode, String)>,
     #[cfg(feature = "remote")]
     pub kvm_sync_now: bool,
     pub last_posture_shown: flipper_ui::leds::cz::Posture,
@@ -135,9 +135,8 @@ impl CzState {
 #[cfg(feature = "remote")]
 pub fn sync_managed_web_kvm(
     web: &mut Option<flipper_ui::remote::RemoteView>,
-    active_cfg: &mut Option<(flipper_ui::leds::cz::WebKvmMode, String, usize)>,
+    active_cfg: &mut Option<(flipper_ui::leds::cz::WebKvmMode, String)>,
     assets_dir: &std::path::Path,
-    try_usb_upgrade: bool,
 ) {
     use flipper_ui::leds::cz::{self, WebKvmMode};
     use flipper_ui::remote::{AuthConfig, RemoteView};
@@ -164,27 +163,17 @@ pub fn sync_managed_web_kvm(
     }
 
     let pin = cz::web_kvm_pin();
-    let need_rebind = match active_cfg.as_ref() {
-        None => true,
-        Some((cur_mode, cur_pin, _)) => {
-            if *cur_mode != effective || *cur_pin != pin || web.is_none() {
-                true
-            } else if try_usb_upgrade && effective == WebKvmMode::Usb {
-                web.as_ref().is_some_and(RemoteView::usb_binding_changed)
-            } else {
-                false
-            }
+    if let (Some((mode, old_pin)), Some(view)) = (active_cfg.as_ref(), web.as_mut()) {
+        if *mode == effective && *old_pin == pin {
+            view.follow_interfaces();
+            return;
         }
-    };
-
-    if !need_rebind {
-        return;
     }
 
     *web = None;
-    let (addrs, usb_only): (&[&str], bool) = match effective {
-        WebKvmMode::Usb => (&["127.0.0.1:8899", "10.55.0.1:8899"], true),
-        WebKvmMode::Lan => (&["[::]:8899"], false),
+    let (addr, usb_only) = match effective {
+        WebKvmMode::Usb => ("127.0.0.1:8899", true),
+        WebKvmMode::Lan => ("[::]:8899", false),
         WebKvmMode::Off => unreachable!(),
     };
     let certificate = flipper_ui::remote::Certificate::current();
@@ -196,17 +185,16 @@ pub fn sync_managed_web_kvm(
             return;
         }
     };
-    match RemoteView::bind_secured(addrs, assets_dir.to_path_buf(), Some(auth)) {
+    match RemoteView::bind_secured(&[addr], assets_dir.to_path_buf(), Some(auth)) {
         Ok(view) => {
-            let cnt = view.bound_count();
             let scheme = if view.https() { "https" } else { "http" };
             eprintln!(
                 "remote view    {scheme}://{}/ (mode={}, pin-protected, {} listener(s))",
                 view.addr(),
                 effective.as_str(),
-                cnt
+                view.bound_count()
             );
-            *active_cfg = Some((effective, pin, cnt));
+            *active_cfg = Some((effective, pin));
             *web = Some(view);
         }
         Err(e) => {
