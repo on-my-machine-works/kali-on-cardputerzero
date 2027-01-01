@@ -43,37 +43,95 @@ class PowerfailTests(unittest.TestCase):
     def test_switch_off_saves_first_and_shortens_the_hold_last(self):
         out = self.drive("move=1000", "vault=300")
         steps = ["backlight=0", "run /usr/bin/cz-vault lock", "vault: closed", "sync /boot/firmware", "sync /",
-                 "sysrq s", "sysrq u", "log: power-off sync+ro finished", "chip: hold=8186", "chip: hold=250",
-                 "lcd reset=1", "the rail drops"]
+                 "sysrq s", "sysrq u", "last write", "log: power-off sync+ro finished", "chip: hold=8120",
+                 "chip: hold=3000", "lcd reset=1", "the rail drops"]
         at = [out.index(f" {step}") for step in steps]
         self.assertEqual(at, sorted(at), out)
         self.assertNotIn("restart", out)
-        # The chip that keeps its first hold time must still be watched until the end.
+        # A chip that keeps its first hold time must still be watched until the end.
+        out = self.drive("move=1000", "honour=0")
         self.assertEqual(self.when(out, "the rail drops"), START + 1000 + 100 + 8000)
 
-    def test_a_chip_that_takes_the_short_hold_drops_the_rail_at_once(self):
-        out = self.drive("move=1000", "honour=1")
-        self.assertLess(self.when(out, "the rail drops") - self.when(out, "lcd reset=1"), 300)
+    def quiet_time(self, out):
+        return self.when(out, "the rail drops") - self.when(out, "last write")
+
+    def test_the_card_has_power_after_its_last_write(self):
+        for skew in (0, 100):
+            out = self.drive("move=1000", f"skew={skew}")
+            self.assertEqual(self.when(out, "the rail drops"), START + 1000 + 100 - skew + 3000)
+            self.assertGreaterEqual(self.quiet_time(out), 500)
+            # The time that is gone grows past the 3000 ms here.
+            for sync in range(700, 3000, 100):
+                out = self.drive("move=1000", f"skew={skew}", f"sync={sync}")
+                self.assertGreaterEqual(self.quiet_time(out), 500, out)
+        out = self.drive("move=1000", "sync=1200")
+        gone, wanted = map(int, re.search(r"hold time 8000 ms, (\d+) ms gone, wanted (\d+) ms", out).groups())
+        self.assertGreater(gone, 2600)
+        self.assertEqual(wanted, gone + 600)
+        self.assertEqual(self.when(out, "the rail drops"), START + 1000 + 100 + wanted)
+
+    def test_an_earlier_pulse_still_counts(self):
+        for skew in (0, 100):
+            for off in range(1300, 8900, 100):
+                out = self.drive("move=1000", "move=1120", f"move={off}", f"skew={skew}")
+                drop, start = self.when(out, "the rail drops"), self.when(out, "chip: POWER_OFF")
+                if drop < start + 8000:
+                    self.assertGreaterEqual(self.quiet_time(out), 500, out)
+                self.assertLessEqual(int(re.findall(r"chip: hold=(\d+)", out)[-1]), 8000, out)
+        out = self.drive("move=1000", "move=1120", "move=5120")
+        self.assertIn("chip: POWER_OFF, hold 8000", out)
+        self.assertGreater(self.when(out, "the rail drops"), START + 5120 + 1000)
+
+    def test_a_later_pulse_does_not_move_the_start(self):
+        out = self.drive("move=1000", "move=1120", "move=3000", "move=3120", "move=5120")
+        gone = int(re.search(r"hold time 8000 ms, (\d+) ms gone", out)[1])
+        self.assertEqual(START + 1000 + gone, self.when(out, "log: hold time"))
+        self.assertGreaterEqual(self.quiet_time(out), 500)
+
+    def test_a_pulse_counts_no_more_when_its_countdown_is_over(self):
+        out = self.drive("move=1000", "move=1120", "move=12000")
+        self.assertIn("M5IOE1 is in POWER_ON again", out)
+        self.assertIn("chip: hold=3000", out)
+        self.assertEqual(self.when(out, "the rail drops"), START + 12000 + 100 + 3000)
+
+    def test_without_proof_of_the_save_the_hold_time_stays(self):
+        for fault in ("writable=/", "writable=/boot/firmware", "remount=5000", "syncerror=/", "syncerror=/boot/firmware",
+                      "flusherror=-5", "vault=60000"):
+            out = self.drive("move=1000", fault)
+            self.assertIn("power-off sync+ro NOT finished", out)
+            self.assertNotIn("chip: hold=", out.split("ready\n")[1])
+            self.assertEqual(self.when(out, "the rail drops"), START + 1000 + 100 + 8000, fault)
+            # The switch still works in that time.
+            out = self.drive("move=1000", "move=8000", fault)
+            self.assertLess(self.when(out, "log: power switch is ON again") - START, 8050)
+
+    def test_the_hold_time_never_goes_below_the_wanted_one(self):
+        for sync in range(0, 3000, 37):
+            out = self.drive("move=1000", f"sync={sync}")
+            holds = [int(n) for n in re.findall(r"chip: hold=(\d+)", out.split("ready\n")[1])]
+            self.assertEqual(len(holds), 2, out)
+            self.assertGreaterEqual(holds[0], holds[1])
+            self.assertEqual(holds[1], int(re.search(r"wanted (\d+) ms", out)[1]))
 
     def test_switch_back_on_while_it_saves_restarts(self):
         out = self.drive("move=1000", "move=1600", "vault=300")
         self.assertIn("is ON again after", out)
         self.assertLess(out.index("sysrq u"), out.index("is ON again after"))
         self.assertLess(out.index("cz-cyw43439-reset reboot"), out.index(" restart\n"))
-        for text in ("lcd reset=1", "chip: hold=250", " halt"):
+        for text in ("lcd reset=1", "chip: hold=3000", " halt"):
             self.assertNotIn(text, out)
 
     def test_switch_back_on_while_the_rail_is_still_up_restarts(self):
-        out = self.drive("move=1000", "move=6000")
+        out = self.drive("move=1000", "move=3900")
         self.assertLess(out.index("lcd reset=1"), out.index("lcd reset=0"))
-        self.assertLess(out.index("chip: hold=250"), out.rindex("chip: hold=8000"))
-        self.assertLess(self.when(out, "log: power switch is ON again") - START, 6050)
+        self.assertLess(out.index("chip: hold=3000"), out.rindex("chip: hold=8000"))
+        self.assertLess(self.when(out, "log: power switch is ON again") - START, 3950)
         self.assertIn(" restart\n", out)
 
     def test_other_power_on_the_rail_ends_in_a_halt(self):
         out = self.drive("move=1000", "powered=1")
         self.assertGreater(self.when(out, "halt"), DEBOUNCED + 8000)
-        self.assertEqual(out.count("chip: hold=250"), 1)
+        self.assertEqual(out.count("chip: hold=3000"), 1)
 
     def test_a_short_pulse_gets_ready_and_the_hold_time_back(self):
         out = self.drive("move=1000", "move=1120")
@@ -100,8 +158,9 @@ class PowerfailTests(unittest.TestCase):
 
     def test_the_vault_gets_little_time_without_a_known_hold_time(self):
         for bad in ("error=-1", "error=0xB2"):
-            out = self.drive("move=1000", "vault=60000", bad)
-            self.assertIn("hold=0 ms, helpers=400 ms", out)
+            for uptime in (3000, 100000):
+                out = self.drive(f"uptime={uptime}", "move=1000", "vault=60000", bad)
+                self.assertIn("hold=0 ms, helpers=400 ms", out)
         out = self.drive("move=1000", "vault=60000")
         self.assertIn("hold=8000 ms, helpers=4000 ms", out)
         self.assertIn("not done at cutoff deadline", out)
@@ -122,10 +181,32 @@ class PowerfailTests(unittest.TestCase):
         self.assertLess(out.index("chip: hold=250"), out.index(" halt\n"))
         self.assertNotIn("lcd reset", out)
         self.assertNotIn("sysrq", out)
-        # The switch moves during the shutdown, before the debounce is over.
-        out = self.drive("move=1000", "halt=1050")
-        self.assertIn("lcd reset=1", out)
-        self.assertNotIn("sysrq", out)
+        # The switch moves during the shutdown, before or after the chip sees it.
+        for at in (1000, 1050, 1149):
+            out = self.drive("move=1000", f"halt={at}")
+            self.assertIn("lcd reset=1", out)
+            self.assertIn("chip: hold=3000", out)
+            self.assertNotIn("chip: hold=250", out)
+            self.assertNotIn("sysrq", out)
+
+    def test_power_off_from_the_menu_during_a_countdown(self):
+        out = self.drive("move=1000", "move=1120", "halt=5000")
+        self.assertIn("chip: hold=4600", out)
+        self.assertNotIn("chip: hold=250", out)
+        # Nobody knows when this one started, and the other time the chip gives no answer.
+        # In the last case the chip saw a pulse that GPIO6 did not.
+        for args in (("state=3", "halt=100"), ("error=0xB6", "halt=100"),
+                     ("move=1000", "move=1120", "deaf=1", "halt=5000")):
+            out = self.drive(*args)
+            self.assertNotIn("chip: hold=", out.split("ready\n")[1])
+        # Too short for the chip, as far as anybody can tell so soon.
+        out = self.drive("move=1000", "move=1060", "halt=1070")
+        self.assertIn("chip: hold=3000", out)
+        self.assertNotIn("chip: hold=250", out)
+
+    def test_switch_off_in_a_countdown_from_before_the_driver(self):
+        out = self.drive("state=3", "move=500", "run=3000")
+        self.assertNotIn("log: hold time", out)
 
     def test_a_countdown_from_before_the_restart(self):
         out = self.drive("state=3")

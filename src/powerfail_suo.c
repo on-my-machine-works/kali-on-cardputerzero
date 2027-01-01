@@ -24,14 +24,18 @@
  *      holding s_umount read lock, plus trigger SysRq S for any extra mounts.
  *   4. Trigger SysRq U (emergency read-only remount) and poll sb_rdonly() on
  *      / and /boot/firmware until both superblocks complete SB_RDONLY.
- *   5. Wait ftl_settle_ms (default 60 ms) for the microSD internal flash
- *      controller (FTL) to finish programming NAND pages with stable 3.3V.
- *   6. Read GPIO6 again. If the switch is ON, the rail stays up: restart. If it is OFF,
- *      shorten the hold time and wait for the rail to drop.
+ *   5. Shorten the hold time, but only if all writes and both remounts succeeded. The M5IOE1
+ *      uses a new PWR_OFF_DELAY at once and counts it from the start of its countdown, not
+ *      from the write. So the new value is at least the time that is already gone plus
+ *      ftl_settle_ms (default 600 ms), in which the microSD internal flash controller (FTL)
+ *      finishes programming NAND pages with stable 3.3V. It is at least switch_off_hold_ms
+ *      (default 3000 ms), which leaves time to see the key LEDs run and to go back to ON.
+ *   6. Watch GPIO6 until the rail drops. If the switch is ON again, the rail stays up: restart.
  *
  * Clean software poweroff integration (SYS_OFF_MODE_POWER_OFF_PREPARE):
  *   - Lowers M5IOE1 PWR_OFF_DELAY to halted_off_time_ms (250 ms) so flipping
- *     the switch OFF after `systemctl poweroff` cuts battery power promptly.
+ *     the switch OFF after `systemctl poweroff` cuts battery power promptly. If the switch is
+ *     already OFF, or a countdown can be running, step 5 applies instead.
  *
  * /sys/devices/platform/powerfail/m5ioe1_status (0444) has the identity and the power block of
  * the M5IOE1 as key=value lines. A read never writes to the chip, and never starts an ADC
@@ -40,6 +44,7 @@
 
 #include <linux/atomic.h>
 #include <linux/backlight.h>
+#include <linux/blkdev.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/gpio/consumer.h>
@@ -89,8 +94,11 @@
 #define HOLD_UNKNOWN_MS			2000U
 #define HOLD_COMFORTABLE_MS		6000U
 
+#define VAULT_DEV			"/dev/mapper/cz_vault"
+
 #define SWITCH_POLL_MS			20U
-#define REPAIR_FIRST_MS			100U
+/* The chip can see a short pulse a little later than GPIO6 does. */
+#define REPAIR_FIRST_MS			300U
 #define REPAIR_POLL_MS			250U
 #define REPAIR_MARGIN_MS		4000U
 #define SNAPSHOT_MS			250U
@@ -106,15 +114,19 @@ MODULE_PARM_DESC(off_time_ms, "M5IOE1 hardware PWR_OFF_DELAY ceiling in ms (defa
 
 static unsigned int halted_off_time_ms = 250;
 module_param(halted_off_time_ms, uint, 0644);
-MODULE_PARM_DESC(halted_off_time_ms, "M5IOE1 PWR_OFF_DELAY set on clean software poweroff (default: 250)");
+MODULE_PARM_DESC(halted_off_time_ms, "M5IOE1 PWR_OFF_DELAY set on clean software poweroff with the switch ON (default: 250)");
 
 static unsigned int ro_wait_ms = 1500;
 module_param(ro_wait_ms, uint, 0644);
 MODULE_PARM_DESC(ro_wait_ms, "Max wait in ms for emergency R/O remount completion (default: 1500)");
 
-static unsigned int ftl_settle_ms = 60;
+static unsigned int ftl_settle_ms = 600;
 module_param(ftl_settle_ms, uint, 0644);
-MODULE_PARM_DESC(ftl_settle_ms, "Post-remount microSD FTL settle delay in ms (default: 60)");
+MODULE_PARM_DESC(ftl_settle_ms, "Power for the microSD card after its last write in ms (default: 600)");
+
+static unsigned int switch_off_hold_ms = 3000;
+module_param(switch_off_hold_ms, uint, 0644);
+MODULE_PARM_DESC(switch_off_hold_ms, "Shortest time from switch-off to power-off in ms (default: 3000)");
 
 struct powerfail_suo_data {
 	struct device *dev;
@@ -125,6 +137,7 @@ struct powerfail_suo_data {
 	struct workqueue_struct *wq;
 	int irq;
 	atomic_t triggered;
+	ktime_t edge;			/* Of the switch-off that set `triggered` */
 	bool stopping;
 	struct delayed_work work;
 
@@ -221,6 +234,47 @@ static unsigned int hold_left_ms(struct powerfail_suo_data *data)
 	gone_ms = ktime_ms_delta(ktime_get_boottime(), data->countdown_start);
 
 	return gone_ms < hold_ms ? hold_ms - (unsigned int)gone_ms : 0;
+}
+
+/*
+ * When the M5IOE1 started its countdown, at the earliest. A countdown from an earlier pulse goes
+ * on, so a newer edge does not count until that one is over. False if the start is not known, as
+ * in a countdown from before the driver was loaded.
+ */
+static bool countdown_origin(struct powerfail_suo_data *data, ktime_t *origin)
+{
+	if (countdown_may_run(data))
+		*origin = data->countdown_start;
+	else if (atomic_read(&data->triggered))
+		*origin = data->edge;
+	else
+		*origin = 0;
+
+	return *origin != 0;
+}
+
+/*
+ * The M5IOE1 compares the new value with the time since its countdown started, and cuts the rail
+ * at once if that much is gone. The card needs power after its last write, so count from there.
+ */
+static void powerfail_shorten_hold(struct powerfail_suo_data *data, ktime_t origin)
+{
+	unsigned int hold_ms;
+	s64 gone_ms, target_ms;
+
+	mutex_lock(&data->off_time_lock);
+	hold_ms = data->hold_ms;
+	gone_ms = ktime_ms_delta(ktime_get_boottime(), origin);
+	target_ms = max_t(s64, READ_ONCE(switch_off_hold_ms),
+			  gone_ms + READ_ONCE(ftl_settle_ms));
+	if (target_ms < hold_ms) {
+		WRITE_ONCE(data->cutting, true);
+		powerfail_set_ioe_off_time(data, (unsigned int)target_ms);
+	}
+	mutex_unlock(&data->off_time_lock);
+
+	dev_info(data->dev, "hold time %u ms, %lld ms gone, wanted %lld ms\n",
+		 hold_ms, gone_ms, target_ms);
 }
 
 /* The rest of the hold time is for root writeback, SysRq U and the card. */
@@ -326,17 +380,15 @@ static void powerfail_queue_repair(struct powerfail_suo_data *data, ktime_t star
 static struct super_block *sync_and_pin_mount(struct device *dev,
 					      const char *mnt,
 					      struct path *out_path,
-					      bool *pinned)
+					      int *err)
 {
 	struct super_block *sb;
 	int ret;
 
-	*pinned = false;
-	ret = kern_path(mnt, LOOKUP_FOLLOW, out_path);
-	if (ret)
+	*err = kern_path(mnt, LOOKUP_FOLLOW, out_path);
+	if (*err)
 		return NULL;
 
-	*pinned = true;
 	sb = out_path->dentry->d_sb;
 
 	down_read(&sb->s_umount);
@@ -344,6 +396,7 @@ static struct super_block *sync_and_pin_mount(struct device *dev,
 		ret = sync_filesystem(sb);
 		if (ret)
 			dev_warn(dev, "sync_filesystem(%s) returned %d\n", mnt, ret);
+		*err = ret;
 	}
 	up_read(&sb->s_umount);
 
@@ -361,6 +414,12 @@ static bool is_sb_confirmed_readonly(struct super_block *sb)
 	ro = sb_rdonly(sb);
 	up_read(&sb->s_umount);
 	return ro;
+}
+
+/* The flusher could still write a dirty page of the partition later. */
+static int flush_partition(struct super_block *sb)
+{
+	return sb ? sync_blockdev(sb->s_bdev) : 0;
 }
 
 static void ensure_sysrq_sync_remount_enabled(void)
@@ -410,7 +469,7 @@ static void close_vault(struct device *dev, ktime_t start, unsigned int limit_ms
 {
 	static char *argv[] = { "/usr/bin/cz-vault", "lock", "--force", NULL };
 
-	run_helper(dev, argv, "/dev/mapper/cz_vault", start, limit_ms);
+	run_helper(dev, argv, VAULT_DEV, start, limit_ms);
 }
 
 /* The file is only there after `cz-boot-status persist on`. */
@@ -467,13 +526,13 @@ static void powerfail_suo_work(struct work_struct *work)
 	struct powerfail_suo_data *data =
 		container_of(to_delayed_work(work), struct powerfail_suo_data, work);
 	unsigned int wait_limit_ms = READ_ONCE(ro_wait_ms);
-	unsigned int settle_ms = READ_ONCE(ftl_settle_ms);
 	struct path root_path, boot_path;
-	bool root_pinned = false, boot_pinned = false;
+	int root_err, boot_err;
+	bool root_pinned, boot_pinned, saved, origin_known;
 	struct super_block *root_sb, *boot_sb;
 	unsigned int waited_ms = 0;
 	unsigned int hold_ms, limit_ms;
-	ktime_t t_start;
+	ktime_t t_start, origin;
 	int val;
 
 	/*
@@ -489,18 +548,16 @@ static void powerfail_suo_work(struct work_struct *work)
 	}
 
 	if (val > 0) {
-		unsigned int db_ms = debounce_time_ms();
-
 		dev_info(data->dev,
 			 "powerfail transient cleared during %u ms debounce\n",
-			 db_ms);
-		powerfail_queue_repair(data, ktime_sub_ms(ktime_get_boottime(), db_ms),
-				       REPAIR_FIRST_MS);
+			 debounce_time_ms());
+		powerfail_queue_repair(data, data->edge, REPAIR_FIRST_MS);
 		powerfail_rearm(data);
 		return;
 	}
 
 	t_start = ktime_get_boottime();
+	origin_known = countdown_origin(data, &origin);
 	hold_ms = hold_left_ms(data);
 	limit_ms = helper_limit_ms(hold_ms);
 
@@ -516,9 +573,11 @@ static void powerfail_suo_work(struct work_struct *work)
 	 *    before remounting read-only.
 	 */
 	boot_sb = sync_and_pin_mount(data->dev, "/boot/firmware",
-				     &boot_path, &boot_pinned);
+				     &boot_path, &boot_err);
 	root_sb = sync_and_pin_mount(data->dev, "/",
-				     &root_path, &root_pinned);
+				     &root_path, &root_err);
+	boot_pinned = boot_sb;
+	root_pinned = root_sb;
 	if (boot_sb == root_sb)
 		boot_sb = NULL;
 
@@ -532,28 +591,26 @@ static void powerfail_suo_work(struct work_struct *work)
 	msleep(20);
 	handle_sysrq('u');
 
-	while (waited_ms < wait_limit_ms) {
-		if (is_sb_confirmed_readonly(root_sb) &&
-		    is_sb_confirmed_readonly(boot_sb))
+	for (;;) {
+		saved = is_sb_confirmed_readonly(root_sb) && is_sb_confirmed_readonly(boot_sb);
+		if (saved || waited_ms >= wait_limit_ms)
 			break;
 		msleep(10);
 		waited_ms += 10;
 	}
+	/* An open vault can write past a read-only remount: its loop device has the file open. */
+	saved = saved && !path_exists(VAULT_DEV) &&
+		!root_err && (!boot_err || boot_err == -ENOENT) &&
+		!flush_partition(boot_sb) && !flush_partition(root_sb);
 
 	if (boot_pinned)
 		path_put(&boot_path);
 	if (root_pinned)
 		path_put(&root_path);
 
-	/*
-	 * 3. Give the microSD card's internal flash translation layer (FTL) a
-	 *    brief window to finish programming NAND pages with stable 3.3V.
-	 */
-	if (settle_ms)
-		msleep(settle_ms);
-
 	dev_emerg(data->dev,
-		  "power-off sync+ro finished in %lld ms (ro_wait=%u ms, hold=%u ms, helpers=%u ms)\n",
+		  "power-off sync+ro %s in %lld ms (ro_wait=%u ms, hold=%u ms, helpers=%u ms)\n",
+		  saved ? "finished" : "NOT finished",
 		  ktime_ms_delta(ktime_get_boottime(), t_start), waited_ms, hold_ms, limit_ms);
 
 	if (switch_is_on(data)) {
@@ -561,16 +618,14 @@ static void powerfail_suo_work(struct work_struct *work)
 		return;
 	}
 
-	/* 4. Nothing needs the rest of the hold time now. */
-	mutex_lock(&data->off_time_lock);
-	WRITE_ONCE(data->cutting, true);
-	powerfail_set_ioe_off_time(data, READ_ONCE(halted_off_time_ms));
-	mutex_unlock(&data->off_time_lock);
+	/* 3. Nothing writes to the card any more. Without proof of that, keep the whole hold time. */
+	if (saved && origin_known)
+		powerfail_shorten_hold(data, origin);
 	if (data->disabled_gpiod)
 		gpiod_set_value_cansleep(data->disabled_gpiod, 1);
 
 	/*
-	 * 5. Wait for the rail to drop. A halted system with the switch ON would look dead, so
+	 * 4. Wait for the rail to drop. A halted system with the switch ON would look dead, so
 	 *    watch the switch for as long as the M5IOE1 can hold the rail. If the rail is still
 	 *    up after that, something else powers it: halt cleanly.
 	 */
@@ -592,16 +647,27 @@ static irqreturn_t powerfail_suo_irq_handler(int irq, void *dev_id)
 	if (atomic_xchg(&data->triggered, 1))
 		return IRQ_HANDLED;
 
+	data->edge = ktime_get_boottime();
 	disable_irq_nosync(data->irq);
 	queue_delayed_work(data->wq, &data->work, msecs_to_jiffies(debounce_time_ms()));
 
 	return IRQ_HANDLED;
 }
 
+/* The switch is ON, and no countdown runs or is about to start. */
+static bool powerfail_is_idle(struct powerfail_suo_data *data)
+{
+	unsigned int state;
+
+	return !atomic_read(&data->triggered) && !countdown_may_run(data) && switch_is_on(data) &&
+	       data->ioe_regmap && !regmap_read(data->ioe_regmap, M5IOE1_REG_PWR_STATE, &state) &&
+	       state == M5IOE1_STATE_POWER_ON;
+}
+
 static int powerfail_sys_off_prepare(struct sys_off_data *sys_data)
 {
 	struct powerfail_suo_data *data = sys_data->cb_data;
-	unsigned int halt_ms = READ_ONCE(halted_off_time_ms);
+	ktime_t origin;
 
 	/* The switch-off work came here through kernel_power_off(), and did all this. */
 	if (current_work() == &data->work.work)
@@ -618,12 +684,15 @@ static int powerfail_sys_off_prepare(struct sys_off_data *sys_data)
 	/*
 	 * Shorten M5IOE1 PWR_OFF_DELAY on clean software shutdown so sliding
 	 * the physical switch OFF after CPU halt cuts battery power in ~0.25 s.
+	 * In a countdown, that would cut it now.
 	 */
-	powerfail_set_ioe_off_time(data, halt_ms);
+	if (powerfail_is_idle(data))
+		powerfail_set_ioe_off_time(data, READ_ONCE(halted_off_time_ms));
+	else if (countdown_origin(data, &origin))
+		powerfail_shorten_hold(data, origin);
 
 	/* With the switch already OFF, the rail drops soon. Keep the panel dark until then. */
-	if (data->disabled_gpiod &&
-	    gpiod_get_raw_value_cansleep(data->gpiod) == 0)
+	if (data->disabled_gpiod && !switch_is_on(data))
 		gpiod_set_value_cansleep(data->disabled_gpiod, 1);
 
 	return NOTIFY_DONE;
@@ -859,9 +928,9 @@ static int powerfail_suo_probe(struct platform_device *pdev)
 	powerfail_queue_repair(data, 0, 0);
 
 	dev_info(dev,
-		 "probed: irq=%d, debounce=%d ms, off_time=%u ms, ro_wait=%u ms, settle=%u ms\n",
+		 "probed: irq=%d, debounce=%d ms, off_time=%u ms, switch_off=%u ms, ro_wait=%u ms, settle=%u ms\n",
 		 data->irq, debounce_ms, clamp_off_time_ms(off_time_ms),
-		 ro_wait_ms, ftl_settle_ms);
+		 switch_off_hold_ms, ro_wait_ms, ftl_settle_ms);
 
 	return 0;
 }
@@ -885,5 +954,5 @@ module_platform_driver(powerfail_suo_driver);
 
 MODULE_AUTHOR("dianjixz <dianjixz@m5stack.com>");
 MODULE_DESCRIPTION("CardputerZero synchronous power-fail sync/remount-ro/cutoff driver");
-MODULE_VERSION("4");
+MODULE_VERSION("5");
 MODULE_LICENSE("GPL");

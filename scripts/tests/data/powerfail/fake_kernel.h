@@ -53,7 +53,9 @@ enum { POWER_ON = 1, DEBOUNCE, POWER_OFF, OFF_TO_IDLE };
 
 static u8 chip[256];
 static int chip_reads, chip_writes, bus_error, bus_error_reg = -1;
-static bool switch_on = true, chip_honours_change, rail_has_other_power;
+static bool switch_on = true, chip_honours_change = true, rail_has_other_power;
+/* How much earlier than GPIO6 the chip sees the voltage go. */
+static int chip_skew;
 static s64 low_since, state_since, hold_from_entry;
 /* When the switch moves, in turn: off, on, off, ... */
 static s64 switch_moves[8];
@@ -80,7 +82,7 @@ static void chip_step(void)
 	case DEBOUNCE:
 		if (switch_on) {
 			chip[0xB6] = POWER_ON;
-		} else if (now - low_since < 100) {
+		} else if (now - low_since < 100 - chip_skew) {
 			chip[0xB6] = DEBOUNCE;
 		} else {
 			chip[0xB6] = POWER_OFF;
@@ -149,11 +151,11 @@ typedef irqreturn_t (*irq_handler_t)(int, void *);
 static irq_handler_t irq_handler;
 static void *irq_data;
 static int irq_depth;
-static bool irq_pending;
+static bool irq_pending, irq_deaf;
 
 static void irq_edge(void)
 {
-	if (!irq_handler)
+	if (!irq_handler || irq_deaf)
 		return;
 	if (irq_depth)
 		irq_pending = true;
@@ -279,7 +281,8 @@ static void advance(s64 ms)
 /* ---- Files ---- */
 
 struct rw_semaphore { int unused; };
-struct super_block { struct rw_semaphore s_umount; const char *name; };
+struct block_device { int unused; };
+struct super_block { struct rw_semaphore s_umount; struct block_device *s_bdev; const char *name; };
 struct dentry { struct super_block *d_sb; };
 struct path { struct dentry *dentry; };
 
@@ -301,17 +304,26 @@ static int kern_path(const char *name, int flags, struct path *path)
 	return strcmp(name, "/var/lib/cz-boot/open") ? 0 : -ENOENT;
 }
 
+static int sync_takes = 200, flush_error, remount_takes = 300;
+static const char *never_readonly = "", *sync_fails = "";
+
 static bool sb_rdonly(struct super_block *sb)
 {
-	(void)sb;
-	return readonly_at >= 0 && now >= readonly_at;
+	return strcmp(sb->name, never_readonly) && readonly_at >= 0 && now >= readonly_at;
 }
 
 static int sync_filesystem(struct super_block *sb)
 {
 	event("sync %s", sb->name);
-	advance(200);
-	return 0;
+	advance(sync_takes);
+	return strcmp(sb->name, sync_fails) ? 0 : -EIO;
+}
+
+static int sync_blockdev(struct block_device *bdev)
+{
+	(void)bdev;
+	event("last write");
+	return flush_error;
 }
 
 enum { SYSRQ_ENABLE_SYNC = 16, SYSRQ_ENABLE_REMOUNT = 32 };
@@ -322,7 +334,7 @@ static void handle_sysrq(u8 key)
 {
 	event("sysrq %c", key);
 	if (key == 'u')
-		readonly_at = now + 300;
+		readonly_at = now + remount_takes;
 }
 
 enum { UMH_NO_WAIT };
@@ -378,6 +390,7 @@ struct platform_driver {
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
+#define max_t(type, a, b) max((type)(a), (type)(b))
 #define IS_ERR(p) ((void)(p), false)
 #define PTR_ERR(p) ((int)(intptr_t)(p))
 #define GFP_KERNEL 0

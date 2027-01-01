@@ -34,7 +34,9 @@ int main(int argc, char **argv)
 			return 2;
 		*value++ = 0;
 		n = strtol(value, NULL, 0);
-		if (!strcmp(argv[i], "move"))
+		if (!strcmp(argv[i], "uptime"))
+			now = n;
+		else if (!strcmp(argv[i], "move"))
 			switch_moves[next_move++] = now + n;
 		else if (!strcmp(argv[i], "vault"))
 			vault_open = true, vault_takes = n;
@@ -52,6 +54,20 @@ int main(int argc, char **argv)
 			chip[0xB6] = n, chip[0xB0] = 0, hold_from_entry = 3000, state_since = now;
 		else if (!strcmp(argv[i], "honour"))
 			chip_honours_change = n;
+		else if (!strcmp(argv[i], "skew"))
+			chip_skew = n;
+		else if (!strcmp(argv[i], "deaf"))
+			irq_deaf = n;
+		else if (!strcmp(argv[i], "sync"))
+			sync_takes = n;
+		else if (!strcmp(argv[i], "syncerror"))
+			sync_fails = value;
+		else if (!strcmp(argv[i], "flusherror"))
+			flush_error = n;
+		else if (!strcmp(argv[i], "remount"))
+			remount_takes = n;
+		else if (!strcmp(argv[i], "writable"))
+			never_readonly = value;
 		else if (!strcmp(argv[i], "powered"))
 			rail_has_other_power = n;
 		else if (!strcmp(argv[i], "error"))
