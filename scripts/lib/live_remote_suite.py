@@ -1681,6 +1681,90 @@ def check_wipe_pin(st, vault, guarded, folder, key):
     check(st, r.returncode == 1 and "No usable keyslot" in r.stderr, "The passphrase no longer opens it", f"open: {r}")
 
 
+TUNNEL_NETWORKS = """
+ip netns add cz-qa-vpn
+ip netns add cz-qa-lan
+ip link add wg-qa type veth peer name peer netns cz-qa-vpn
+ip link add eth-qa type veth peer name peer netns cz-qa-lan
+ip addr add 10.99.0.1/24 dev wg-qa
+ip addr add 10.98.0.1/24 dev eth-qa
+ip link set wg-qa up
+ip link set eth-qa up
+ip -n cz-qa-vpn addr add 10.99.0.2/24 dev peer
+ip -n cz-qa-vpn link set peer up
+ip -n cz-qa-lan addr add 10.98.0.2/24 dev peer
+ip -n cz-qa-lan link set peer up
+ip -n cz-qa-lan route add default via 10.98.0.1
+"""
+
+
+def stage_web_kvm_tunnel():
+    """USB mode opens on a tunnel that starts later, and on nothing else.
+
+    Two network namespaces are the computers behind a tunnel and on a LAN.
+    """
+    st = "Web KVM tunnel"
+    print(f"\n=== [{st}] USB mode follows the tunnels ===", flush=True)
+    saved = [SavedPref(Path("/home/kali/.config/czctl", name)) for name in ("web_kvm_mode", "remote_pin")]
+
+    def remove():
+        sudo_sh("for n in cz-qa-vpn cz-qa-lan; do ip netns del $n; done; ip link del wg-qa; ip link del eth-qa")
+
+    def ask(network, address, path="/net/interfaces", *more):
+        url = f"{'https' if KVM_TLS else 'http'}://{address}:{KVM_PORT}{path}"
+        argv = ["sudo", "-n", "ip", "netns", "exec", network, "curl", "-sk", "-m", "3", "-o", "/dev/null",
+                "-w", "%{http_code}", *more, url]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=10).stdout
+
+    def within(seconds, done):
+        until = time.monotonic() + seconds
+        while not (good := done()) and time.monotonic() < until:
+            time.sleep(0.25)
+        return good
+
+    def listeners():
+        return sorted(line.split()[3] for line in sh(f"ss -Hltn sport = :{KVM_PORT}").stdout.splitlines())
+
+    def answers():
+        with contextlib.suppress(OSError):
+            return kvm_probe() == 401
+
+    remove()
+    try:
+        saved[0].path.parent.mkdir(parents=True, exist_ok=True)
+        saved[0].path.write_text("usb\n")
+        if not check(st, within(10, answers), "USB mode is open on loopback", f"{listeners()}"):
+            return
+        before = listeners()
+        sudo_sh(f"set -e\n{TUNNEL_NETWORKS}").check_returncode()
+        opened = within(10, lambda: ask("cz-qa-vpn", "10.99.0.1") == "401")
+        check(st, opened, "A tunnel that starts later opens without a restart", f"{listeners()}")
+        code, hdrs, _ = kvm_post("/login", {"pin": pref("remote_pin")})
+        cookie = hdrs.get("set-cookie", "").split(";", 1)[0]
+        got = ask("cz-qa-vpn", "10.99.0.1", "/net/interfaces", "-H", f"Cookie: {cookie}")
+        check(st, code == 200 and got == "200", "The PIN login works through the tunnel", f"{code}, {got}")
+        upgrade = ["-H", "Connection: Upgrade", "-H", "Upgrade: websocket", "-H", "Sec-WebSocket-Version: 13",
+                   "-H", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "--http1.1",
+                   "-H", f"Origin: {'https' if KVM_TLS else 'http'}://10.99.0.1:{KVM_PORT}"]
+        shell = [ask("cz-qa-vpn", "10.99.0.1", "/terminal/ws?session=term0", *upgrade, *login)
+                 for login in ([], ["-H", f"Cookie: {cookie}"])]
+        # (there is no term0, so this starts no shell)
+        check(st, shell == ["401", "400"], "Terminal answers through the tunnel after a login only", f"{shell}")
+        refused = {address: ask("cz-qa-lan", address) for address in ("10.98.0.1", "10.99.0.1")}
+        check(st, set(refused.values()) == {"000"} and not any(a.startswith(("0.0.0.0", "*", "[::]")) for a in listeners()),
+              "A LAN gets no answer, also not at the address of the tunnel", f"{refused}, {listeners()}")
+        sudo_sh("ip link del wg-qa").check_returncode()
+        check(st, within(10, lambda: listeners() == before), "The listener goes with the tunnel", f"{listeners()}")
+        conn = kvm_connection(KVM_TLS)
+        conn.request("GET", "/net/interfaces", headers={"Cookie": cookie})
+        check(st, conn.getresponse().status == 200, "The login on the other interfaces goes on")
+        conn.close()
+    finally:
+        remove()
+        for pref_file in saved:
+            pref_file.restore()
+
+
 def stage_ram_captures():
     """Captures that waited in RAM move into the vault on unlock, and the wipe PIN destroys it.
 
@@ -2152,6 +2236,8 @@ def main() -> int:
         stage_isolated()
         if not FAILURES:
             stage_usb_gadget()
+        if not FAILURES:
+            stage_web_kvm_tunnel()
         if not FAILURES:
             stage_sessions()
         if not FAILURES:
