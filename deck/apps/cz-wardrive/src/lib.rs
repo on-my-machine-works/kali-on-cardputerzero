@@ -218,12 +218,88 @@ struct WardriveScanJson {
 pub fn cli(args: &[String]) -> Option<i32> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  cz-deck --wardrive [--mock]\n  cz-deck --wardrive --status [--json] [--mock]\n  cz-deck --wardrive --scan-once [--json] [--mock]"
+            "Usage:\n  cz-deck --wardrive [--mock]\n  cz-deck --wardrive --status [--json] [--mock]\n  cz-deck --wardrive --scan-once [--json] [--mock]\n  cz-deck --wardrive --convert [<file.pcapng>] [--json]"
         );
         return Some(0);
     }
     let mock = args.iter().any(|a| a == "--mock") || mock_enabled();
     let as_json = args.iter().any(|a| a == "--json");
+    if let Some(pos) = args.iter().position(|a| a == "--convert") {
+        let explicit = args
+            .get(pos + 1)
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from);
+        let loot_dir = match loot::resolve(APP) {
+            Ok(d) => d,
+            Err(e) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": false, "error": format!("loot: {e}") })
+                    );
+                } else {
+                    eprintln!("cz-wardrive: loot: {e}");
+                }
+                return Some(1);
+            }
+        };
+        let target_pcap = match explicit {
+            Some(p) => p,
+            None => match convert::list_pcapng_captures(&loot_dir.path)
+                .into_iter()
+                .next()
+            {
+                Some(c) => c.path,
+                None => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": false,
+                                "storage": convert::storage_label(loot_dir.mode),
+                                "error": "no .pcapng captures found",
+                            })
+                        );
+                    } else {
+                        eprintln!(
+                            "cz-wardrive: no .pcapng captures in {}",
+                            loot_dir.path.display()
+                        );
+                    }
+                    return Some(1);
+                }
+            },
+        };
+        match convert::convert_pcapng_in_dir(&loot_dir, &target_pcap, mock) {
+            Ok(rep) => {
+                if let Some(p) = &rep.hc22000_path {
+                    let targets = convert::hub_targets_for_hashes(
+                        p,
+                        rep.pmkid_count,
+                        rep.eapol_count,
+                        &rep.targets,
+                    );
+                    if !targets.is_empty() {
+                        let _ = Hub::open().push_many(targets);
+                    }
+                }
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                } else {
+                    println!("{}", rep.status);
+                }
+                return Some(0);
+            }
+            Err(e) => {
+                if as_json {
+                    println!("{}", serde_json::json!({ "ok": false, "error": e }));
+                } else {
+                    eprintln!("cz-wardrive: {e}");
+                }
+                return Some(1);
+            }
+        }
+    }
     if args.iter().any(|a| a == "--status") {
         let chk = check_preflight(ExpectedHardware::WardriveGnss, mock);
         let lk = lock_status();
