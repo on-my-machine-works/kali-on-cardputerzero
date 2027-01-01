@@ -1373,6 +1373,26 @@ def stage_usb_gadget():
               and refused.returncode == 1 and "cannot open" in refused.stderr,
               "The user's own disk image is a USB drive with a keyboard, and a link to another file is refused",
               f"USB drive: {r}, {refused}, {used=}, {still=}, {types=}")
+        pid_file = Path("/run/user/1000/cz-microsocks.pid")
+        if pid_file.exists():
+            fail(st, "Stop Proxy Pivot first")
+            return
+        sh(f"{tool} net")
+        with subprocess.Popen(["/usr/bin/microsocks", "-i", "10.55.0.1", "-p", "1080"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proxy:
+            try:
+                pid_file.write_text(f"{proxy.pid}\n")
+                time.sleep(0.3)
+                began = proxy.poll() is None
+                start = time.monotonic()
+                sh(f"{tool} off")
+                ended = proxy.wait(2)
+                took = time.monotonic() - start
+            finally:
+                proxy.kill()
+                pid_file.unlink(missing_ok=True)
+        check(st, began and ended == -signal.SIGTERM, f"OFF ends the SOCKS proxy on USB-C ({took:.1f} s)",
+              f"proxy: {began=}, {ended=}")
     finally:
         off = sh(f"{tool} off")
         link.unlink(missing_ok=True)
