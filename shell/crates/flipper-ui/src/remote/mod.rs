@@ -96,8 +96,6 @@ struct ViewerQueue {
 }
 
 struct Shared {
-    // Close every transport on rebind, including idle Desktop WebSockets.
-    connections: Mutex<Vec<std::sync::Weak<TcpStream>>>,
     approvals: approval::Approvals,
     /// The registered viewers, each with its own queue.
     ///
@@ -271,7 +269,7 @@ pub struct RemoteView {
     events: Receiver<KeyEvent>,
     raw_events: Receiver<(u32, RawKeyEvent)>,
     addr: std::net::SocketAddr,
-    listeners: Vec<Arc<TcpListener>>,
+    doors: Vec<Arc<Door>>,
     usb_index: u32,
     last_viewers: usize,
     /// Each key that is down, with the id of the viewer that holds it.
@@ -282,27 +280,78 @@ impl Drop for RemoteView {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
         self.shared.proxy.stop();
-        for connection in self.shared.connections.lock().unwrap().iter().filter_map(|c| c.upgrade())
-        {
-            let _ = connection.shutdown(std::net::Shutdown::Both);
-        }
         {
             let viewers = self.shared.viewer_queues.lock().unwrap_or_else(|e| e.into_inner());
             for viewer in viewers.iter() {
                 viewer.ready.notify_all();
             }
         }
-        // A connection from this process would arrive over lo and cannot
-        // wake an accept bound to the USB device. Shut down the sockets directly.
-        for listener in &self.listeners {
-            use std::os::fd::AsRawFd;
-            unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+        self.doors.iter().for_each(|door| door.close());
+    }
+}
+
+/// A listener with the connections that came in through it.
+struct Door {
+    socket: TcpListener,
+    is_closed: AtomicBool,
+    connections: Mutex<Vec<std::sync::Weak<TcpStream>>>,
+}
+
+impl Door {
+    fn new(socket: TcpListener) -> Arc<Self> {
+        Arc::new(Self {
+            socket,
+            is_closed: AtomicBool::new(false),
+            connections: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// `false` when the door closed in the meantime.
+    fn admit(&self, connection: &Arc<TcpStream>) -> bool {
+        let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_closed.load(Ordering::SeqCst) {
+            return false;
         }
+        connections.retain(|c| c.strong_count() > 0);
+        connections.push(Arc::downgrade(connection));
+        true
+    }
+
+    /// Ends every transport too, including idle Desktop WebSockets.
+    fn close(&self) {
+        use std::os::fd::AsRawFd;
+        self.is_closed.store(true, Ordering::SeqCst);
+        let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for connection in connections.iter().filter_map(|c| c.upgrade()) {
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+        }
+        // A connection from this process would arrive over lo and cannot wake an accept bound
+        // to another device. Shut down the socket directly.
+        // SAFETY: the socket stays open as long as `self`.
+        unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
     }
 }
 
 fn usb_index() -> u32 {
     unsafe { libc::if_nametoindex(c"usb0".as_ptr()) }
+}
+
+struct Service {
+    shared: Arc<Shared>,
+    tx: Sender<KeyEvent>,
+    raw_tx: Sender<(u32, RawKeyEvent)>,
+    assets: PathBuf,
+    auth: Option<AuthConfig>,
+}
+
+impl Service {
+    fn open(self: &Arc<Self>, door: &Arc<Door>) -> std::io::Result<()> {
+        let (door, service) = (door.clone(), self.clone());
+        std::thread::Builder::new()
+            .name("remote-accept".into())
+            .spawn(move || accept_loop(&door, &service))
+            .map(drop)
+    }
 }
 
 // Linux accepts packets for local IPs on other interfaces too. Apply the
@@ -375,24 +424,23 @@ impl RemoteView {
         }
         // A Desktop tab left open by an earlier czctl has nobody serving it now.
         vnc::reset();
-        let mut listeners = Vec::new();
-        let mut last_err = None;
         let private = auth.as_ref().is_some_and(|cfg| cfg.usb_only);
         let index = if private { usb_index() } else { 0 };
+        let mut doors = Vec::new();
+        let mut last_err = None;
         for addr in addrs {
             match if private { private_listener(addr) } else { TcpListener::bind(addr) } {
-                Ok(l) => listeners.push(Arc::new(l)),
+                Ok(l) => doors.push(Door::new(l)),
                 Err(e) => last_err = Some(e),
             }
         }
-        if listeners.is_empty() {
+        if doors.is_empty() {
             return Err(last_err.unwrap_or_else(|| std::io::Error::other("no addresses to bind")));
         }
 
-        let local = listeners[0].local_addr()?;
+        let addr = doors[0].socket.local_addr()?;
 
         let shared = Arc::new(Shared {
-            connections: Mutex::new(Vec::new()),
             approvals: approval::Approvals::default(),
             generation: AtomicU64::new(0),
             viewers: AtomicUsize::new(0),
@@ -410,26 +458,18 @@ impl RemoteView {
         let (tx, events) = mpsc::channel();
         let (raw_tx, raw_events) = mpsc::channel();
 
-        for listener in &listeners {
-            let listener = listener.clone();
-            let shared = shared.clone();
-            let tx = tx.clone();
-            let raw_tx = raw_tx.clone();
-            let assets = assets.clone();
-            let auth = auth.clone();
-            std::thread::Builder::new()
-                .name("remote-accept".into())
-                .spawn(move || accept_loop(listener, shared, tx, raw_tx, assets, auth))?;
-        }
-
         let https = auth.as_ref().is_some_and(|cfg| cfg.tls.is_some());
+        let service = Arc::new(Service { shared: shared.clone(), tx, raw_tx, assets, auth });
+        for door in &doors {
+            service.open(door)?;
+        }
         Ok(Self {
             https,
             shared,
             events,
             raw_events,
-            addr: local,
-            listeners,
+            addr,
+            doors,
             usb_index: index,
             last_viewers: 0,
             held: Vec::new(),
@@ -441,14 +481,14 @@ impl RemoteView {
     }
 
     pub fn bound_count(&self) -> usize {
-        self.listeners.len()
+        self.doors.len()
     }
 
     /// A USB switch cycle can recreate usb0 with a different kernel index.
     pub fn usb_binding_changed(&self) -> bool {
         let now = usb_index();
         now != self.usb_index
-            || (now != 0 && self.listeners.len() < 2 && TcpListener::bind("10.55.0.1:8899").is_ok())
+            || (now != 0 && self.doors.len() < 2 && TcpListener::bind("10.55.0.1:8899").is_ok())
     }
 
     /// Pop the next direct PC keyboard event (`{"evdev": code, "down": bool, "ch": "..."}`).
@@ -596,32 +636,18 @@ impl InputSource for RemoteView {
     }
 }
 
-fn accept_loop(
-    listener: Arc<TcpListener>,
-    shared: Arc<Shared>,
-    tx: Sender<KeyEvent>,
-    raw_tx: Sender<(u32, RawKeyEvent)>,
-    assets: PathBuf,
-    auth: Option<AuthConfig>,
-) {
-    for stream in listener.incoming() {
-        if shared.stopped.load(Ordering::SeqCst) {
+fn accept_loop(door: &Arc<Door>, service: &Arc<Service>) {
+    for stream in door.socket.incoming() {
+        if door.is_closed.load(Ordering::SeqCst) {
             break;
         }
         let Ok(stream) = stream else { continue };
-        if shared.stopped.load(Ordering::SeqCst) {
-            break;
-        }
-        let shared = shared.clone();
-        let tx = tx.clone();
-        let raw_tx = raw_tx.clone();
-        let assets = assets.clone();
-        let auth = auth.clone();
+        let (door, service) = (door.clone(), service.clone());
         // One thread per connection. A viewer holds its /stream open, so this is
         // one long-lived thread per browser tab plus short-lived ones for the
         // page, the photo and each key press.
         let _ = std::thread::Builder::new().name("remote-conn".into()).spawn(move || {
-            let _ = serve(stream, &shared, &tx, &raw_tx, &assets, auth.as_ref());
+            let _ = serve(stream, &door, &service);
         });
     }
 }
@@ -759,17 +785,9 @@ fn has_valid_cookie(cookie_hdr: &str, name: &str, expected_token: &str) -> bool 
     false
 }
 
-fn serve(
-    mut stream: TcpStream,
-    shared: &Arc<Shared>,
-    tx: &Sender<KeyEvent>,
-    raw_tx: &Sender<(u32, RawKeyEvent)>,
-    assets: &std::path::Path,
-    auth: Option<&AuthConfig>,
-) -> std::io::Result<()> {
-    if shared.stopped.load(Ordering::SeqCst) {
-        return Ok(());
-    }
+fn serve(mut stream: TcpStream, door: &Door, service: &Service) -> std::io::Result<()> {
+    let Service { shared, tx, raw_tx, assets, auth } = service;
+    let auth = auth.as_ref();
     let peer_usb_or_local = stream.peer_addr().is_ok_and(is_usb_or_loopback_peer);
     if let Some(cfg) = auth {
         if cfg.usb_only && !peer_usb_or_local {
@@ -782,13 +800,8 @@ fn serve(
     stream.set_write_timeout(Some(Duration::from_secs(12)))?;
     let tls = auth.and_then(|cfg| cfg.tls.as_ref());
     let socket = Arc::new(stream);
-    {
-        let mut connections = shared.connections.lock().unwrap();
-        if shared.stopped.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        connections.retain(|c| c.strong_count() > 0);
-        connections.push(Arc::downgrade(&socket));
+    if !door.admit(&socket) {
+        return Ok(());
     }
     let mut stream = Wire::open(socket, tls)?;
     let secure = stream.secure();
