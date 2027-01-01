@@ -54,6 +54,7 @@ pub enum Effect {
     TogglePipe,
     SendTestAlert,
     OpenInput,
+    FocusInlineInput { prompt: String, initial: String },
     SaveLoot,
 }
 
@@ -678,6 +679,17 @@ impl Model {
         self.request_send(trimmed)
     }
 
+    fn focus_inline_msg(&mut self) -> Vec<Effect> {
+        if self.passive {
+            self.toast = "Locked by Passive".into();
+            return Vec::new();
+        }
+        vec![Effect::FocusInlineInput {
+            prompt: "Msg>".into(),
+            initial: String::new(),
+        }]
+    }
+
     fn step_back(&mut self, quit_at_root: bool) -> Vec<Effect> {
         let leaving = self.stack.current();
         if self.stack.pop() {
@@ -774,6 +786,7 @@ impl Model {
                     self.open_compose();
                     Vec::new()
                 }
+                DeckKey::Search => self.focus_inline_msg(),
                 DeckKey::Soft(1) => {
                     self.open_region();
                     Vec::new()
@@ -845,6 +858,7 @@ impl Model {
             },
             View::Compose => match key {
                 k if self.compose_nav.key(k) => Vec::new(),
+                DeckKey::Search => self.focus_inline_msg(),
                 DeckKey::Enter | DeckKey::Soft(4) => match self.compose_nav.sel {
                     0 if self.passive => {
                         self.toast = "Locked by Passive".into();
@@ -873,6 +887,7 @@ impl Model {
                     self.open_compose();
                     Vec::new()
                 }
+                DeckKey::Search => self.focus_inline_msg(),
                 k if self.message_nav.key(k) => Vec::new(),
                 _ => Vec::new(),
             },
@@ -885,6 +900,7 @@ impl Model {
                     self.open_compose();
                     Vec::new()
                 }
+                DeckKey::Search => self.focus_inline_msg(),
                 DeckKey::Soft(1) => {
                     if self.selected_node.is_some() {
                         self.open_qr(false);

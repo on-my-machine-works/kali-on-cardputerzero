@@ -295,6 +295,52 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
     shot::press(w, DeckKey::Help);
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Help);
     save("4_help");
+    shot::press(w, DeckKey::Soft(0));
+    shot::press(w, DeckKey::Soft(0));
+    shot::press(w, DeckKey::Left);
+    shot::press(w, DeckKey::Left);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
+
+    // Fn+V arrives as Ctrl+Shift+V.
+    let chrome = app.ui.global::<cz_mesh::DeckChrome>();
+    let shift: slint::SharedString = char::from(slint::platform::Key::Shift).to_string().into();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased {
+        text: shift.clone(),
+    });
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_input_prompt(), "Msg>");
+    assert_eq!(chrome.get_recent_filter(), "all");
+    shot::press(w, DeckKey::Esc);
+    shot::press(w, DeckKey::Esc);
+    assert!(!chrome.get_input_active());
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
+
+    cz_kit::cz_hub::Hub::open()
+        .push(cz_kit::cz_hub::Target::new(
+            cz_kit::cz_hub::Kind::Bssid,
+            "AA:BB:CC:11:22:33",
+            "cz-wardrive",
+            "KaliDeckLab",
+        ))
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+    assert!(t0.elapsed() < std::time::Duration::from_millis(50));
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_recent_filter(), "all");
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(chrome.get_recent_filter(), "");
+    assert_eq!(chrome.get_input_text(), "aa:bb:cc:11:22:33");
+    shot::press(w, DeckKey::Esc);
+    assert!(!chrome.get_input_active());
 
     for k in [
         "CZ_HUB_PATH",

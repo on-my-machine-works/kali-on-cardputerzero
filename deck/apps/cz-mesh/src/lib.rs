@@ -337,6 +337,7 @@ struct Inner {
     checking: bool,
     /// The number of the last check. The answer of an older one does not count.
     check_no: u32,
+    input_from_compose: bool,
 }
 
 thread_local! {
@@ -921,6 +922,7 @@ impl Inner {
                     }
                 }
                 Effect::OpenInput => {
+                    self.input_from_compose = true;
                     if cz_kit::system::has_host_keyboard() {
                         let _ = thread::Builder::new().name("cz-kbd".into()).spawn(|| {
                             let res = cz_kit::system::request_host_keyboard("Message", "");
@@ -928,10 +930,12 @@ impl Inner {
                                 with(|i| {
                                     match res {
                                         Ok(Some(text)) => {
+                                            i.input_from_compose = false;
                                             let eff = i.model.on_input_accepted(text);
                                             i.run_effects(eff);
                                         }
                                         Ok(None) => {
+                                            i.input_from_compose = false;
                                             i.model.stack.pop();
                                         }
                                         Err(_) => {
@@ -951,6 +955,15 @@ impl Inner {
                         let c = ui.global::<DeckChrome>();
                         c.set_input_prompt("Msg>".into());
                         c.set_input_text("".into());
+                        c.set_input_active(true);
+                    }
+                }
+                Effect::FocusInlineInput { prompt, initial } => {
+                    self.input_from_compose = false;
+                    if let Some(ui) = self.ui.upgrade() {
+                        let c = ui.global::<DeckChrome>();
+                        c.set_input_prompt(prompt.into());
+                        c.set_input_text(initial.into());
                         c.set_input_active(true);
                     }
                 }
@@ -1023,11 +1036,14 @@ impl App {
                 setup_open: false,
                 checking: false,
                 check_no: 0,
+                input_from_compose: false,
             });
         });
 
+        cz_kit::attach_recent!(ui, DeckChrome);
         chrome.on_input_accepted(|text| {
             with(|i| {
+                i.input_from_compose = false;
                 if let Some(ui) = i.ui.upgrade() {
                     ui.global::<DeckChrome>().set_input_active(false);
                 }
@@ -1041,7 +1057,9 @@ impl App {
                 if let Some(ui) = i.ui.upgrade() {
                     ui.global::<DeckChrome>().set_input_active(false);
                 }
-                i.model.stack.pop();
+                if std::mem::take(&mut i.input_from_compose) {
+                    i.model.stack.pop();
+                }
                 i.render();
             });
         });
