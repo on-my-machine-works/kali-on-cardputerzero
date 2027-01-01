@@ -635,6 +635,12 @@ staging_cmdline_base() {
     printf '%s' "${out[*]}"
 }
 
+preflight_dualboot() {
+    local out
+    out="$("$ENGINE_SH" preflight --boot-dir "$BOOT_DIR" "$@" 2>&1)" ||
+        emit_err "$(tail -n 1 <<< "${out:-Dual-Boot preflight check failed}")"
+}
+
 cmd_download_and_stage() {
     require_root
     local mode="" stock_mb=0 source_kind="online" local_xz="" no_reboot=0
@@ -657,6 +663,9 @@ cmd_download_and_stage() {
     p1="$(part_dev "$disk" 1)"
     p2="$(part_dev "$disk" 2)"
     [[ -b "$disk" && -b "$p1" && -b "$p2" ]] || emit_err "Root SD block device ($disk) not found"
+    if [[ "$mode" == "dualboot" ]]; then
+        preflight_dualboot --disk "$disk"
+    fi
 
     local pre_disk_bytes pre_disk_mb root_src root_bname ext4_errs=0 used_inodes=0
     pre_disk_bytes="$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)"

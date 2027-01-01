@@ -79,6 +79,14 @@ install_kali() {
         --stock-mb 800 --stream-bin "$UI" > "$WORK/log" 2>&1
 }
 
+preflight() {
+    local rc=0
+    mount "${LOOP}p1" "$WORK/mnt"
+    "$ENGINE" preflight --disk "$LOOP" --boot-dir "$WORK/mnt" > "$WORK/log" 2>&1 || rc=$?
+    umount "$WORK/mnt"
+    return "$rc"
+}
+
 # expect_refusal MESSAGE COMMAND...: the command fails and the card stays as it was.
 expect_refusal() {
     local message="$1" before after
@@ -103,7 +111,7 @@ mkfs.ext4 -q "${LOOP}p3"
 mount "${LOOP}p3" "$WORK/mnt"
 echo 'my files' > "$WORK/mnt/notes.txt"
 umount "$WORK/mnt"
-for action in install_kali remove_kali; do
+for action in preflight install_kali remove_kali; do
     expect_refusal "is not Kali's" "$action"
 done
 mount -o ro "${LOOP}p3" "$WORK/mnt"
@@ -112,18 +120,20 @@ umount "$WORK/mnt"
 echo "[PASS] a p3 with other data is refused and kept"
 
 echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.pending
+preflight || { cat "$WORK/log" >&2; fail "preflight refused an unfinished install"; }
 install_kali || { cat "$WORK/log" >&2; fail "could not repeat an unfinished install"; }
 mount -o ro "${LOOP}p1" "$WORK/mnt"
 [[ ! -e "$WORK/mnt/kali-dualboot.pending" ]] || fail "marker left after the install"
 cmp -s "$WORK/mnt/config.txt" "$WORK/mnt/config.kali.txt" || fail "Kali is not the next boot"
 umount "$WORK/mnt"
+preflight || { cat "$WORK/log" >&2; fail "preflight refused a finished install"; }
 remove_kali || { cat "$WORK/log" >&2; fail "could not remove Kali"; }
 echo "[PASS] Kali's own p3 can be installed again and removed"
 detach
 
 make_card '2590720,409600,83' '3000320,+,83'
 echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.state
-for action in install_kali remove_kali; do
+for action in preflight install_kali remove_kali; do
     expect_refusal 'extra partition' "$action"
 done
 echo "[PASS] a fourth partition is refused"
