@@ -5444,6 +5444,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
         Rollback,
         ForceUpdate,
         RebootNow,
+        RebootToStock,
         EnableCapUartAndReboot,
         AutoTimeOff,
         EnableUsbGadget,
@@ -11427,6 +11428,11 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         if power.is_none() {
                             power = Some(flipper_ui::system::power(false));
                         }
+                    } else if slot == Some(4) && d.act == DialogAct::RebootToStock {
+                        eprintln!("action         rebooting to the stock OS");
+                        if power.is_none() {
+                            power = Some(flipper_ui::system::reboot_to_stock_os());
+                        }
                     } else if slot == Some(4) && d.act == DialogAct::EnableCapUartAndReboot {
                         let _ = flipper_ui::leds::cz::set_cap_uart(true);
                         eprintln!("action         enabled Cap UART & rebooting for GPS");
@@ -12782,6 +12788,19 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                         menus::Act::Reboot => {
                             eprintln!("action         reboot");
                             if power.is_none() { power = Some(flipper_ui::system::power(false)); }
+                        }
+                        menus::Act::RebootToStock => {
+                            press.cancel();
+                            dialog = Some(Dialog {
+                                lines: vec![
+                                    "Reboot to M5 Stock OS?".into(),
+                                    "Kali stays on the card, but the device".into(),
+                                    "starts the stock system from now on.".into(),
+                                ],
+                                left: "Cancel",
+                                right: "Reboot",
+                                act: DialogAct::RebootToStock,
+                            });
                         }
                         menus::Act::Shutdown => {
                             eprintln!("action         shutdown");

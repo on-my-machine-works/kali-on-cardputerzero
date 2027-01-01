@@ -30,6 +30,7 @@ pub enum Action {
         asker: u32,
     },
     Reboot,
+    StockOs,
     Shutdown,
     Install,
     Remove,
@@ -53,6 +54,7 @@ impl Action {
         match self {
             Self::Hardware { what, .. } => (what, "Allow"),
             Self::Reboot => ("Reboot device", "Reboot"),
+            Self::StockOs => ("Reboot to M5 Stock OS", "Reboot"),
             Self::Shutdown => ("Shut down device", "Shut down"),
             Self::Install => ("Install packages", "Install"),
             Self::Remove => ("Remove package", "Remove"),

@@ -76,18 +76,58 @@ fn spawn_admin(args: &[&str]) -> Receiver<String> {
     rx
 }
 
-/// Wait on a worker so the panel can answer sudo and show a refusal.
 pub fn power(off: bool) -> Receiver<String> {
-    use crate::admin::{run, Action};
+    use crate::admin::Action;
+    if off {
+        leave(Action::Shutdown, &["/usr/bin/systemctl", "poweroff"])
+    } else {
+        leave(Action::Reboot, &["/usr/bin/systemctl", "reboot"])
+    }
+}
+
+/// Wait on a worker so the panel can answer sudo and show a refusal.
+fn leave(action: crate::admin::Action, args: &'static [&str]) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let (action, verb) =
-            if off { (Action::Shutdown, "poweroff") } else { (Action::Reboot, "reboot") };
-        if let Err(why) = run(action, &["/usr/bin/systemctl", verb], |_| {}) {
+        if let Err(why) = crate::admin::run(action, args, |_| {}) {
             let _ = tx.send(why);
         }
     });
     rx
+}
+
+/// Comes with a card that the installer set up for two systems. It selects the other one and
+/// restarts.
+const BOOT_STOCK: &str = "/usr/bin/cz-boot-stock";
+
+pub fn reboot_to_stock_os() -> Receiver<String> {
+    leave(crate::admin::Action::StockOs, &[BOOT_STOCK])
+}
+
+/// The card has M5's system next to Kali, and the boot files of both are whole. The installer
+/// makes that layout, so it stays the same while this runs.
+pub fn has_stock_os() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| is_dual_boot(Path::new("/"), crate::xdg::cz_bin("cz-boot-config")))
+}
+
+fn is_dual_boot(root: &Path, resolver: Option<std::path::PathBuf>) -> bool {
+    let needed =
+        [BOOT_STOCK, "/boot/firmware/kali-dualboot.state", "/boot/firmware/config.stock.txt"];
+    if !needed.iter().all(|file| root.join(&file[1..]).is_file()) {
+        return false;
+    }
+    let Some(resolver) = resolver else { return false };
+    Command::new(resolver)
+        .arg("--resolve")
+        .arg(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| {
+            out.status.success()
+                && out.stdout.split(|b| *b == b'\n').any(|l| l == b"mode\tdualboot")
+        })
 }
 
 /// Run a command as root (`sudo -n` when not already uid 0) and return stdout on success.
@@ -128,5 +168,44 @@ pub fn write_sysfs(path: &Path, value: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{path}: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_stock_os_needs_its_files_and_a_whole_boot_layout() {
+        let root = std::env::temp_dir().join(format!("cz-stock-os-{}", std::process::id()));
+        let boot = root.join("boot/firmware");
+        std::fs::create_dir_all(&boot).unwrap();
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        let resolver = root.join("resolver");
+        let says = |script: &str| {
+            std::fs::write(&resolver, format!("#!/bin/sh\ntouch \"$2/asked\"\n{script}\n"))
+                .unwrap();
+            std::fs::set_permissions(&resolver, std::fs::Permissions::from_mode(0o755)).unwrap();
+            is_dual_boot(&root, Some(resolver.clone()))
+        };
+        let dual = "printf 'mode\\tdualboot\\nactive_os\\tkali\\n'";
+
+        let files = [
+            root.join("usr/bin/cz-boot-stock"),
+            boot.join("kali-dualboot.state"),
+            boot.join("config.stock.txt"),
+        ];
+        for file in &files {
+            assert!(!says(dual), "{} is missing", file.display());
+            std::fs::write(file, "DUALBOOT=1\n").unwrap();
+        }
+        assert!(!root.join("asked").exists(), "a card with only Kali starts no program");
+
+        assert!(says(dual));
+        assert!(!says("printf 'mode\\tstandalone\\n'"));
+        assert!(!says(&format!("{dual}\nexit 1")), "the layout is broken");
+        assert!(!is_dual_boot(&root, None));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

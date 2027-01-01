@@ -136,6 +136,10 @@ pub fn can_host_apps() -> bool {
 
 /// The rows of `menu` this machine has: everything, less what it cannot do.
 pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
+    rows_on(menu, flipper_ui::system::has_stock_os)
+}
+
+fn rows_on(menu: &'static Menu, has_stock_os: fn() -> bool) -> Vec<&'static Row> {
     #[cfg(feature = "remote")]
     if std::ptr::eq(menu, &WEB_KVM) {
         return kvm_rows(&flipper_ui::remote::Certificate::current());
@@ -145,6 +149,7 @@ pub fn rows(menu: &'static Menu) -> Vec<&'static Row> {
     menu.rows
         .iter()
         .filter(|r| match r.act {
+            Act::RebootToStock => has_stock_os(),
             Act::Detail(Detail::Update) => flipper_ui::ota::available() || super::render_demo::on(),
             Act::Apps | Act::Manager | Act::HostApp(_) => {
                 can_host_apps() || super::render_demo::on()
@@ -338,6 +343,7 @@ pub enum Act {
     Manager,
     HostApp(&'static str),
     Reboot,
+    RebootToStock,
     Shutdown,
     Detail(Detail),
     Wifi,
@@ -1061,6 +1067,7 @@ pub static SETTINGS_POWER: Menu = Menu {
         Row { label: "Low Battery Warning", icon: 33, frames: 1, stat: Stat::LowBattery, act: Act::LowBattery },
         Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
         Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
+        Row { label: "Reboot to M5 Stock OS", icon: 44, frames: 1, stat: Stat::None, act: Act::RebootToStock },
         Row { label: "Shutdown", icon: 41, frames: 1, stat: Stat::None, act: Act::Shutdown },
     ],
 };
@@ -1368,7 +1375,7 @@ pub fn menu_buttons(menu: &'static Menu, selected: i32) -> [&'static str; 5] {
             Act::Package(_) => "Install",
             Act::DesktopLaunch(_) => "Launch",
             Act::LockScreen => "Lock",
-            Act::Reboot => "Reboot",
+            Act::Reboot | Act::RebootToStock => "Reboot",
             Act::Shutdown => "Off",
             _ => "Open",
         })
@@ -1736,7 +1743,6 @@ mod tests {
             &SETTINGS_APPS,
             &SECURITY,
             &SETTINGS_INFO,
-            &SETTINGS_POWER,
         ] {
             assert!(
                 menu.rows.len() <= max_visible,
@@ -1746,6 +1752,8 @@ mod tests {
                 max_visible
             );
         }
+        // A card with two systems has one row more, and that list scrolls.
+        assert!(rows_on(&SETTINGS_POWER, || false).len() <= max_visible);
         for menu in [&SECURITY, &SECURITY_LOCK, &SECURITY_ACCESS, &SECURITY_PORTS, &SECURITY_HARDEN]
         {
             assert!(is_security_menu(menu), "{} should be tracked as security", menu.title);
@@ -1788,6 +1796,16 @@ mod tests {
             .rows
             .iter()
             .any(|r| r.label == "About" && matches!(r.act, Act::Detail(Detail::About))));
+    }
+
+    #[test]
+    fn only_a_card_with_two_systems_offers_the_other_one() {
+        let labels = |has_stock_os: fn() -> bool| {
+            let rows = rows_on(&SETTINGS_POWER, has_stock_os);
+            rows.iter().skip(3).map(|r| r.label).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(|| false), ["Lock Screen", "Reboot", "Shutdown"]);
+        assert_eq!(labels(|| true), ["Lock Screen", "Reboot", "Reboot to M5 Stock OS", "Shutdown"]);
     }
 
     #[cfg(feature = "slint")]
