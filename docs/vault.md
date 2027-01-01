@@ -37,13 +37,14 @@ Close programs that use `~/captures` before you start. The device copies your fi
 
 Field Camera shows `Local` for unencrypted storage and `Vault` for the open vault. Photos, JSON notes and Opus memos stay together in `~/captures/photos` (directory mode `0700`, files `0600`). The camera writes temporary files in that directory and syncs them before renaming. Unsaved audio stays in memory. Although JPEGs omit EXIF, filenames can reveal the capture time and tag. Sending a barcode with `→Tgt` also puts its text in the shared recent values for the login session.
 
-While the vault is locked, no program can write to `~/captures`. Most apps, such as `Terminal`, `Packet Lens`, and `Field Camera`, show `Unlock Storage Vault first` and do not save the file. `Net Map` can scan, but it does not save the scan or show older ones.
+While the vault is locked, no program can write to `~/captures`. Most apps, such as `Terminal`, `Packet Lens`, and `Field Camera`, show `Unlock Storage Vault first` and do not save the file.
 
-Eight apps save to RAM instead: `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, `Mesh`, `Wardrive`, `Radio SDR`, `Bluetooth & BLE`, and `IR Arsenal`. Their files go to `/run/user/1000/cz-loot` with `0700` folder and `0600` file permissions. They are not encrypted, and are gone after a restart. While locked, [`QR Ferry`](camera.md#qr-ferry) can still browse and export small staged files from `/run/user/1000/cz-loot` (marked `[TMP]`).
+Nine apps save to RAM instead: `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, `Mesh`, `Wardrive`, `Radio SDR`, `Bluetooth & BLE`, `IR Arsenal`, and `Net Map`. Their files go to `/run/user/1000/cz-loot` with `0700` folder and `0600` file permissions. They are not encrypted, and are gone after a restart. While locked, [`QR Ferry`](camera.md#qr-ferry) can still browse and export small staged files from `/run/user/1000/cz-loot` (marked `[TMP]`).
 
 When you unlock the vault, the device moves these files into persistent storage:
 
 - Each capture app keeps its app folder. For example, `cz-loot/cz-nfc` goes to `~/captures/cz-nfc`, and `cz-loot/cz-radio` goes to `~/captures/cz-radio`.
+- `Net Map` keeps its new scans in `cz-loot/netmap/pending.json`, and shows only those while the vault is locked. After the unlock, it adds them to `~/captures/netmap/netmap.json` when you scan or open the history.
 - Learned infrared files in `cz-loot/ir` move into `~/ir` using collision-safe names so an existing `~/ir/learned.ir` is never overwritten.
 - A file never replaces a file in the vault. If the name is in use, the new file gets a suffix.
 - A file that a program still writes stays in RAM. To move it later, stop the program, and run `sudo cz-vault adopt-loot`.

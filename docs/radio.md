@@ -362,7 +362,7 @@ The app only receives until you confirm the antenna with `Arm TX` on the `Adv` p
 | `Wardrive` | `~/captures/cz-wardrive` |
 
 > [!IMPORTANT]
-> While the [storage vault](vault.md) is locked, `Radio SDR`, `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, `Mesh`, `Wardrive`, `Bluetooth & BLE`, and `IR Arsenal` save to RAM in `/run/user/1000/cz-loot`. The top of the screen shows `TMP`. These files are gone after a restart. To keep them, unlock the vault: the device then [moves them](vault.md#lock-and-unlock-the-vault) into `~/captures` (and `~/ir` for learned infrared signals).
+> While the [storage vault](vault.md) is locked, `Radio SDR`, `NFC`, `Sub-GHz Scout`, `LoRa Inspector`, `Mesh`, `Wardrive`, `Bluetooth & BLE`, `IR Arsenal`, and [`Net Map`](field-tools.md) save to RAM in `/run/user/1000/cz-loot`. The top of the screen shows `TMP`. These files are gone after a restart. To keep them, unlock the vault: the device then [moves them](vault.md#lock-and-unlock-the-vault) into `~/captures` (and `~/ir` for learned infrared signals).
 
 The label at the top of these apps shows where the files go: `VAULT` (encrypted), `SD` (not encrypted, because there is no vault), or `TMP` (RAM).
 
