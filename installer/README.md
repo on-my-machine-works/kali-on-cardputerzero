@@ -58,7 +58,7 @@ Full In-Place Replace erases Stock CardputerZero OS and writes Kali Linux Cyberd
 
 ### Install Offline from a Local File
 
-You can install Kali without internet access from a saved `kali-cardputerzero-arm64.img.xz` archive. Copy `kali-cardputerzero-arm64.img.xz` into `~/Downloads` on Stock OS or onto a USB drive mounted under `/media`. Open `Kali Cyberdeck` on Stock OS and press `5` (`SOURCE`) on the Home screen to switch the source from `GitHub` to `Local`.
+You can install Kali without internet access from a saved `kali-cardputerzero-arm64.img.xz` archive. Copy `kali-cardputerzero-arm64.img.xz` into `~/Downloads` on Stock OS or to the top folder of a USB drive mounted under `/media` or `/run/media`. Open `Kali Cyberdeck` on Stock OS and press `5` (`SOURCE`) on the Home screen to switch the source from `GitHub` to `Local`.
 
 ## Controls and Live Log
 

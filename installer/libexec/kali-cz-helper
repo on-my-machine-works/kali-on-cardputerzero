@@ -82,8 +82,9 @@ part_dev() {
 
 find_local_xz() {
     local user_home="${KCI_USER_HOME:-${HOME:-/home/pi}}"
-    local cand
-    for dir in "$user_home/Downloads" "$user_home" "/media" "/mnt"; do
+    local root="${KCI_MEDIA_ROOT:-}" # tests only
+    local cand dir
+    for dir in "$user_home/Downloads" "$user_home" "$root/media" "$root/run/media" "$root/mnt"; do
         [[ -d "$dir" ]] || continue
         while IFS= read -r -d '' cand; do
             [[ -r "$cand" ]] || continue

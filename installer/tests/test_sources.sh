@@ -22,6 +22,14 @@ for size in 0 2 4; do
     fi
 done
 
+for mount in media/pi/STICK 'run/media/pi/MY STICK' mnt; do
+    rm -rf "$tmp/root"
+    mkdir -p "$tmp/root/$mount"
+    truncate -s 101M "$tmp/root/$mount/$img"
+    result="$(KCI_USER_HOME="$tmp/empty" KCI_MEDIA_ROOT="$tmp/root" "$helper" probe --files)"
+    grep -Fxq "LOCAL_XZ=$tmp/root/$mount/$img" <<< "$result"
+done
+
 # Stub only urlopen. Even if Range is ignored, never read beyond the XZ header.
 cat > "$tmp/sitecustomize.py" <<'PY'
 import io, json, os, urllib.error, urllib.request
