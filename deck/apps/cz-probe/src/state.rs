@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::arb::{I2cBusInfo, PinLockReason, SkippedUartPort, UartDiscovery, UartPortInfo};
 use crate::i2c::{fault_text, I2cResponder, I2cScanResult, ResponderClass, KEYBOARD_BUS};
+use crate::ioe;
 use crate::uart::{self, UartEvent};
 
 pub const APP: &str = "cz-probe";
@@ -23,6 +24,8 @@ pub enum View {
     Uart,
     UartDetail,
     Rails,
+    /// The M5IOE1 power chip
+    Chip,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +78,8 @@ pub enum Msg {
     Rails {
         rails: RailStatus,
         fault: Option<BusFault>,
+        /// Only for `View::Chip`, and only from a bus that works
+        chip: Option<ioe::Status>,
     },
     RailSet {
         rail: Rail,
@@ -164,6 +169,10 @@ pub struct Model {
     pub rail_busy: Option<Rail>,
     pub rail_holder: Option<String>,
     pub rail_nav: ListNav,
+    pub chip: Option<ioe::Status>,
+    pub chip_nav: ListNav,
+    /// Where `Back` goes from the power chip
+    chip_from: View,
     pub help_nav: ListNav,
 }
 
@@ -186,7 +195,7 @@ impl Model {
         let mut rail_nav = ListNav::table();
         rail_nav.set_len(RAILS.len());
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(6);
+        help_nav.set_len(7);
         Self {
             view: View::I2c,
             help: false,
@@ -221,6 +230,9 @@ impl Model {
             rail_busy: None,
             rail_holder: None,
             rail_nav,
+            chip: None,
+            chip_nav: ListNav::detail(),
+            chip_from: View::I2c,
             help_nav,
         }
     }
@@ -303,6 +315,26 @@ impl Model {
         out.push(Effect::StopUart);
         self.view = View::Rails;
         out.push(Effect::ReadRails);
+    }
+
+    fn open_chip(&mut self, out: &mut Vec<Effect>) {
+        self.chip_from = self.view;
+        self.chip = None;
+        self.chip_nav = ListNav::detail();
+        self.chip_nav.set_len(self.chip_items().len());
+        self.view = View::Chip;
+        out.push(Effect::ReadRails);
+    }
+
+    fn chip_items(&self) -> Vec<Kv> {
+        ioe::items(self.chip.as_ref(), self.rails.as_ref())
+    }
+
+    fn power_chip_selected(&self) -> bool {
+        self.current_bus_num() == KEYBOARD_BUS
+            && self
+                .selected_responder()
+                .is_some_and(|r| r.addr == ioe::ADDR)
     }
 
     fn selected_rail(&self) -> Rail {
@@ -558,6 +590,7 @@ impl Model {
             View::Uart => self.key_uart(k, out),
             View::UartDetail => self.key_uart_detail(k, out),
             View::Rails => self.key_rails(k, out),
+            View::Chip => self.key_chip(k),
         }
     }
 
@@ -566,7 +599,7 @@ impl Model {
         let busy = |r: &PinLockReason| format!("Busy: {}", r.chip_label());
         match (self.view, slot) {
             (View::Rails, 4) => self.rail_blocked().map(Into::into),
-            (View::Rails, _) => None,
+            (View::Rails | View::Chip, _) => None,
             (View::Uart | View::UartDetail, _) => Some("No free UART".into()),
             (_, 4) if self.passive => Some("Passive: scan locked".into()),
             (_, 4) => self.i2c_lock.as_ref().map(busy),
@@ -594,7 +627,9 @@ impl Model {
             DeckKey::Left => self.switch_to_rails(out),
             DeckKey::Right | DeckKey::Soft(2) => self.switch_to_uart(out),
             DeckKey::Enter => {
-                if self.i2c_scan.is_some() {
+                if self.power_chip_selected() {
+                    self.open_chip(out);
+                } else if self.i2c_scan.is_some() {
                     self.i2c_detail_nav = ListNav::detail();
                     self.i2c_detail_nav.set_len(9);
                     self.view = View::I2cDetail;
@@ -675,8 +710,17 @@ impl Model {
             k if self.rail_nav.key(k) => {}
             DeckKey::Left => self.switch_to_uart(out),
             DeckKey::Right | DeckKey::Soft(2) => self.switch_to_i2c(out),
+            DeckKey::Soft(1) => self.open_chip(out),
             DeckKey::Enter | DeckKey::Soft(4) => self.toggle_rail(out),
             _ => return false,
+        }
+        true
+    }
+
+    fn key_chip(&mut self, k: DeckKey) -> bool {
+        match k {
+            DeckKey::Soft(0) | DeckKey::Back | DeckKey::Esc => self.view = self.chip_from,
+            k => return self.chip_nav.key(k),
         }
         true
     }
@@ -804,9 +848,14 @@ impl Model {
                     self.toast = "UART error".into();
                 }
             },
-            Msg::Rails { rails, fault } => {
+            Msg::Rails { rails, fault, chip } => {
+                // This read started before the view opened.
+                if self.view == View::Chip && chip.is_none() && fault.is_none() {
+                    out.push(Effect::ReadRails);
+                }
                 self.rails = Some(rails);
                 self.rail_fault = fault;
+                self.chip = chip;
             }
             Msg::RailSet { rail, on, result } => {
                 self.rail_busy = None;
@@ -1038,11 +1087,16 @@ impl Model {
                 };
                 vec![
                     Softkey::close(false),
-                    Softkey::none(),
+                    Softkey::new("Chip"),
                     Softkey::new("I2C"),
                     Softkey::none(),
                     Softkey::new(label).enabled(self.rail_blocked().is_none()),
                 ]
+            }
+            View::Chip => {
+                let mut keys = vec![Softkey::close(true)];
+                keys.resize_with(5, Softkey::none);
+                keys
             }
         }
     }
@@ -1102,6 +1156,7 @@ impl Model {
                     chips.push(Chip::new("[CAP LOCKED]", Tone::Warn));
                 }
             }
+            View::Chip => {}
         }
         chips
     }
@@ -1113,6 +1168,7 @@ impl Model {
             Kv::new("I2C", "Enter opens the address map"),
             Kv::new("UART", "Only receives, never sends"),
             Kv::new("Rails", "Port power, Grove on I2C or UART"),
+            Kv::new("Chip", "M5IOE1 power chip, from Rails or 0x4f"),
             Kv::new("Passive", "Locks the I2C scan"),
         ];
         Screen {
@@ -1191,10 +1247,15 @@ impl Model {
                     };
                     let header = match &self.i2c_scan {
                         Some(s) => format!(
-                            "i2c-{}  {} EXT / {} SYS  Enter: matrix",
+                            "i2c-{}  {} EXT / {} SYS  Enter: {}",
                             s.bus,
                             s.ext_count(),
-                            s.sys_count()
+                            s.sys_count(),
+                            if self.power_chip_selected() {
+                                "status"
+                            } else {
+                                "matrix"
+                            }
                         ),
                         None => {
                             let adapter = self
@@ -1292,6 +1353,18 @@ impl Model {
                 )
             }
             View::Rails => ("Rails".into(), false, self.rails_body()),
+            View::Chip => {
+                let (heading, tone) = ioe::heading(self.chip.as_ref(), self.rail_fault);
+                (
+                    "Power Chip".into(),
+                    false,
+                    Body::Detail(
+                        Detail::windowed(heading, &self.chip_nav, &self.chip_items())
+                            .heading_tone(tone)
+                            .key_w(62),
+                    ),
+                )
+            }
         };
 
         Screen {
@@ -1697,7 +1770,14 @@ mod tests {
             "nothing is read yet"
         );
         m.view = View::I2c;
-        m.apply(Msg::Rails { rails, fault: None }, &mut out);
+        m.apply(
+            Msg::Rails {
+                rails,
+                fault: None,
+                chip: None,
+            },
+            &mut out,
+        );
         // The Grove pins are on the UART, so an I2C scan would not reach the port.
         assert!(m
             .render()
@@ -1805,7 +1885,14 @@ mod tests {
             ..RailStatus::default()
         };
         let fault = Some(BusFault::SclStuckOrTimeout);
-        m.apply(Msg::Rails { rails, fault }, &mut out);
+        m.apply(
+            Msg::Rails {
+                rails,
+                fault,
+                chip: None,
+            },
+            &mut out,
+        );
         assert!(m.chips().iter().any(|c| c.text == "[BUS FAULT]"));
         m.switch_to_rails(&mut out);
         let text = m.render().text();
@@ -1822,6 +1909,67 @@ mod tests {
                 on: true
             }]
         );
+    }
+
+    #[test]
+    fn the_power_chip_opens_from_its_address_and_from_the_rails() {
+        let mut m = sample_model(true, None);
+        let mut out = Vec::new();
+        let raw = include_str!("../tests/fixtures/probe/i2cdetect_1.txt");
+        m.apply(
+            Msg::I2cFinished {
+                bus: 1,
+                result: parse_i2cdetect(1, raw),
+            },
+            &mut out,
+        );
+        while m.selected_responder().unwrap().addr != ioe::ADDR {
+            assert!(m.render().text().contains("Enter: matrix"));
+            m.key(DeckKey::Down, &mut out);
+        }
+        assert!(m.render().text().contains("Enter: status"));
+        out.clear();
+        m.key(DeckKey::Enter, &mut out);
+        assert_eq!((m.view, &out), (View::Chip, &vec![Effect::ReadRails]));
+        assert!(m.render().text().contains("Reading the power chip"));
+
+        // An answer from before the view opened has no chip in it.
+        let rails = RailStatus::default();
+        let answer = |chip, fault| Msg::Rails { rails, fault, chip };
+        out.clear();
+        m.apply(answer(None, None), &mut out);
+        assert_eq!(out, vec![Effect::ReadRails]);
+        out.clear();
+        let chip = ioe::Status {
+            source: ioe::Source::Live,
+            bound: true,
+            snapshot: ioe::Snapshot::parse("hw_version=0x06\npwr_off_delay_ms=8000\n"),
+        };
+        m.apply(answer(Some(chip), None), &mut out);
+        let text = m.render().text();
+        assert!(
+            out.is_empty() && text.contains("V0.6 (retail)") && text.contains("8000 ms"),
+            "{text}"
+        );
+        // Old values must not stay on the screen when the bus stops.
+        m.apply(answer(None, Some(BusFault::SdaStuckLow)), &mut out);
+        let text = m.render().text();
+        assert!(
+            out.is_empty() && text.contains("i2c-1 is blocked") && !text.contains("8000"),
+            "{text}"
+        );
+
+        m.key(DeckKey::Esc, &mut out);
+        assert_eq!(m.view, View::I2c);
+        m.key(DeckKey::Left, &mut out);
+        m.key(DeckKey::Soft(1), &mut out);
+        assert_eq!(m.view, View::Chip);
+        m.key(DeckKey::Soft(0), &mut out);
+        assert_eq!(m.view, View::Rails);
+        // The same address on another bus is not this chip.
+        m.buses[0].bus = 3;
+        m.view = View::I2c;
+        assert!(!m.power_chip_selected());
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use cz_cap::{BusFault, Rail, RailError, RailStatus};
 
+use crate::ioe;
 use crate::state::Msg;
 
 /// A read of a blocked bus holds a thread for a second or two, so it does not come every second.
@@ -19,6 +20,7 @@ const FAULT_PAUSE: Duration = Duration::from_secs(5);
 /// Does the work. A test puts a slow one here.
 pub trait Header: Send + 'static {
     fn read(&mut self) -> (RailStatus, Option<BusFault>);
+    fn read_chip(&mut self) -> ioe::Status;
     fn set(&mut self, rail: Rail, on: bool) -> Result<(), RailError>;
 }
 
@@ -38,6 +40,10 @@ impl Header for Device {
         }
     }
 
+    fn read_chip(&mut self) -> ioe::Status {
+        ioe::read()
+    }
+
     fn set(&mut self, rail: Rail, on: bool) -> Result<(), RailError> {
         match crate::arb::cap_lock_holder() {
             Some(holder) => Err(RailError::Busy(holder)),
@@ -47,7 +53,7 @@ impl Header for Device {
 }
 
 enum Job {
-    Read,
+    Read { chip: bool },
     Set(Rail, bool),
 }
 
@@ -73,10 +79,11 @@ impl RailWorker {
                         let result = header.set(rail, on);
                         post(Msg::RailSet { rail, on, result });
                     }
-                    Job::Read => {
+                    Job::Read { chip } => {
                         let (rails, fault) = header.read();
+                        let chip = (chip && fault.is_none()).then(|| header.read_chip());
                         done.store(false, Ordering::Release);
-                        post(Msg::Rails { rails, fault });
+                        post(Msg::Rails { rails, fault, chip });
                     }
                 }
             }
@@ -84,10 +91,11 @@ impl RailWorker {
         Self { jobs, reading }
     }
 
-    /// Does nothing while an earlier read is still on its way.
-    pub fn read(&self) {
+    /// The rails, and the power chip too if `chip` is set. Does nothing while an earlier read is
+    /// still on its way.
+    pub fn read(&self, chip: bool) {
         if !self.reading.swap(true, Ordering::AcqRel) {
-            let _ = self.jobs.send(Job::Read);
+            let _ = self.jobs.send(Job::Read { chip });
         }
     }
 
@@ -132,6 +140,10 @@ mod tests {
             (RailStatus::default(), Some(BusFault::SclStuckOrTimeout))
         }
 
+        fn read_chip(&mut self) -> ioe::Status {
+            unreachable!("the bus is blocked")
+        }
+
         fn set(&mut self, _: Rail, _: bool) -> Result<(), RailError> {
             self.started.send("set").unwrap();
             self.go.recv().unwrap();
@@ -147,7 +159,7 @@ mod tests {
         let worker = RailWorker::with(Slow { started, go: wait }, move |m| post.send(m).unwrap());
         let start = Instant::now();
         for _ in 0..100 {
-            worker.read();
+            worker.read(true);
         }
         worker.set(Rail::Grove5v, true);
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -166,7 +178,7 @@ mod tests {
             Msg::RailSet { .. }
         ));
 
-        worker.read();
+        worker.read(true);
         assert_eq!(seen.recv_timeout(LONG).unwrap(), "read");
         go.send(()).unwrap();
     }

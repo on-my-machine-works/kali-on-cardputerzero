@@ -174,6 +174,41 @@ fn renders_all_views_and_verifies_end_to_end_flows() {
         assert_eq!(led("grove_fun"), "1");
         save("rails_on");
 
+        // The power chip: first with an older driver, then with the one that has the registers.
+        let chip = |name: &str, text: &str| {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let status = "sys/devices/platform/powerfail/m5ioe1_status";
+        let shows = |want: &str| {
+            let found = || app.inspect(|m| m.render().text().contains(want)).unwrap();
+            assert!(shot::pump_until(found, Duration::from_secs(5)), "{want}");
+        };
+        chip("sys/bus/i2c/devices/1-004f/driver/bind", "");
+        chip("proc/cardputerzero_hw_id", "0x0A\n");
+        shot::press(w, DeckKey::Soft(1));
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::Chip);
+        shows("older driver");
+        shows("V10 (retail)");
+        shows("State: --");
+        save("chip_older_driver");
+        chip(status, include_str!("fixtures/probe/m5ioe1_status.txt"));
+        cz_probe::App::tick();
+        shows("live from the kernel");
+        shows("2071 mV (~4.14 V battery/input)");
+        save("chip_live");
+        shot::press(w, DeckKey::End);
+        shows("UID 0x1234, REV 0x5a");
+        save("chip_live_end");
+        chip(status, "hw_version=0x03\nready=0\npwr_state=3\npwr_off_de");
+        cz_probe::App::tick();
+        shot::press(w, DeckKey::Home);
+        shows("V0.3 (pre-release)");
+        save("chip_partial");
+        shot::press(w, DeckKey::Esc);
+        assert_eq!(app.inspect(|m| m.view).unwrap(), View::Rails);
+
         // Another app takes the Cap. The switch stays locked, and the rail stays as it is.
         let other = cz_cap::CapLock::acquire("cz-loramon").unwrap();
         cz_probe::App::tick();

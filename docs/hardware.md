@@ -176,7 +176,7 @@ cat /sys/devices/platform/powerfail/m5ioe1_status
 | `pwr_led_status` | Bits: `0x01` switch on, `0x02` power held, `0x04` key LEDs, `0x10` backlight. |
 | `key_led1`, `key_led2`, `key_led3` | The `Shift`, `Fn`, and `Sym` LEDs: `0` normal, `1` slow blink, `2` fast blink, `3` on. |
 
-A read does not change anything on the chip. The values are up to 250 ms old, because all programs share one read of the keyboard bus.
+A read does not change anything on the chip. The values are up to 250 ms old, because all programs share one read of the keyboard bus. `Probe Bench` shows the same values on [its `Chip` page](field-tools.md#rails).
 
 ## Battery Life
 

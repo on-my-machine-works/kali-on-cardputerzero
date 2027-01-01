@@ -1,0 +1,14 @@
+uid=0x1234
+rev=0x5a
+ready=1
+gpio_lock=1
+pwr_off_delay_ms=8000
+pwr_det_th_mv=1000
+pwr_state=1
+hw_version=0x06
+pwr_led_status=0x13
+minor_version=0x01
+pwr_det_mv=2071
+key_led1=0
+key_led2=2
+key_led3=3

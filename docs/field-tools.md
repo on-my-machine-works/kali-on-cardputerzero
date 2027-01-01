@@ -186,6 +186,8 @@ Start here if the board uses the Grove port or the header.
 
 If an app uses the Cap, the rails are locked. `[?]` means that the app cannot read a rail, because the I2C bus of the keyboard is blocked.
 
+`5` (`Chip`) shows the `M5IOE1` power chip of the CardputerZero: the board version, the battery voltage, and how long the power stays on after you flip the switch off. `Enter` on `0x4f` in `I2C Matrix` opens the same page. It only reads what the kernel driver reports, so it also works in `Passive`. To read the values in a terminal, see [Read the Status of the Power Chip](hardware.md#read-the-status-of-the-power-chip).
+
 ### I2C Matrix
 
 `8` (`Scan`) finds the devices on the bus. `[EXT]` is a device that you connected, and `[SYS]` is a part of the CardputerZero. The name is a guess from the address, because many parts share an address. `Enter` shows the map of all addresses. `7` (`Save`) writes a report to `~/captures/probe`.

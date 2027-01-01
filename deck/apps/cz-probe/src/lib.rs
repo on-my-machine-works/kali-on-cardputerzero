@@ -13,6 +13,7 @@ use slint::ComponentHandle;
 
 pub mod arb;
 pub mod i2c;
+pub mod ioe;
 pub mod rails;
 pub mod save;
 pub mod state;
@@ -123,6 +124,7 @@ impl Inner {
                 .map(|p| format!("[{}]", cz_kit::fit(&p.name, 12)))
                 .unwrap_or_else(|| "[uart --]".into()),
             state::View::Rails => String::new(),
+            state::View::Chip => "[i2c-1]".into(),
         };
         ui.global::<DeckChrome>().set_iface_label(label.into());
         if !screen.toast.is_empty() && screen.toast != self.shown_toast {
@@ -145,7 +147,7 @@ impl Inner {
         // switch does not count.
         let shown = self.model.view == state::View::Rails && self.model.rail_busy.is_none();
         self.model.rail_holder = shown.then(arb::cap_lock_holder).flatten();
-        self.rails.read();
+        self.rails.read(self.model.view == state::View::Chip);
     }
 
     /// `i2cdetect` and its recorded output, for the tests.
