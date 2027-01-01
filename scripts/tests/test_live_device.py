@@ -1,8 +1,10 @@
 """Exercise the exact scripts sent to the board, without requiring hardware."""
 
 import contextlib
+from functools import partial
 import http.server
 import io
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -131,6 +133,31 @@ class LiveChecks(unittest.TestCase):
                 raise ZeroDivisionError
             self.assertEqual((captures / "b.pcap").read_text(), "made by the test")
             self.assertEqual([p.read_text() for p in aside.iterdir()], ["mine too"])
+
+    def test_each_web_asset_is_necessary(self):
+        problems = load("REMOTE_SUITE")["web_asset_problems"]
+        source = Path(__file__).resolve().parents[2] / "shell/crates/flipper-ui/src/remote"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "remote"
+            shutil.copytree(source, root, ignore=shutil.ignore_patterns("*.rs"))
+            for path in (root, *root.rglob("*")):
+                path.chmod(0o755 if path.is_dir() else 0o644)
+            check = partial(problems, root, os.getuid())
+            self.assertEqual(check(), [])
+            # Only another module names the last two.
+            for name in ("page.html", "xterm/xterm.css", "novnc-1.6.0/core/decoders/zrle.js",
+                         "novnc-1.6.0/vendor/pako/lib/zlib/inflate.js"):
+                path = root / name
+                data = path.read_bytes()
+                path.unlink()
+                self.assertEqual(check(), [f"{name} is missing or empty"])
+                path.write_bytes(data)
+                path.chmod(0o600)
+                self.assertEqual(len(check()), 1, name)
+                path.chmod(0o644)
+            (root / "xterm").chmod(0o775)
+            self.assertEqual(check(), [f"xterm has owner {os.getuid()} and mode 775"])
+            self.assertEqual(len(problems(Path(temp) / "nothing")), len(load("REMOTE_SUITE")["WEB_ASSETS"]))
 
     def test_destructive_option_propagates_and_peer_waits_for_success(self):
         argv = ["test-live-device.py", "--destructive", "--peer-host", "a", "b"]

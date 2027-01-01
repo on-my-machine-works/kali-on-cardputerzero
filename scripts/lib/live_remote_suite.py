@@ -359,6 +359,37 @@ def is_arm64(path: str) -> bool:
     return head[:5] == b"\x7fELF\x02" and head[18:] == b"\xb7\x00"
 
 
+WEB_ASSETS = ("page.html", "apps.html", "desktop.html", "login.html", "terminal.html", "remote.js",
+              "xterm/xterm.js", "xterm/xterm.css", "xterm/addon-fit.js", "xterm/LICENSE-xterm",
+              "xterm/LICENSE-addon-fit", "novnc-1.6.0/LICENSE.txt", "novnc-1.6.0/AUTHORS", "novnc-1.6.0/core/rfb.js")
+
+
+def web_asset_problems(root, owner=0):
+    """What is missing or has the wrong mode. czctl reads these files for each request."""
+    wrong = []
+    seen = set()
+    left = [root / name for name in WEB_ASSETS]
+    while left:
+        path = Path(os.path.normpath(left.pop()))
+        if path in seen:
+            continue
+        seen.add(path)
+        name = os.path.relpath(path, root)
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            wrong.append(f"{name} is missing or empty")
+        elif path.suffix == ".js" and name.startswith("novnc-"):
+            # A module that another one imports is as necessary as the first.
+            text = path.read_text(encoding="utf-8")
+            left += [path.parent / found for found in
+                     re.findall(r"""\b(?:from|import)\s+["'](\.[^"']+\.js)["']""", text)]
+    for path in (root, *root.rglob("*")) if root.is_dir() else ():
+        info = path.lstat()
+        mode = info.st_mode & 0o7777
+        if info.st_uid != owner or mode & 0o022 or mode & 0o444 != 0o444 or (path.is_dir() and mode & 0o111 != 0o111):
+            wrong.append(f"{os.path.relpath(path, root)} has owner {info.st_uid} and mode {mode:o}")
+    return wrong
+
+
 def stage_binaries() -> None:
     st = "3/6 Binaries"
     print(f"\n=== [{st}] Cortex-A53 Execution & Shared Library Gate ===", flush=True)
@@ -414,6 +445,10 @@ def stage_binaries() -> None:
         "Field Camera finds its JPEG, sound and barcode libraries",
         "libturbojpeg.so.0, libsndfile.so.1 or libzbar.so.0 is missing",
     )
+
+    wrong = web_asset_problems(Path("/usr/share/czctl/assets/remote"))
+    check(st, not wrong, "Every Web KVM page, script and noVNC module is there, and everybody can read it",
+          f"Web KVM assets: {'; '.join(wrong[:8])}")
 
     rpicam_ok = all(
         os.path.exists(f"/usr/bin/{cmd}")
