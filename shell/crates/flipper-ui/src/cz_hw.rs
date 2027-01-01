@@ -443,12 +443,13 @@ pub mod cz {
         let _ = std::fs::write(dir.join("brightness"), raw_val.to_string());
     }
 
-    // ── M5IOE1 line-9 (IO9 / PWM3 pad) off-state polarity fix ─────────────────
+    // ── M5IOE1 line 9 (`PYG10_BL_PWM`) off-state polarity fix ─────────────────
     //
-    // On CardputerZero v5, ST7789v3 PWM backlight (`PWM3`) shares physical pad `IO9`
-    // on the M5IOE1 I2C co-processor (`0x4f`). When `brightness == 0`, `pwm_bl_m5stack`
+    // The gpiochip counts its lines from 0, and the chip its pins from 1, so line 9 is pin
+    // `PYG10_BL_PWM` of the M5IOE1 I2C co-processor (`0x4f`). On CardputerZero v5, the ST7789v3
+    // PWM backlight (`PWM3`) uses it. When `brightness == 0`, `pwm_bl_m5stack`
     // disables PWM (`state.enabled = false`), causing `m5ioe1` to clear `M5IOE1_PWM_EN_BIT`
-    // and fall back to `IO9`'s underlying GPIO register state. At power-on reset `IO9`
+    // and fall back to the GPIO register state of the same pin. At power-on reset the pin
     // floats/pulls HIGH (100% full brightness!). Driving `m5ioe1` GPIO line 9 output-low
     // once latches `GPIO_M_H` / `GPIO_O_H` to `0V` so `brightness == 0` blanks the panel.
 

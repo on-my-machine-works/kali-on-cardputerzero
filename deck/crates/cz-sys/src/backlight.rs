@@ -1,6 +1,7 @@
 //! `cz-sys backlight-off-level`: with brightness 0, the LCD must be dark.
 //!
-//! The backlight is on line 9 of the M5IOE1 chip. At brightness 0 the PWM driver stops, and the
+//! The backlight is on line 9 of the M5IOE1 chip. Lines count from 0 and the pins of the chip from
+//! 1, so this is pin `PYG10_BL_PWM`. At brightness 0 the PWM driver stops, and the
 //! level of the GPIO line counts. That is high after power-on, which means full brightness. The
 //! shell sets the level when it first changes the brightness. A card from the installer also has
 //! a drop-in for `czctl.service` that does it before the shell starts.
