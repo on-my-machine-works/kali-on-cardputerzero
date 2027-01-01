@@ -7,6 +7,7 @@
 #   kali-cz-engine.sh replace  --disk <dev> --xz-rel <relpath-on-p2>|--xz-file <path> \
 #                              --sha256 <hex> [--status <file>] [--stream-bin <path>]
 #   kali-cz-engine.sh switch-os <kali|stock> [--boot-dir /boot/firmware]
+#   kali-cz-engine.sh snapshot-stock [--boot-dir /boot/firmware]
 #   kali-cz-engine.sh remove-dualboot --disk <dev> [--boot-dir /boot/firmware]
 #
 # Written in strict POSIX /bin/sh so it runs identically inside minimal Debian/RPi
@@ -1170,6 +1171,18 @@ run_switch_os() {
     esac
 }
 
+run_snapshot_stock() {
+    BOOT_DIR="/boot/firmware"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --boot-dir) BOOT_DIR="$2"; shift 2 ;;
+            *) echo "Unknown snapshot-stock arg: $1" >&2; return 2 ;;
+        esac
+    done
+    [ -d "$BOOT_DIR" ] || { echo "Boot directory missing: $BOOT_DIR" >&2; return 1; }
+    refresh_stock_snapshot "$BOOT_DIR"
+}
+
 run_remove_dualboot() {
     DISK=""
     BOOT_DIR="/boot/firmware"
@@ -1238,13 +1251,14 @@ run_remove_dualboot() {
 }
 
 SUBCMD="${1:-}"
-[ -n "$SUBCMD" ] || { echo "Usage: $0 <dualboot|replace|switch-os|remove-dualboot> ..." >&2; exit 2; }
+[ -n "$SUBCMD" ] || { echo "Usage: $0 <dualboot|replace|switch-os|snapshot-stock|remove-dualboot> ..." >&2; exit 2; }
 shift
 
 case "$SUBCMD" in
     dualboot)        run_dualboot "$@" ;;
     replace)         run_replace "$@" ;;
     switch-os)       run_switch_os "$@" ;;
+    snapshot-stock)  run_snapshot_stock "$@" ;;
     remove-dualboot) run_remove_dualboot "$@" ;;
     *) echo "Unknown subcommand: $SUBCMD" >&2; exit 2 ;;
 esac

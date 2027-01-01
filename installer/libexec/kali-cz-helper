@@ -980,12 +980,10 @@ PY
     trap - EXIT
 
     emit_prog 96 "Activating next-boot stage" "Saving Stock boot backup & plan..."
-    if [[ ! -f "$BOOT_DIR/config.stock.txt" ]]; then
-        cp -f "$BOOT_DIR/config.txt" "$BOOT_DIR/config.stock.txt"
-    fi
-    if [[ ! -f "$BOOT_DIR/cmdline.stock.txt" ]]; then
-        cp -f "$BOOT_DIR/cmdline.txt" "$BOOT_DIR/cmdline.stock.txt"
-    fi
+    "$ENGINE_SH" snapshot-stock --boot-dir "$BOOT_DIR" ||
+        emit_err "Could not save the Stock boot backup in $BOOT_DIR"
+    [[ -s "$BOOT_DIR/config.stock.txt" && -s "$BOOT_DIR/cmdline.stock.txt" ]] ||
+        emit_err "Stock boot backup missing in $BOOT_DIR"
 
     local xz_rel="${target_xz#/}"
     cat > "$BOOT_DIR/kali-install.plan" <<EOF
