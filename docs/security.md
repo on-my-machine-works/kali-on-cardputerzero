@@ -26,13 +26,13 @@ On an unknown or hostile network, you can close incoming access in seconds:
   - **Keep your connections working**: web requests and the tools that you run in a terminal work as usual. The USB-C gadget link (`usb0`, `10.55.0.1`) stays open and answers a ping, so you cannot lock yourself out.
   - **Keep sharing working**: [Net Sharing](sharing.md) still gives its devices addresses (DHCP), names (DNS), and ping.
   - **Hide your identity**: each time you join a network, the device uses a new random MAC address. NetworkManager randomizes Wi-Fi scan probes. By default, NetworkManager and the Jack Profiler lease test omit the DHCP hostname. Saved network settings can override the NetworkManager default. If you choose a [`MAC Address`](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets) for a network, Stealth mode does not change it. With `Per Network`, `Per Port`, or `Custom`, that network can recognize your device.
-  - **Turn off LAN Web KVM** until you select `OFF`. Web KVM over `USB` still works.
+  - **Turn off LAN Web KVM** until you select `OFF`. Web KVM in `USB` mode still works, over USB-C and over a tunnel.
   - **Start no scan on their own**: the `Wi-Fi` list shows the networks that the device already knows about, and `Wardrive` only listens.
 - **What only `Passive` does**: it [locks the functions that transmit](#what-passive-locks) in the menus and apps, and pauses internet time. In `Stealth`, these functions work when you start them. For example, press `6` in the `Wi-Fi` list to scan.
 - **M5 AppStore install reports are off**, in all modes. Newer versions of the M5 AppStore can tell M5Stack which apps you install, with a hash of the device serial number. Kali Cyberdeck sets `M5APPSTORE_INSTALL_REPORT_URL=off` to prevent this.
 - **Using Web KVM (`:8899`) safely**:
   - Web KVM is **off by default**, so nothing listens on port `8899`.
-  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (loopback and USB-C only, including while a tunnel is active) or **`LAN`** (Wi-Fi and Ethernet, in the `OFF` mode).
+  - Open **Web KVM** from **Network**, and set **Mode** to **`USB`** (loopback, USB-C, and [active tunnels](web-kvm.md#use-the-web-kvm-through-a-tunnel)) or **`LAN`** (Wi-Fi and Ethernet, in the `OFF` mode).
   - Enter the **PIN** shown below **Mode** in your browser. Over HTTP, the PIN and the session are not encrypted. On shared networks, use [HTTPS](web-kvm.md#https-and-sudo).
   - When you are done, set **Mode** to **OFF**. Port `8899` closes immediately. `Log out` in the top bar ends the login in one browser only.
 - **Choosing the PIN** in **Web KVM**:

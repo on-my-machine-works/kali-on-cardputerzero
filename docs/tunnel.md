@@ -53,7 +53,7 @@ Three other screens also connect to `cz-tunnel`:
 
 - `Menu -> Kali Arsenal -> USB & Hardware -> USB Arsenal`: includes a one-step `Borrow Host Proxy` toggle for `sidekick` over `usb0`. `Menu -> Network -> Links & Radios -> Routing info` shows active links, tunnel state, and neighbors.
 - `Menu -> Network -> Net Sharing -> Uplink`: opens a dropdown that switches [Net Sharing](sharing.md) between `Direct` and `Tunneled (<profile>)`.
-- `:8899` [Web KVM](web-kvm.md#tunnel-profile-import): the `Tunnel` button imports a URI, WireGuard text, or a `.conf` or `.json` file from your browser, over HTTPS.
+- `:8899` [Web KVM](web-kvm.md#tunnel-profile-import): the `Tunnel` button starts, checks, and stops each scene, and saves a RAM profile to disk. Over HTTPS, it also imports a URI, WireGuard text, or a `.conf` or `.json` file from your browser.
 
 ## Import Profiles from QR, URIs, or Files
 
@@ -150,7 +150,7 @@ px git clone https://github.com/example/repo.git
 
 Use `dropbox` when you leave the CardputerZero on USB-C wall power in `HOST` mode with `lan0` plugged into a switch. The CardputerZero keeps its `lan0` DHCP default gateway for local VLANs and your external server. An outbound worker calls home with automatic retry backoff. After a power cut, the scene stays off until you start it again.
 
-`dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. Web KVM in `USB` mode listens only on loopback and USB-C (`usb0`). Starting a tunnel does not open Web KVM on it. Global Stealth still disables `LAN` mode.
+`dropbox` turns on `--stealth-couple on` and `--storage ephemeral` by default. Incoming packets to ports `22`, `5900`, and `8899` on `lan0` and `wlan0` drop at the firewall. Web KVM in `USB` mode listens on loopback, USB-C (`usb0`), and the tunnel, so you can [reach it through the tunnel](web-kvm.md#use-the-web-kvm-through-a-tunnel) with the PIN. Global Stealth still disables `LAN` mode.
 
 For `--engine ssh`, the worker runs without prompts. You can pass `--ssh-key` and `--ssh-known-hosts`. Without `--ssh-key`, `cz-tunnel` uses the keys in the `.ssh` directory of the `sudo` user or of `root`, and stages them in `/run/cz-tunnel/workers/` with `0600` permissions.
 

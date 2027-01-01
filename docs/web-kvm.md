@@ -30,11 +30,17 @@ The Web KVM is off by default. A PIN protects it. [Stealth, Passive and Web KVM]
 
 1. Open **Web KVM** from **Network** (or **Settings → Security → Network & USB**). Both open the same menu.
 2. On **Mode**, press Left or Right to choose `USB` or `LAN`.
-   - `USB` is open only over the USB-C cable. [USB-C OTG Gadget](usb-and-wireless.md) tells how to connect the cable.
+   - `USB` is open over the USB-C cable and over an active [tunnel](tunnel.md), and closed on Wi-Fi, Ethernet, and modems. [USB-C OTG Gadget](usb-and-wireless.md) tells how to connect the cable.
    - `LAN` is open on Wi-Fi and Ethernet. `Stealth` and `Passive` turn it off.
 3. Read the **PIN** just below **Mode**.
 4. For [HTTPS](#https-and-sudo), open `https://10.55.0.1:8899/` over USB or `https://<device-ip>:8899/` over LAN. With HTTPS off, use `http://` on a trusted connection.
 5. Enter the PIN.
+
+### Use the Web KVM Through a Tunnel
+
+In `USB` mode, the Web KVM also answers at the IPv4 address of the device in a tunnel: on the interfaces `wg*`, `tun*`, `tailscale*`, and `ligolo*`. You can start the tunnel before or after the Web KVM. The address opens in about 5 seconds, and closes when the tunnel stops. The other browsers stay logged in.
+
+Open `http://<tunnel-address>:8899/`, and log in with the PIN. Everybody who can reach the device through the tunnel gets the login page. After the login, all pages work, also **Terminal** and the **Tunnel** button. So use this only with a tunnel that you trust, or set **Mode** to `OFF`. `Stealth` and `Passive` do not change it.
 
 <p align="center">
   <img src="media/screen-web-kvm-menu.png" width="380" alt="Web KVM menu on the 1.9-inch screen showing Mode, PIN, New PIN, Regenerate PIN, and HTTPS" /><br />
@@ -91,7 +97,7 @@ On an Android phone, a key gives a short vibration when you press it. After a lo
 
 ## Terminal
 
-Set Web KVM to **USB**. On the computer connected by USB-C, log in at `10.55.0.1:8899` and select **Terminal**. The browser opens `term1` and fits the text to your window. This page accepts a shell connection only in USB mode, from USB-C or loopback. In LAN mode, it shows how to connect.
+Set Web KVM to **USB**. On the computer connected by USB-C, log in at `10.55.0.1:8899` and select **Terminal**. The browser opens `term1` and fits the text to your window. This page accepts a shell connection only in USB mode: from USB-C, from loopback, or [through a tunnel](#use-the-web-kvm-through-a-tunnel). In LAN mode, it shows how to connect.
 
 - Select `term1` through `term6` to open or rejoin that [handheld session](terminal.md). **New** starts the first unused session.
 - Only one browser terminal can be attached at a time. The handheld and browser share input and output when attached to the same session.
@@ -164,13 +170,13 @@ As an alternative, set **Format** to **Wireshark sshdump settings**. Then type t
 For one command, use for example `curl --socks5-hostname 10.55.0.1:1080 http://192.168.1.1/`.
 
 - The proxy listens on the USB-C address only. It has no password, so every program and user on the connected computer can use it.
-- It stops when the USB-C network stops, and it is off after a restart.
+- It stops within a second when you set the USB switch to `HOST`, disconnect the cable, or stop the USB-C network. Then select **Start** again after you connect the cable. It is also off after a restart.
 - With `proxy.pac`, your computer connects directly again when the proxy is off.
 
 This is the opposite of [`sidekick`](tunnel.md#scene-1-sidekick-borrow-a-host-proxy-over-usb-c), where the device uses a proxy on your computer.
 
 ## Tunnel Profile Import
 
-On **Screen**, open **Tunnel** over HTTPS or in USB mode. The badge shows the live scene and profile. Select a profile, choose **Shield** or **Travel Router**, then select **Start**. Changing routes can disconnect a LAN browser. **Verify** checks the exit IP and DNS. **OFF** stops the tunnel and releases its kill-switch.
+On **Screen**, open **Tunnel** over HTTPS or in USB mode. The badge shows the live scene and profile. Select one of the six [scenes](tunnel.md) and a profile, then select **Start**. Only **Sidekick** also works without a profile: with **Auto**, it uses the proxy of the computer on USB-C. Changing routes can disconnect the browser. **Verify** checks the exit IP and DNS. **OFF** stops the tunnel and releases its kill-switch.
 
-To add a profile, use [HTTPS](#https-and-sudo). Choose **RAM** to keep it until shutdown or **Disk** to save it on the microSD card. Open **Import a profile**, paste a [supported profile](tunnel.md#import-profiles-from-qr-uris-or-files) or drop a file, then select **Import Profile**.
+To add a profile, use [HTTPS](#https-and-sudo). In **Storage**, choose **RAM** to keep it until shutdown or **Disk** to save it on the microSD card. To keep a profile that is in RAM, select it, then select **Save to disk**. Open **Import a profile**, paste a [supported profile](tunnel.md#import-profiles-from-qr-uris-or-files) or drop a file, then select **Import Profile**.
