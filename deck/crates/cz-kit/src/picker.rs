@@ -13,21 +13,32 @@ use crate::nav::ListNav;
 #[macro_export]
 macro_rules! attach_recent {
     ($ui:expr, $chrome:ident) => {{
+        $crate::attach_recent!($ui, $chrome, || true)
+    }};
+    ($ui:expr, $chrome:ident, $allow:expr) => {{
         let weak = $ui.as_weak();
-        let recent = std::cell::RefCell::new(cz_hub::recent::Recent::default());
+        let allow = $allow;
+        let recent = std::cell::RefCell::new($crate::cz_hub::recent::Recent::default());
         $ui.global::<$chrome>().on_recent_key(move |text| {
             let Some(ui) = weak.upgrade() else { return };
             let chrome = ui.global::<$chrome>();
+            if text.is_empty() && !allow() {
+                return;
+            }
             let mut recent = recent.borrow_mut();
             if text.is_empty() {
-                *recent = cz_hub::recent::Recent::open();
+                *recent = $crate::cz_hub::recent::Recent::open();
             } else {
                 use $crate::keys::{map, DeckKey, KeyCtx};
                 match map(&text, false, KeyCtx::default()) {
                     Some(DeckKey::Up) => recent.move_by(-1),
                     Some(DeckKey::Down) => recent.move_by(1),
-                    Some(DeckKey::PageUp) => recent.move_by(-(cz_hub::recent::PAGE as isize)),
-                    Some(DeckKey::PageDown) => recent.move_by(cz_hub::recent::PAGE as isize),
+                    Some(DeckKey::PageUp) => {
+                        recent.move_by(-($crate::cz_hub::recent::PAGE as isize))
+                    }
+                    Some(DeckKey::PageDown) => {
+                        recent.move_by($crate::cz_hub::recent::PAGE as isize)
+                    }
                     Some(DeckKey::Home) => recent.move_by(isize::MIN),
                     Some(DeckKey::End) => recent.move_by(isize::MAX),
                     Some(DeckKey::Left) => recent.cycle(-1),

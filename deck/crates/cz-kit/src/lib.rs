@@ -55,6 +55,9 @@ pub mod shot;
 /// Re-exported so the conversion macros resolve `slint` from any app.
 pub use slint;
 
+#[cfg(feature = "hub")]
+pub use cz_hub;
+
 pub use geometry::{fit, fit_px, fit_title_px, row_px, title_px};
 pub use keys::DeckKey;
 pub use model::{Chip, Kv, Row, Softkey, Tone};
