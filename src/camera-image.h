@@ -150,7 +150,7 @@ public:
         };
         if (!(sym(init_compress_, "tjInitCompress") && sym(init_decompress_, "tjInitDecompress") &&
               sym(compress_, "tjCompressFromYUVPlanes") && sym(header_, "tjDecompressHeader3") &&
-              sym(decompress_, "tjDecompressToYUVPlanes") && sym(free_, "tjFree")))
+              sym(decompress_, "tjDecompressToYUVPlanes") && sym(destroy_, "tjDestroy") && sym(free_, "tjFree")))
             return false;
         enc_ = init_compress_();
         dec_ = init_decompress_();
@@ -173,7 +173,7 @@ public:
     bool size(const std::vector<uint8_t> &file, unsigned &w, unsigned &h)
     {
         int jw = 0, jh = 0, samp = 0, space = 0;
-        if (header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || jw <= 0 || jh <= 0) return false;
+        if (header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || jw <= 0 || jh <= 0) return renew();
         w = jw, h = jh;
         return true;
     }
@@ -184,7 +184,7 @@ public:
         int jw = 0, jh = 0, samp = 0, space = 0;
         if (header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || (space != 1 && space != 2) || samp < 0 || samp > 4 ||
             static_cast<uint64_t>(jw) * jh > MAX_PIXELS)
-            return false;
+            return renew();
         static constexpr unsigned SX[] = {0, 1, 1, 0, 0}, SY[] = {0, 0, 1, 0, 1};
         out = {};
         out.w = (jw + shrink - 1) / shrink;
@@ -202,10 +202,18 @@ public:
         int strides[3] = {static_cast<int>(out.stride), static_cast<int>(out.cstride), static_cast<int>(out.cstride)};
         out.y = planes[0];
         if (chroma) out.u = planes[1], out.v = planes[2];
-        return decompress_(dec_, file.data(), file.size(), planes, out.w, strides, out.h, 0) == 0;
+        return decompress_(dec_, file.data(), file.size(), planes, out.w, strides, out.h, 0) == 0 || renew();
     }
 
 private:
+    // After a damaged file, a decoder can refuse every good one.
+    bool renew()
+    {
+        destroy_(dec_);
+        dec_ = init_decompress_();
+        return false;
+    }
+
     static constexpr int S420 = 2, GRAY = 3;
     static constexpr uint64_t MAX_PIXELS = 16'000'000;
     void *lib_ = nullptr, *enc_ = nullptr, *dec_ = nullptr;
@@ -215,6 +223,7 @@ private:
                      unsigned long *, int, int) = nullptr;
     int (*header_)(void *, const unsigned char *, unsigned long, int *, int *, int *, int *) = nullptr;
     int (*decompress_)(void *, const unsigned char *, unsigned long, unsigned char **, int, int *, int, int) = nullptr;
+    int (*destroy_)(void *) = nullptr;
     void (*free_)(unsigned char *) = nullptr;
 };
 

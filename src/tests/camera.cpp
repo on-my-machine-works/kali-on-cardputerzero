@@ -120,6 +120,9 @@ static void no_metadata()
         assert(jpeg.decode(file, 2, pixels, back) && back.w == 320 && back.h == 240 && (back.u != nullptr) == colour);
         const std::vector<uint8_t> junk(500, 0xff);
         assert(!jpeg.size(junk, w, h) && !jpeg.decode(junk, 1, pixels, back));
+        auto damaged = file;
+        damaged[3] = 0xf8;
+        assert(!jpeg.decode(damaged, 1, pixels, back) && jpeg.decode(file, 1, pixels, back));
     }
     assert(!jpeg.encode({y.data(), nullptr, nullptr, 640, 480, 640, 0, 1, 1}, 90,
                         [](const uint8_t *, std::size_t) { return false; }));
