@@ -249,6 +249,7 @@ make -C "$CSRC" CC="$CC_ARM" DESTDIR="$PAYLOAD" install >/dev/null
     "$PAYLOAD/usr/lib/cz-kali/libcz_fb_lcd.so" \
     "$PAYLOAD/usr/lib/cz-kali/libcz_mtp_gate.so" \
     "$PAYLOAD/usr/bin/cz-splash"
+python3 "$SCRIPT_DIR/ci/check_erratum_843419.py" "$PAYLOAD/usr/lib/cz-kali" "$PAYLOAD/usr/bin/cz-splash"
 
 timing "native helpers"
 echo "[2/4] Staging Cortex-A53 binaries, apps, scripts & configs ..."

@@ -1,6 +1,7 @@
 """Release staging must be complete, current and unchanged."""
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -56,6 +57,18 @@ class ReleaseShell(unittest.TestCase):
         link.unlink()
         link.symlink_to("different")
         self.check(ok=False)
+
+    def test_unsafe_code_for_the_cortex_a53_is_rejected(self):
+        words = 0xB00000E1, 0xA904FFFF, 0xB9427021  # adrp x1; stp xzr, xzr, [sp, #72]; ldr w1, [x1, #624]
+        header = b"\x7fELF\x02\x01\x01".ljust(16, b"\0") + struct.pack(
+            "<HHIQQQIHHHHHH", 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+        for address, ok in ((0x2FF0, True), (0x2FF8, False)):
+            segment = struct.pack("<IIQQQQQQ", 1, 5, 120, address, address, 12, 12, 4096)
+            (self.root / "bin/program").write_bytes(header + segment + struct.pack("<3I", *words))
+            self.check('shell_payload_hash . > .payload.sha256')
+            self.check(ok=ok)
+        (self.root / ".inputs.sha256").write_text("old")
+        self.check(ok=False, CZ_ALLOW_STALE_PREBUILT="1", version="dev-local")
 
     def test_release_and_signed_builds_reject_fast_compression_before_staging(self):
         for version, flag, key in (("v0.15.0", ["--fast-xz"], ""), ("v2026.12.20", [], ""),

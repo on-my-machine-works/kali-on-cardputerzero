@@ -1973,6 +1973,14 @@ CHROOT
         fi
         vcheck "[[ -z '$bad_lse' ]]" "Unguarded ARMv8.1+ LSE atomic instruction in $sb"
     done
+    # Only the files that this project ships. Debian's own libraries can have the fault.
+    local erratum_bins=("${verify_bins[@]}" /usr/bin/cz-camera-engine /usr/bin/cz-qr-scan /usr/bin/cz-splash /usr/bin/ov
+                        /usr/bin/hev-socks5-tunnel /usr/lib/cz-kali/libcz_fb_lcd.so /usr/lib/cz-kali/libcz_mtp_gate.so)
+    if python3 "$SCRIPT_DIR/scripts/ci/check_erratum_843419.py" "${erratum_bins[@]/#/$MNT_ROOT}"; then
+        vpass
+    else
+        vfail "Cortex-A53 erratum 843419: a program is missing or has an unsafe sequence"
+    fi
     vcheck "[[ -x '$MNT_ROOT/usr/bin/ov' ]] && { '$objdump_bin' -d '$MNT_ROOT/usr/bin/ov' 2>/dev/null || true; } | grep -qE '[[:space:]]ldaxr[[:space:]]'" "Missing /usr/bin/ov or ARMv8.0 ldaxr fallback in ov"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/zmx' && -x '$MNT_ROOT/usr/bin/zmx.real' && -f '$MNT_ROOT/usr/share/doc/zmx/copyright' ]]" "Missing zmx session keeper, its wrapper, or its license"
     vcheck "[[ -f '$MNT_ROOT/usr/share/czctl/ov/config.yaml' && -f '$MNT_ROOT/usr/share/czctl/tealdeer/config.toml' && -f '$MNT_ROOT/etc/czctl/shell-integration.sh' && -f '$MNT_ROOT/etc/czctl/completion.zsh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/91cz-zcompdump' && -f '$MNT_ROOT/etc/systemd/system/cz-zcompdump.service' && -f '$MNT_ROOT/etc/profile.d/cz-cli-qol.sh' && -f '$MNT_ROOT/etc/profile.d/cz-editor.sh' ]]" "Missing Cardputer ov/tealdeer config, OSC 133 shell integration, zsh completion setup, or the editor choice"

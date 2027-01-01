@@ -18,6 +18,7 @@ verify_release_shell() {
         echo "ERROR: Release shell contents changed in $dir. Rebuild the shell." >&2
         return 1
     fi
+    python3 "$(dirname "${BASH_SOURCE[0]}")/../ci/check_erratum_843419.py" "$dir" || return 1
     expected=$("$scripts/cz-shell-inputs.sh") || return 1
     if [[ "$expected" != "$(<"$dir/.inputs.sha256")" ]]; then
         if [[ "${CZ_ALLOW_STALE_PREBUILT:-0}" == 1 && -z "${OTA_SIGNING_KEY:-}${OTA_SIGNING_KEY_FILE:-}" ]] &&

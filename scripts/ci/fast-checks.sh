@@ -96,12 +96,14 @@ check_themes() {
 check_policy() { bash scripts/lint-linux-policy.sh; }
 
 # The C helpers built into the image: -Werror build, and cz-splash must render
-# a 320x170 frame. Built in a scratch copy so the tree stays clean.
+# a 320x170 frame. Built in a scratch copy so the tree stays clean. The erratum
+# check skips the files of other CPUs.
 check_c() {
     local tmp rc
     tmp="$(mktemp -d)"
     cp -a src/. "$tmp/"
-    make -s -C "$tmp" all check
+    make -s -C "$tmp" all check &&
+        python3 -I scripts/ci/check_erratum_843419.py "$tmp"/{cz-splash,libcz_fb_lcd.so,libcz_mtp_gate.so}
     rc=$?
     rm -rf "$tmp"
     return "$rc"
