@@ -46,7 +46,7 @@ done
 for cmd in \
     sfdisk blockdev blkid wipefs partx \
     e2fsck resize2fs dumpe2fs tune2fs \
-    xz sha256sum od awk sed grep head tail cut tr wc dd \
+    xz sha256sum od awk sed grep head tail cut tr wc dd df du \
     cp mv rm rmdir mkdir mktemp chmod chown basename dirname \
     cat sleep mount umount sync reboot
 do

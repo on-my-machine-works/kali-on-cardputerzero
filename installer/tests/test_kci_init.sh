@@ -63,7 +63,7 @@ copy_with_libs() {
 
 HOST_TOOLS="sh dash awk grep cat mount umount mkdir cp mv rm ln readlink chmod sleep sync
 pivot_root date blockdev blkid wipefs partx e2fsck resize2fs dumpe2fs tune2fs xz sha256sum od
-sed head tail cut tr wc dd rmdir mktemp chown basename dirname ls mknod reboot stat"
+sed head tail cut tr wc dd df du rmdir mktemp chown basename dirname ls mknod reboot stat"
 for tool in $HOST_TOOLS; do
     # Take the system's own binary, not a wrapper earlier in PATH.
     p=""

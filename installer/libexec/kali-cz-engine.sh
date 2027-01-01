@@ -8,7 +8,7 @@
 #                              --sha256 <hex> [--status <file>] [--stream-bin <path>]
 #   kali-cz-engine.sh switch-os <kali|stock> [--boot-dir /boot/firmware]
 #   kali-cz-engine.sh snapshot-stock [--boot-dir /boot/firmware]
-#   kali-cz-engine.sh preflight --disk <dev> [--boot-dir /boot/firmware]
+#   kali-cz-engine.sh preflight --disk <dev> [--boot-dir /boot/firmware] [--xz-file <path>]
 #   kali-cz-engine.sh remove-dualboot --disk <dev> [--boot-dir /boot/firmware]
 #
 # Written in strict POSIX /bin/sh so it runs identically inside minimal Debian/RPi
@@ -578,6 +578,10 @@ run_dualboot() {
         echo "Invalid MBR inside Kali image" >&2
         exit 1
     fi
+
+    mount -t vfat -o ro "$P1_DEV" "$WORK/boot_fw"
+    check_boot_space "$WORK/boot_fw" "$SRC_XZ" "$IMG_P1_START"
+    umount "$WORK/boot_fw"
 
     # Read current disk geometry & MBR label-id so Stock PARTUUIDs never change!
     # Use %.0f in awk so >1 TB SDXC sector counts (>2^31) never truncate in 32-bit mawk %d.
@@ -1222,18 +1226,65 @@ run_snapshot_stock() {
     refresh_stock_snapshot "$BOOT_DIR"
 }
 
+# Print the KiB that the files on the image's boot partition take, counted from
+# its FAT. Only the start of the archive is unpacked.
+# $1 = .img.xz, $2 = first sector of the partition
+kali_boot_used_kb() {
+    ku_off=$(( $2 * 512 ))
+    eval "$( (xz -dc "$1" 2>/dev/null || true) | tail -c "+$((ku_off + 1))" | head -c 512 | od -An -v -tu1 | awk '
+        { for (i = 1; i <= NF; i++) b[n++] = $i }
+        END {
+            printf "KU_BPS=%.0f\nKU_SPC=%.0f\nKU_RSVD=%.0f\nKU_FAT=%.0f\n",
+                b[11] + b[12]*256, b[13], b[14] + b[15]*256,
+                b[36] + b[37]*256 + b[38]*65536 + b[39]*16777216
+        }')"
+    if [ "$KU_BPS" -ne 512 ] || [ "$KU_SPC" -eq 0 ] || [ "$KU_FAT" -eq 0 ]; then
+        echo "Cannot read the boot partition of the Kali image" >&2
+        return 1
+    fi
+    (xz -dc "$1" 2>/dev/null || true) | tail -c "+$((ku_off + KU_RSVD * 512 + 1))" | head -c "$((KU_FAT * 512))" |
+        od -An -v -tu4 | awk -v spc="$KU_SPC" '
+            { for (i = 1; i <= NF; i++) if (++n > 2 && $i > 0) used++ }
+            END { printf "%.0f\n", used * spc / 2 }'
+}
+
+# Kali's boot files go next to the host's on p1. Running out of space there
+# after p2 has shrunk would leave a half-made Dual-Boot.
+# $1 = boot directory, $2 = .img.xz, $3 = first sector of its boot partition
+check_boot_space() {
+    cs_need="$(kali_boot_used_kb "$2" "$3")" || return 1
+    cs_need=$(( cs_need + 8192 )) # larger clusters on p1, and the boot configs
+    cs_free="$(df -Pk "$1" | awk 'NR == 2 { print $4 }')"
+    if [ -d "$1/kali" ]; then
+        cs_free=$(( cs_free + $(du -sk "$1/kali" | awk '{ print $1 }') ))
+    fi
+    if [ "$cs_free" -lt "$cs_need" ]; then
+        echo "Boot partition too full: Kali needs $((cs_need / 1024)) MiB, $((cs_free / 1024)) MiB free." >&2
+        return 1
+    fi
+}
+
 run_preflight() {
     DISK=""
     BOOT_DIR="/boot/firmware"
+    XZ_FILE=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --disk)     DISK="$2"; shift 2 ;;
             --boot-dir) BOOT_DIR="$2"; shift 2 ;;
+            --xz-file)  XZ_FILE="$2"; shift 2 ;;
             *) echo "Unknown preflight arg: $1" >&2; return 2 ;;
         esac
     done
     [ -n "$DISK" ] && [ -b "$DISK" ] || { echo "Invalid --disk: $DISK" >&2; return 1; }
     check_kali_partition "$DISK" "$BOOT_DIR"
+    [ -n "$XZ_FILE" ] || return 0
+    pf_mbr="$(mktemp)"
+    (xz -dc "$XZ_FILE" 2>/dev/null || true) | dd of="$pf_mbr" bs=512 count=1 2>/dev/null
+    eval "$(parse_mbr_file "$pf_mbr")"
+    rm -f "$pf_mbr"
+    [ "${MBR_VALID:-0}" = 1 ] || { echo "Invalid MBR inside Kali image" >&2; return 1; }
+    check_boot_space "$BOOT_DIR" "$XZ_FILE" "$IMG_P1_START"
 }
 
 run_remove_dualboot() {

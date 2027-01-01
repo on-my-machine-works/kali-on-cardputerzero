@@ -942,6 +942,7 @@ PY
             check_battery_safe 50 0 "large-SD Full Replace"
         fi
     else
+        preflight_dualboot --disk "$disk" --xz-file "$target_xz"
         local root_used_mb xz_mb xz_nlink net_used_mb p2_start_mb
         p2_start_mb="$(cat "/sys/class/block/${p2##*/}/start" 2>/dev/null || echo 1050624)"
         p2_start_mb=$(( (p2_start_mb + 2047) / 2048 ))

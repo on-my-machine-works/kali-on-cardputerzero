@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dual-Boot must refuse a card it would damage, before it changes anything:
-# a partition that is not Kali's.
+# a partition that is not Kali's, or a boot partition without room for Kali.
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -82,7 +82,7 @@ install_kali() {
 preflight() {
     local rc=0
     mount "${LOOP}p1" "$WORK/mnt"
-    "$ENGINE" preflight --disk "$LOOP" --boot-dir "$WORK/mnt" > "$WORK/log" 2>&1 || rc=$?
+    "$ENGINE" preflight --disk "$LOOP" --boot-dir "$WORK/mnt" --xz-file "$WORK/kali.img.xz" > "$WORK/log" 2>&1 || rc=$?
     umount "$WORK/mnt"
     return "$rc"
 }
@@ -137,4 +137,14 @@ for action in preflight install_kali remove_kali; do
     expect_refusal 'extra partition' "$action"
 done
 echo "[PASS] a fourth partition is refused"
+detach
+
+make_card
+head -c 45M /dev/zero | put_boot_file filler
+for action in preflight install_kali; do
+    expect_refusal 'Boot partition too full' "$action"
+done
+head -c 20M /dev/zero | put_boot_file filler
+preflight || { cat "$WORK/log" >&2; fail "preflight refused a boot partition with room"; }
+echo "[PASS] a full boot partition is refused"
 detach
