@@ -1110,14 +1110,21 @@ def stage_desktop_and_ota() -> None:
             sudo_sh("systemctl start cz-desktop.service")
 
         sock_ok = False
-        for _ in range(30):
+        crashes = 0
+        began = int(time.time()) - 1
+        start = time.monotonic()
+        # libseat can crash Sway at its start on this CPU, and systemd starts it again after 2 s.
+        while time.monotonic() - start < 7.5 + 3 * min(crashes, 6):
+            log = sudo_sh(f"journalctl -q -u cz-desktop.service --since @{began}").stdout
+            crashes = log.count("status=11/SEGV")
             if os.path.exists("/run/user/1000/cz-desktop-sway.sock"):
                 out = sh("SWAYSOCK=/run/user/1000/cz-desktop-sway.sock swaymsg -t get_outputs").stdout
                 if "HEADLESS" in out or "HDMI" in out:
                     sock_ok = True
                     break
             time.sleep(0.25)
-        check(st, sock_ok, "cz-desktop.service started Sway and answered swaymsg get_outputs")
+        check(st, sock_ok, f"cz-desktop.service started Sway and answered swaymsg get_outputs ({crashes} crashes before)",
+              f"Sway did not start ({crashes} crashes)")
         bars = {}
         for _ in range(20):
             bars = {pid: args for pid, args in commands().items() if args[1:2] == ["desktop-bar"]}
