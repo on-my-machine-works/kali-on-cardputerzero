@@ -413,7 +413,9 @@ impl Model {
         (
             at(&self.survey_nav, self.recent_entries(SURVEY_ROWS)),
             at(&self.targets_nav, self.listed()),
-            self.channels().get(self.channels_nav.sel).map(|c| c.freq_mhz),
+            self.channels()
+                .get(self.channels_nav.sel)
+                .map(|c| c.freq_mhz),
         )
     }
 
@@ -1479,7 +1481,10 @@ mod tests {
         // Raw shows the device under the cursor, not the last one that was open.
         m.on_key(DeckKey::Soft(3));
         assert!(m.render().text().contains(&held));
-        assert!(m.on_key(DeckKey::Enter).is_empty(), "Enter saves nothing by accident");
+        assert!(
+            m.on_key(DeckKey::Enter).is_empty(),
+            "Enter saves nothing by accident"
+        );
         m.on_key(DeckKey::Back);
         m.on_key(DeckKey::Home);
         m.record_sightings(vec![mk_wifi(51, -20)]);
@@ -1533,7 +1538,13 @@ mod tests {
         assert_eq!(m.on_key(DeckKey::Soft(2)), vec![Effect::StartSurvey]);
         assert!(!m.set_ext_ifaces(vec!["wlan1".into(), "wlan2".into()]));
         assert_eq!(m.mode, CaptureMode::ExtMonitor);
-        assert!(m.set_ext_ifaces(vec!["wlan2".into()]), "its own adapter is gone");
-        assert_eq!((m.mode, m.toast.as_str()), (CaptureMode::Passive, "USB Wi-Fi removed"));
+        assert!(
+            m.set_ext_ifaces(vec!["wlan2".into()]),
+            "its own adapter is gone"
+        );
+        assert_eq!(
+            (m.mode, m.toast.as_str()),
+            (CaptureMode::Passive, "USB Wi-Fi removed")
+        );
     }
 }

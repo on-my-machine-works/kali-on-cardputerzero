@@ -39,9 +39,7 @@ pub fn ring_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("ring") && n.ends_with(".pcapng"))
-                })
+                .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("ring") && n.ends_with(".pcapng")))
                 .collect()
         })
         .unwrap_or_default();
@@ -527,7 +525,13 @@ mod tests {
 
     #[test]
     fn tool_chatter_is_not_an_error() {
-        for l in ["Capturing on 'lan0'", "File: -", "dumpcap: '-P' is deprecated; use '-F pcap' to set the output format to pcap instead.", "Packets captured: 9", "reading from file -, link-type EN10MB (Ethernet)"] {
+        for l in [
+            "Capturing on 'lan0'",
+            "File: -",
+            "dumpcap: '-P' is deprecated; use '-F pcap' to set the output format to pcap instead.",
+            "Packets captured: 9",
+            "reading from file -, link-type EN10MB (Ethernet)",
+        ] {
             assert_eq!(first_error("dumpcap", l), None, "{l}");
         }
         assert_eq!(first_error("tcpdump", "pktlens-raw: 1: tcpdump: not found").as_deref(), Some("tcpdump: not installed"));

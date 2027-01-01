@@ -125,7 +125,11 @@ fn wardrive_progressive_screens_and_csv() {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(ram_names.len(), 2, "expected WiGLE CSV and GPX in RAM loot: {ram_names:?}");
+    assert_eq!(
+        ram_names.len(),
+        2,
+        "expected WiGLE CSV and GPX in RAM loot: {ram_names:?}"
+    );
     assert!(ram_names.iter().any(|n| n.ends_with(".wiglecsv")));
     assert!(ram_names.iter().any(|n| n.ends_with(".gpx")));
     assert!(!captures.join("cz-wardrive").exists());

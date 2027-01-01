@@ -552,7 +552,10 @@ impl Inner {
                 }
             }
         }
-        if self.model.set_ext_ifaces(parse::detect_external_wifi_ifaces()) {
+        if self
+            .model
+            .set_ext_ifaces(parse::detect_external_wifi_ifaces())
+        {
             self.start_survey();
         }
         if self.model.gps == Gps::Off

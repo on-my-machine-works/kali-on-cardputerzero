@@ -402,7 +402,8 @@ impl Inner {
             return;
         }
         let mode = self.model.loot.as_ref().map(|l| l.mode);
-        let opened = self.history_mode == Some(StorageMode::TmpfsFallback) && mode != self.history_mode;
+        let opened =
+            self.history_mode == Some(StorageMode::TmpfsFallback) && mode != self.history_mode;
         if mode.is_some() {
             self.history_mode = mode;
         }
@@ -832,7 +833,8 @@ impl Inner {
                         self.model.toast = "Sending..".into();
                         self.outbox.push(out);
                     } else {
-                        self.model.text_sent(out, Err("Not connected to the mesh".into()));
+                        self.model
+                            .text_sent(out, Err("Not connected to the mesh".into()));
                     }
                 }
                 Effect::SetRegion(to) => {
@@ -956,7 +958,9 @@ impl Inner {
                     Ok((path, dir)) => {
                         self.model.toast = dir.mode.saved().into();
                         self.model.loot = Some(dir);
-                        self.model.logs.push_back(format!("saved {}", path.display()));
+                        self.model
+                            .logs
+                            .push_back(format!("saved {}", path.display()));
                     }
                     Err(e) => {
                         self.model.toast = "Save failed".into();
@@ -1066,15 +1070,12 @@ impl App {
             } else if !sync_preflight {
                 i.run_effects(vec![Effect::RetryPreflight]);
             }
-            i.hide_timer.start(
-                slint::TimerMode::Repeated,
-                WATCH_SEEN,
-                || {
+            i.hide_timer
+                .start(slint::TimerMode::Repeated, WATCH_SEEN, || {
                     with(|i| {
                         i.sync_hidden();
                     });
-                },
-            );
+                });
             i.tick
                 .start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     with(Inner::on_tick);
@@ -1136,7 +1137,8 @@ mod tests {
 
     #[test]
     fn reads_forwarded_and_dropped_pipe_counters_and_refuses_symlinks() {
-        let dir = std::env::temp_dir().join(format!("cz-mesh-pipe-counters-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cz-mesh-pipe-counters-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 

@@ -58,15 +58,26 @@ impl Lens {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Decode with tshark. `ring`: also start a new ring buffer.
-    Start { gen: u64, iface: String, bpf: String, ring: bool },
+    Start {
+        gen: u64,
+        iface: String,
+        bpf: String,
+        ring: bool,
+    },
     /// Stop tshark only: the ring buffer goes on.
     StopDecode,
     /// Stream one line a packet, without tshark.
-    Raw { gen: u64, iface: String, bpf: String },
+    Raw {
+        gen: u64,
+        iface: String,
+        bpf: String,
+    },
     StopRaw,
     /// Stop every capture but a recording.
     Stop,
-    Record { iface: String },
+    Record {
+        iface: String,
+    },
     StopRecord,
     Publish(Vec<Target>),
     /// Delete the ring buffer: it is from another interface.
@@ -77,17 +88,32 @@ pub enum Effect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
-    Packets { gen: u64, pkts: Vec<Pkt> },
-    RawLines { gen: u64, lines: Vec<String> },
-    Exited { gen: u64, error: Option<String> },
+    Packets {
+        gen: u64,
+        pkts: Vec<Pkt>,
+    },
+    RawLines {
+        gen: u64,
+        lines: Vec<String>,
+    },
+    Exited {
+        gen: u64,
+        error: Option<String>,
+    },
     Frozen(Result<(usize, String), String>),
     /// dumpcap (the ring buffer of capture `gen`) failed; the live view may
     /// still run.
-    RingFailed { gen: u64, error: String },
+    RingFailed {
+        gen: u64,
+        error: String,
+    },
     /// A recording started, to this path, or could not.
     Recording(Result<String, String>),
     /// A recording ended: what became of it, and whether that is good news.
-    Recorded { said: String, ok: bool },
+    Recorded {
+        said: String,
+        ok: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -789,7 +815,8 @@ impl Model {
                 Table::windowed(Self::EVENT_COLS, nav, |i| {
                     let a = ev[i];
                     let (_, _, _, h, m, s) = cz_kit::system::civil(a.t as u64);
-                    let row = Row::new([format!("{h:02}:{m:02}:{s:02}"), a.ev.label().to_string(), fit_px(&a.detail, 204)]).tone(a.ev.tone());
+                    let row =
+                        Row::new([format!("{h:02}:{m:02}:{s:02}"), a.ev.label().to_string(), fit_px(&a.detail, 204)]).tone(a.ev.tone());
                     if a.sub.is_empty() {
                         row
                     } else {
@@ -814,11 +841,8 @@ impl Model {
             Some(e) => format!("! {e}"),
             None => format!("{} [{}]", self.iface, self.bpf_label()),
         };
-        let items: Vec<Kv> = nav
-            .visible()
-            .filter_map(|i| self.raw.get(i))
-            .map(|l| Kv::new("", fit_px(&l.text, 300)).tone(l.tone))
-            .collect();
+        let items: Vec<Kv> =
+            nav.visible().filter_map(|i| self.raw.get(i)).map(|l| Kv::new("", fit_px(&l.text, 300)).tone(l.tone)).collect();
         Body::Detail(Detail {
             heading,
             heading_tone: None,
@@ -888,7 +912,12 @@ mod tests {
     }
 
     fn idle() -> Model {
-        Model::new("eth0".into(), vec!["eth0".into(), "wlan0".into(), "usb0".into()], vec!["192.168.252.4".into(), "10.0.20.15".into()], false)
+        Model::new(
+            "eth0".into(),
+            vec!["eth0".into(), "wlan0".into(), "usb0".into()],
+            vec!["192.168.252.4".into(), "10.0.20.15".into()],
+            false,
+        )
     }
 
     /// Decoding, on the Talkers lens.
@@ -1108,7 +1137,12 @@ mod tests {
             _ => None,
         };
         assert_eq!(target(&mut m), None, "EAPOL names no host");
-        let far: Vec<_> = (0..5).map(|_| { press(&mut m, DeckKey::Up); target(&mut m) }).collect();
+        let far: Vec<_> = (0..5)
+            .map(|_| {
+                press(&mut m, DeckKey::Up);
+                target(&mut m)
+            })
+            .collect();
         let want = ["2001:db8::1", "10.0.20.1", "104.18.4.159", "104.18.4.159", "10.0.20.1"];
         assert_eq!(far, want.map(|w| Some(w.to_string())), "never this device, multicast or broadcast");
 
@@ -1214,7 +1248,13 @@ mod tests {
         m.lens = Lens::Names;
         press(&mut m, DeckKey::End);
         let at = cells(&m);
-        m.apply(Msg::Packets { gen: 1, pkts: pkts("tshark_ek_fields_ext.jsonl").into_iter().map(|p| Pkt { t: p.t + 100.0, names: p.names.iter().map(|n| format!("x-{n}")).collect(), ..p }).collect() });
+        m.apply(Msg::Packets {
+            gen: 1,
+            pkts: pkts("tshark_ek_fields_ext.jsonl")
+                .into_iter()
+                .map(|p| Pkt { t: p.t + 100.0, names: p.names.iter().map(|n| format!("x-{n}")).collect(), ..p })
+                .collect(),
+        });
         assert_eq!(cells(&m), at);
         assert!(m.names.len() > m.navs[2].rows);
     }
@@ -1227,7 +1267,10 @@ mod tests {
         m.apply(Msg::Recording(Ok("/c/raw_eth0_1.pcap".into())));
         press(&mut m, DeckKey::Down);
         let out = press(&mut m, DeckKey::Soft(1));
-        assert!(matches!(&out[..], [Effect::StopRecord, Effect::Stop, Effect::Start { iface, ring: true, gen: 2, .. }] if iface == "wlan0"), "{out:?}");
+        assert!(
+            matches!(&out[..], [Effect::StopRecord, Effect::Stop, Effect::Start { iface, ring: true, gen: 2, .. }] if iface == "wlan0"),
+            "{out:?}"
+        );
         assert_eq!(m.toast, "Iface wlan0");
         assert_eq!(m.total_pkts(), 0);
         for lens in &Lens::ALL[1..] {

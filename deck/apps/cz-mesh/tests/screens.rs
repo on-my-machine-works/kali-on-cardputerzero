@@ -125,7 +125,11 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
         assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Chat);
         std::env::set_var("CZ_STEALTH", "passive");
         shot::press(w, DeckKey::Soft(3));
-        assert_eq!(app.inspect(|m| m.render().softkeys[2].label.clone()).unwrap(), "Stop Svc");
+        assert_eq!(
+            app.inspect(|m| m.render().softkeys[2].label.clone())
+                .unwrap(),
+            "Stop Svc"
+        );
         save("6_service");
         std::env::set_var("CZ_MOCK_PREFLIGHT", "service-stopped");
         shot::press(w, DeckKey::Soft(2));
@@ -236,9 +240,18 @@ fn mesh_progressive_chat_nodes_pipe_and_shots() {
             0o600
         );
         let body = fs::read_to_string(tmp_files[0].path()).unwrap();
-        assert!(body.contains("\"type\":\"meta\"") && body.contains("\"region\":\"US\""), "{body}");
-        assert!(body.contains("\"type\":\"node\"") && body.contains("\"KALI-2\""), "{body}");
-        assert!(body.contains("\"type\":\"chat\"") && body.contains("Ridge relay"), "{body}");
+        assert!(
+            body.contains("\"type\":\"meta\"") && body.contains("\"region\":\"US\""),
+            "{body}"
+        );
+        assert!(
+            body.contains("\"type\":\"node\"") && body.contains("\"KALI-2\""),
+            "{body}"
+        );
+        assert!(
+            body.contains("\"type\":\"chat\"") && body.contains("Ridge relay"),
+            "{body}"
+        );
     }
     assert!(!captures.join("cz-mesh").exists());
 

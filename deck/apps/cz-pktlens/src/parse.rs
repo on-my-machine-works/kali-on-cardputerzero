@@ -303,7 +303,9 @@ mod tests {
     #[test]
     fn commands() {
         let t = tshark_argv("eth0", BPF_PRESETS[1].1).join(" ");
-        assert!(t.starts_with("tshark -i eth0 -n -l -Q -M 20000 -f not port 22 and not port 8899 and not port 5900 -T ek -e frame.time_epoch"));
+        assert!(
+            t.starts_with("tshark -i eth0 -n -l -Q -M 20000 -f not port 22 and not port 8899 and not port 5900 -T ek -e frame.time_epoch")
+        );
         assert!(!t.contains("mdns.dns.qry.name"));
         let d = dumpcap_argv("eth0", "", "/tmp/cz-pktlens").join(" ");
         assert_eq!(d, "dumpcap -q -i eth0 -b files:2 -b filesize:15360 -w /tmp/cz-pktlens/ring.pcapng");
