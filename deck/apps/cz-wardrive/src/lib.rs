@@ -19,6 +19,7 @@ use serde::Serialize;
 use slint::ComponentHandle;
 
 pub mod bt;
+pub mod convert;
 pub mod gpx;
 pub mod parse;
 pub mod state;
