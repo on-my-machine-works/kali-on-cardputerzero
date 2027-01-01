@@ -42,7 +42,9 @@ check: apps shim
 	"$$tmp"; \
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -DCZ_CAMERA_FAKE cz-camera-engine.cpp -ldl -pthread -o "$$tmp"; \
 	"$$tmp" --help 2>/dev/null; \
-	echo "[OK] QR resolution and sampling, camera engine"
+	echo "[OK] QR resolution and sampling, camera engine"; \
+	$(CC) $(CFLAGS) tests/splash.c -o "$$tmp"; \
+	"$$tmp"
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \

@@ -146,6 +146,17 @@ static int dump_ppm_frame(const char *path)
     return fclose(fp) == 0 ? 0 : -1;
 }
 
+/* Whether cw x ch pixels at the panned position lie inside the mapping. */
+static int fits(const struct fb_fix_screeninfo *fix, const struct fb_var_screeninfo *var,
+                size_t map_len, uint32_t cw, uint32_t ch)
+{
+    uint32_t bpp = var->bits_per_pixel / 8;
+
+    return fix->line_length % bpp == 0 &&
+           ((uint64_t)var->xoffset + cw) * bpp <= fix->line_length &&
+           ((uint64_t)var->yoffset + ch) * fix->line_length <= map_len;
+}
+
 int main(int argc, char **argv)
 {
     int force = 0;
@@ -201,14 +212,16 @@ int main(int argc, char **argv)
         (var.bits_per_pixel == 16 || var.bits_per_pixel == 32)) {
         size_t map_len = fix.smem_len ? (size_t)fix.smem_len
                                       : (size_t)fix.line_length * (size_t)var.yres_virtual;
-        uint8_t *map = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+        int cw = var.xres < SPLASH_W ? (int)var.xres : SPLASH_W;
+        int ch = var.yres < SPLASH_H ? (int)var.yres : SPLASH_H;
+        uint8_t *map = MAP_FAILED;
+        if (fits(&fix, &var, map_len, cw, ch))
+            map = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
         if (map != MAP_FAILED) {
-            int cw = ((int)var.xres < SPLASH_W) ? (int)var.xres : SPLASH_W;
-            int ch = ((int)var.yres < SPLASH_H) ? (int)var.yres : SPLASH_H;
             int bpp = (int)(var.bits_per_pixel / 8);
 
             for (int y = 0; y < ch; y++) {
-                uint8_t *dst = map + (size_t)(y + (int)var.yoffset) * (size_t)fix.line_length
+                uint8_t *dst = map + ((size_t)var.yoffset + (size_t)y) * (size_t)fix.line_length
                                    + (size_t)var.xoffset * (size_t)bpp;
                 const uint16_t *src = &g_pixels[y * SPLASH_W];
                 if (bpp == 2) {
