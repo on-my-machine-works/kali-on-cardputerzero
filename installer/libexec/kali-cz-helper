@@ -942,14 +942,16 @@ PY
             check_battery_safe 50 0 "large-SD Full Replace"
         fi
     else
-        local root_used_mb xz_mb xz_nlink net_used_mb
+        local root_used_mb xz_mb xz_nlink net_used_mb p2_start_mb
+        p2_start_mb="$(cat "/sys/class/block/${p2##*/}/start" 2>/dev/null || echo 1050624)"
+        p2_start_mb=$(( (p2_start_mb + 2047) / 2048 ))
         root_used_mb="$(df -BM / | awk 'NR==2 {gsub("M","",$3); print $3}')"
         xz_mb=$(( xz_bytes / 1048576 ))
         xz_nlink="$(stat -c '%h' "$target_xz" 2>/dev/null || echo 1)"
         net_used_mb="$root_used_mb"
         # Moving the archive off p2 only frees space if no other hard link remains.
         local min_kali_mb=$(( (IMG_P2_SECTORS / 2048) + 64 ))
-        if (( xz_nlink == 1 && (disk_bytes / 1048576) - 513 - (root_used_mb - xz_mb + 1200) >= min_kali_mb + xz_mb + 64 )); then
+        if (( xz_nlink == 1 && (disk_bytes / 1048576) - p2_start_mb - (root_used_mb - xz_mb + 1200) >= min_kali_mb + xz_mb + 64 )); then
             if (( net_used_mb > xz_mb + 512 )); then
                 net_used_mb=$(( net_used_mb - xz_mb ))
             fi
@@ -958,7 +960,7 @@ PY
         if (( stock_mb < min_stock_mb )); then
             stock_mb="$min_stock_mb"
         fi
-        local avail_p3_mb=$(( (disk_bytes / 1048576) - 513 - stock_mb ))
+        local avail_p3_mb=$(( (disk_bytes / 1048576) - p2_start_mb - stock_mb ))
         if (( avail_p3_mb < min_kali_mb )); then
             emit_err "Not enough space for Dual-Boot (Kali needs >=${min_kali_mb} MiB; free after Stock=${avail_p3_mb} MiB)"
         fi
