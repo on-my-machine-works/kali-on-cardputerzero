@@ -16,7 +16,7 @@ Board support combines [Raspberry Pi Linux](https://github.com/raspberrypi/linux
 | **USB Wireless** | USB-A Host / USB-C OTG (`wlan1`) | Patched `realtek-rtl88xxau-dkms` (`88XXau.ko` on Linux 6.18, USB hotplug) + `atheros` / `mediatek` / `realtek` firmware | `Wardrive`, `monstart` / `monstop`, `aircrack-ng`, `wifite`, `hcxdumptool`, `kismet`, `bettercap` |
 | **Bluetooth 5.0** | `BCM4343A2` HCI UART (`/dev/serial1` -> `ttyAMA0`) | `BCM4343A2.raspberrypi,0-compute-module.hcd`, `pi-bluetooth` (`btuart` / `hciuart.service`) | `bluez` (`AutoEnable=false` at boot), `Bluetooth & BLE`, `BT/USB HID Pad` (BLE HID over GATT) |
 | **CSI Camera** | Sony `IMX219` 8 MP (`dtoverlay=imx219`, `camera_auto_detect=0`) | `imx219`, `unicam`, `/dev/dma_heap/vidbuf_cached` (`60-dma-heap.rules`) | SONAME-matched `/opt/rpi-libcamera` (`libcamera.so.0.8` + `ipa_rpi_vc4.so`), `rpicam-{hello,still,jpeg,vid,raw}` (`libcamera-*` aliases), `cz-qr-scan` (`libzbar`, 160×120 preview, 1×/2× zoom), `cz-camera-engine` (`Field Camera`), `/dev/fb_lcd` `camera_app` wrapper |
-| **Battery & Power** | TI `BQ27220` (`0x55` I2C1) / `ETA6965` + `M5IOE1` (`8 s` hold-up, `GPIO6` IRQ) | `m5_bq27xxx_battery.ko`, `m5_bq27xxx_battery_i2c.ko` (`bq27220_v5.dtbo`), hardened `powerfail_suo.ko` (`150 ms` debounce + synchronous sync & R/O remount), `i2c-dev` | `/sys/class/power_supply/`, `czctl` Battery Info, `cz-hw-status` |
+| **Battery & Power** | TI `BQ27220` (`0x55` I2C1) / `ETA6965` + `M5IOE1` (`8 s` hold-up, `GPIO6` IRQ) | `m5_bq27xxx_battery.ko`, `m5_bq27xxx_battery_i2c.ko` (`bq27220_v5.dtbo`), hardened `powerfail_suo.ko` (`150 ms` debounce + synchronous sync & R/O remount, [`M5IOE1` status](#read-the-status-of-the-power-chip)), `i2c-dev` | `/sys/class/power_supply/`, `czctl` Battery Info, `cz-hw-status` |
 | **IMU + Mag** | Bosch `BMI270` (`0x68` I2C1) + `BMM150` | `bmi270_core.ko`, `bmi270_i2c.ko`, `bmc150_magn.ko`, `bmc150_magn_bmi270.ko`, `bmi270-init-data.fw` | `/sys/bus/iio/devices/iio:device*`, M5 `Compass` |
 | **RTC** | Epson `RX8130CE` (`0x32` I2C1) | `rtc-ds1307` (`epson,rx8130`), udev `hwclock --hctosys` at boot | `/dev/rtc0` (`hwclock -r` / `hwclock -w`) |
 | **Infrared** | IR TX (`GPIO12`) + IR RX (`GPIO13`) | `gpio-ir-tx` & `gpio-ir` (`/dev/lirc0`, `/dev/lirc1`, group `video`) | `IR Arsenal` (LIRC TX/RX + `~/ir/tv-universal.ir`), `ir-ctl`, M5 `IR Remote` & `IR Chat` |
@@ -155,6 +155,28 @@ By default, nothing is written to the card. To find a problem that comes back af
 3. When you are done, run `sudo cz-boot-status persist off`. It overwrites the saved records with zeros and deletes them.
 
 A microSD card can keep old copies of overwritten data in places that software cannot reach. The [emergency wipe PIN](vault.md#emergency-wipe-pin) also deletes the saved records.
+
+## Read the Status of the Power Chip
+
+The `M5IOE1` chip (`0x4f` on `i2c-1`) keeps the power on for 8 seconds after you flip the power switch off. Its kernel driver shows the state of the chip to all users, without `sudo`:
+
+```bash
+cat /sys/devices/platform/powerfail/m5ioe1_status
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `uid`, `rev` | The type of the chip and its firmware. Other firmware than `0x5a` shows only these two. |
+| `ready` | `1`: Linux has started. With `0`, the key LEDs show the start pattern. |
+| `gpio_lock` | `1`: the pin that holds the power is protected. |
+| `pwr_off_delay_ms` | How long the power stays on after the switch goes off. |
+| `pwr_state` | `0` idle, `1` on, `2` the switch moved, `3` the power goes off soon, `4` back to idle. |
+| `pwr_det_mv`, `pwr_det_th_mv` | The voltage behind the switch, and the level above which the switch counts as on. The battery has about two times `pwr_det_mv`. |
+| `hw_version`, `minor_version` | The board version: `0x03` is V0.3, `0x06` is V0.6, and `0x07` to `0x0a` are V7 to V10. |
+| `pwr_led_status` | Bits: `0x01` switch on, `0x02` power held, `0x04` key LEDs, `0x10` backlight. |
+| `key_led1`, `key_led2`, `key_led3` | The `Shift`, `Fn`, and `Sym` LEDs: `0` normal, `1` slow blink, `2` fast blink, `3` on. |
+
+A read does not change anything on the chip. The values are up to 250 ms old, because all programs share one read of the keyboard bus.
 
 ## Battery Life
 

@@ -311,7 +311,15 @@ def stage_hardware() -> None:
     check(st, cap_ok, f"BQ27220 battery gauge healthy ({cap_desc})")
 
     mods = open("/proc/modules", encoding="utf-8").read()
-    check(st, "powerfail_suo " in mods, "powerfail_suo synchronous power-cutoff module loaded")
+    try:
+        chip = open("/sys/devices/platform/powerfail/m5ioe1_status", encoding="utf-8").read()
+    except OSError:
+        chip = ""
+    check(
+        st,
+        "powerfail_suo " in mods and chip.startswith("uid=0x"),
+        "powerfail_suo synchronous power-cutoff module loaded, and its M5IOE1 status is readable",
+    )
 
     cards = open("/proc/asound/cards", encoding="utf-8").read().lower() if os.path.isfile("/proc/asound/cards") else ""
     check(st, ("cardputer" in cards or "es8389" in cards), "ES8389 ALSA/PipeWire sound card registered")

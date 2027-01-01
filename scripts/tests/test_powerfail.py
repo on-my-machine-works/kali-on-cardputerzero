@@ -132,6 +132,25 @@ class PowerfailTests(unittest.TestCase):
         self.assertIn("chip: READY=1", out)
         self.assertIn("end: READY=1 hold=8000 irq on", out)
 
+    def test_status(self):
+        out = self.drive("show=10", "show=255", "show=261", "run=300")
+        self.assertEqual(re.findall(r"status 0, (\d+) reads, 0 writes", out), ["20", "0", "20"])
+        first = out.split("writes\n")[1].split("\n1")[0]
+        self.assertEqual(first.splitlines(), [
+            "uid=0x1234", "rev=0x5a", "ready=1", "gpio_lock=1", "pwr_off_delay_ms=8000", "pwr_det_th_mv=1000",
+            "pwr_state=1", "hw_version=0x06", "pwr_led_status=0x13", "minor_version=0x01", "pwr_det_mv=2100",
+            "key_led1=0", "key_led2=2", "key_led3=3"])
+
+    def test_status_of_another_firmware_has_only_the_identity(self):
+        out = self.drive("rev=0x41", "show=10", "run=20")
+        self.assertIn("status 0, 3 reads, 0 writes\nuid=0x1234\nrev=0x41\n", out)
+        self.assertNotIn("hw_version", out)
+
+    def test_a_bus_error_is_kept_as_long_as_a_result(self):
+        out = self.drive("error=0xB8", "show=10", "show=100", "show=261", "run=300")
+        reads = re.findall(r"status -5, (\d+) reads, 0 writes", out)
+        self.assertEqual([int(n) > 0 for n in reads], [True, False, True])
+
 
 if __name__ == "__main__":
     unittest.main()

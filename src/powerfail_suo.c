@@ -32,6 +32,10 @@
  * Clean software poweroff integration (SYS_OFF_MODE_POWER_OFF_PREPARE):
  *   - Lowers M5IOE1 PWR_OFF_DELAY to halted_off_time_ms (250 ms) so flipping
  *     the switch OFF after `systemctl poweroff` cuts battery power promptly.
+ *
+ * /sys/devices/platform/powerfail/m5ioe1_status (0444) has the identity and the power block of
+ * the M5IOE1 as key=value lines. A read never writes to the chip, and never starts an ADC
+ * conversion. All readers share one snapshot for 250 ms.
  */
 
 #include <linux/atomic.h>
@@ -55,15 +59,20 @@
 #include <linux/regmap.h>
 #include <linux/rwsem.h>
 #include <linux/slab.h>
+#include <linux/sysfs.h>
 #include <linux/sysrq.h>
 #include <linux/umh.h>
 #include <linux/workqueue.h>
 
 #define M5IOE1_REG_REV			0x02
+#define M5IOE1_REG_POWER		0xB0	/* First of the 16 power registers */
 #define M5IOE1_REG_READY		0xB0
 #define M5IOE1_REG_OFF_TIME_L		0xB2
 #define M5IOE1_REG_OFF_TIME_H		0xB3
 #define M5IOE1_REG_PWR_STATE		0xB6
+#define M5IOE1_REG_RESERVED		0xB7
+#define M5IOE1_REG_DET_VOLT_L		0xBB
+#define M5IOE1_REG_DET_VOLT_H		0xBC
 
 /* Only this firmware has the power registers. m5ioe1 makes the same check. */
 #define M5IOE1_REV_C154			0x5A
@@ -84,6 +93,7 @@
 #define REPAIR_FIRST_MS			100U
 #define REPAIR_POLL_MS			250U
 #define REPAIR_MARGIN_MS		4000U
+#define SNAPSHOT_MS			250U
 #define WIFI_RESET_MS			1500U
 
 static int debounce_ms = -1;
@@ -129,6 +139,13 @@ struct powerfail_suo_data {
 	ktime_t countdown_start;
 	unsigned long repair_until;
 	struct delayed_work repair;
+
+	struct mutex snapshot_lock;
+	bool snapshot_taken;
+	unsigned long snapshot_until;
+	int snapshot_ret;
+	u8 ioe_id[3];
+	u8 ioe_power[16];
 };
 
 static u16 clamp_off_time_ms(unsigned int ms)
@@ -669,6 +686,93 @@ static void powerfail_bind_ioe_regmap(struct powerfail_suo_data *data)
 			 clamp_off_time_ms(off_time_ms), data->hold_ms);
 }
 
+static int powerfail_read_snapshot(struct powerfail_suo_data *data)
+{
+	struct regmap *map = data->ioe_regmap;
+	u8 *volt = &data->ioe_power[M5IOE1_REG_DET_VOLT_L - M5IOE1_REG_POWER];
+	unsigned int val, i;
+	int ret;
+
+	if (!map)
+		return -ENODEV;
+
+	for (i = 0; i < ARRAY_SIZE(data->ioe_id); i++) {
+		ret = regmap_read(map, i, &val);
+		if (ret)
+			return ret;
+		data->ioe_id[i] = val;
+	}
+	if (data->ioe_id[M5IOE1_REG_REV] != M5IOE1_REV_C154)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(data->ioe_power); i++) {
+		if (i == M5IOE1_REG_RESERVED - M5IOE1_REG_POWER)
+			continue;
+		ret = regmap_read(map, M5IOE1_REG_POWER + i, &val);
+		if (ret)
+			return ret;
+		data->ioe_power[i] = val;
+	}
+
+	/* The voltage can change between the reads of its two bytes. */
+	for (i = 0; i < 3; i++) {
+		ret = regmap_read(map, M5IOE1_REG_DET_VOLT_L, &val);
+		if (ret)
+			return ret;
+		volt[0] = val;
+		ret = regmap_read(map, M5IOE1_REG_DET_VOLT_H, &val);
+		if (ret)
+			return ret;
+		if (volt[1] == val)
+			break;
+		volt[1] = val;
+	}
+
+	return 0;
+}
+
+static ssize_t m5ioe1_status_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct powerfail_suo_data *data = dev_get_drvdata(dev);
+	const u8 *id = data->ioe_id, *r = data->ioe_power;
+	int len = 0, ret;
+
+	ret = mutex_lock_interruptible(&data->snapshot_lock);
+	if (ret)
+		return ret;
+
+	/* An error is kept too: each read of a blocked bus takes seconds. */
+	if (!data->snapshot_taken || time_after_eq(jiffies, data->snapshot_until)) {
+		data->snapshot_ret = powerfail_read_snapshot(data);
+		data->snapshot_until = jiffies + msecs_to_jiffies(SNAPSHOT_MS);
+		data->snapshot_taken = true;
+	}
+	ret = data->snapshot_ret;
+	if (ret)
+		goto out;
+
+	len = sysfs_emit(buf, "uid=0x%04x\nrev=0x%02x\n", id[1] << 8 | id[0], id[2]);
+	if (id[2] == M5IOE1_REV_C154)
+		len += sysfs_emit_at(buf, len,
+				     "ready=%u\ngpio_lock=%u\npwr_off_delay_ms=%u\npwr_det_th_mv=%u\n"
+				     "pwr_state=%u\nhw_version=0x%02x\npwr_led_status=0x%02x\n"
+				     "minor_version=0x%02x\npwr_det_mv=%u\n"
+				     "key_led1=%u\nkey_led2=%u\nkey_led3=%u\n",
+				     r[0] & 1, r[1] & 1, r[3] << 8 | r[2], r[5] << 8 | r[4],
+				     r[6], r[8], r[9], r[10], r[12] << 8 | r[11],
+				     r[13], r[14], r[15]);
+out:
+	mutex_unlock(&data->snapshot_lock);
+	return ret ? ret : len;
+}
+static DEVICE_ATTR_RO(m5ioe1_status);
+
+static struct attribute *powerfail_suo_attrs[] = {
+	&dev_attr_m5ioe1_status.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(powerfail_suo);
+
 static int powerfail_suo_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -684,6 +788,7 @@ static int powerfail_suo_probe(struct platform_device *pdev)
 	atomic_set(&data->triggered, 0);
 	atomic_set(&data->countdowns, 0);
 	mutex_init(&data->off_time_lock);
+	mutex_init(&data->snapshot_lock);
 	INIT_DELAYED_WORK(&data->work, powerfail_suo_work);
 	INIT_DELAYED_WORK(&data->repair, powerfail_repair_work);
 	platform_set_drvdata(pdev, data);
@@ -772,6 +877,7 @@ static struct platform_driver powerfail_suo_driver = {
 	.driver = {
 		.name = "powerfail-suo",
 		.of_match_table = powerfail_suo_of_match,
+		.dev_groups = powerfail_suo_groups,
 	},
 };
 

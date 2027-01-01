@@ -346,12 +346,22 @@ struct platform_device { struct device dev; };
 struct i2c_client { struct device dev; };
 struct gpio_desc { bool is_switch; };
 struct backlight_device { int unused; };
+struct attribute { const char *name; };
+struct attribute_group { int unused; };
+struct device_attribute {
+	struct attribute attr;
+	ssize_t (*show)(struct device *, struct device_attribute *, char *);
+};
 struct of_device_id { const char *compatible; };
 struct platform_driver {
 	int (*probe)(struct platform_device *);
-	struct { const char *name; const struct of_device_id *of_match_table; } driver;
+	struct { const char *name; const struct of_device_id *of_match_table;
+		 const struct attribute_group **dev_groups; } driver;
 };
 
+#define DEVICE_ATTR_RO(n) struct device_attribute dev_attr_##n = { { #n }, n##_show }
+#define ATTRIBUTE_GROUPS(n) static const struct attribute_group *n##_groups[] = { \
+	(const struct attribute_group *)(const void *)n##_attrs, NULL }
 #define module_platform_driver(d) static struct platform_driver *the_driver = &(d)
 #define MODULE_DEVICE_TABLE(a, b) struct fake_module_table
 #define MODULE_AUTHOR(x) struct fake_module_info
@@ -383,6 +393,7 @@ static int atomic_xchg(atomic_t *a, int v) { int old = a->v; a->v = v; return ol
 struct mutex { bool held; };
 #define mutex_init(m) ((m)->held = false)
 static void mutex_lock(struct mutex *m) { if (m->held) end("BUG: deadlock"); m->held = true; }
+static int mutex_lock_interruptible(struct mutex *m) { mutex_lock(m); return 0; }
 static void mutex_unlock(struct mutex *m) { m->held = false; }
 
 #define dev_log(dev, ...) ((void)(dev), printf("%lld log: ", now), printf(__VA_ARGS__))
@@ -438,6 +449,7 @@ static void backlight_device_set_brightness(struct backlight_device *bl, unsigne
 #define put_device(dev) ((void)(dev))
 #define dev_get_regmap(dev, name) ((void)(dev), &the_regmap)
 #define dev_name(dev) "powerfail"
+#define dev_get_drvdata(dev) ((dev)->drvdata)
 #define platform_set_drvdata(pdev, data) ((pdev)->dev.drvdata = (data))
 #define devm_kzalloc(dev, size, flags) calloc(1, size)
 
@@ -501,5 +513,17 @@ static void kernel_power_off(void)
 		sys_off(&sys_off_arg);
 	end("halt");
 }
+
+static int sysfs_emit_at(char *buf, int at, const char *format, ...)
+{
+	va_list args;
+	int len;
+
+	va_start(args, format);
+	len = vsnprintf(buf + at, 4096 - (size_t)at, format, args);
+	va_end(args);
+	return len;
+}
+#define sysfs_emit(buf, ...) sysfs_emit_at(buf, 0, __VA_ARGS__)
 
 #endif
