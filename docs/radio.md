@@ -133,7 +133,7 @@ Select `M1 Keyring` on `Home` (or press `5` `Keys` in `M1 Sectors` or `7` `Keys`
 
 Select `Format / Write M1` on `Home`, or press `7` (`Write`) in `M1 Sectors`, to write to a MIFARE Classic tag with known keys. Press `5` (`Mode`) to choose between two modes:
 
-- `Format NDEF (MAD)`: composes a URL, plain text, or Wi-Fi (`application/vnd.wfa.wsc`) record on the device, or takes a loaded NDEF message. The formatter writes the NDEF TLV (`0x03 ... 0xFE`) with NDEF Key A (`D3 F7 D3 F7 D3 F7`), access bits `7F 07 88`, and GPB `0x40`. It updates MAD v1 (and MAD v2 in sector 16 on 4K when needed) with a valid CRC-8 last.
+- `Format NDEF (MAD)`: composes a URL, plain text, or Wi-Fi (`application/vnd.wfa.wsc`) record on the device, or takes a loaded NDEF message. Press `Fn + V` to paste a recent value into the URL, text, or Wi-Fi prompt. The formatter writes the NDEF TLV (`0x03 ... 0xFE`) with NDEF Key A (`D3 F7 D3 F7 D3 F7`), access bits `7F 07 88`, and GPB `0x40`. It updates MAD v1 (and MAD v2 in sector 16 on 4K when needed) with a valid CRC-8 last.
 - `Safe Block Write`: writes 16 raw hex bytes or an encoded signed 32-bit MIFARE Value Block to one non-zero data block. Use Left and Right on `Target` to lock the write to the UID of the selected M1 tag.
 
 All MIFARE Classic writes enforce these anti-brick guards:
@@ -282,7 +282,7 @@ For a region that is not in the list, use a Meshtastic client, as in the [Meshta
 
 - Left and Right change between `Chat`, `Nodes`, and `Alert Pipe`.
 - `Enter` on a message shows its full text, the sender, the time, and the signal. `5` (`QR`) shows it as a QR code.
-- `8` (`Msg`) sends a message that you type, a check-in, or your GPS position.
+- `8` (`Msg`) sends a message that you type, a check-in, or your GPS position. Press `Fn + V` to open `Msg>` and paste a recent value.
 - `5` (`Save`) in `Nodes` (or `6` `Save` on a node page, `7` `Save` on `Adv`) writes the active region, heard nodes, and recent chat messages to a `.jsonl` file in `~/captures/cz-mesh` (or `/run/user/1000/cz-loot/cz-mesh` while the vault is locked). On a node page, `5` (`QR`) shows a summary QR code.
 - `6` (`Stop Svc`) in `Adv` stops the Meshtastic service, so that another app can use the radio. This also works in `Passive`. The app then shows the `Setup` page, where `8` (`Start`) starts the service again.
 - The app keeps up to the last 64 messages and 128 nodes in `mesh_history.jsonl` (within a 64 KiB file cap), and shows them again when you open it. While the vault is locked, this file is only in RAM. When you unlock the vault, the app adds it to the history in `~/captures/cz-mesh`. An engagement session does not change this place.

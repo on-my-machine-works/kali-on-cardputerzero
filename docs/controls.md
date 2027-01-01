@@ -14,7 +14,7 @@
 | Tap `Tab` | Open live App Switcher across running Wayland apps (`[4] Kill` closes an app) | `Tab` completion |
 | `Fn + T` (`Ctrl + Shift + T` on an external keyboard) | N/A | Start a new shell session in `cz-term` |
 | `Fn + G` (`Ctrl + Shift + G` on an external keyboard) | N/A | Open the [session picker](terminal.md#sessions) in `cz-term` |
-| `Fn + V` (`Ctrl + Shift + V` on an external keyboard) | Open the recent values in `Looking Glass` and `Net Map` | Open the recent values in `cz-term`. `Enter` pastes the selected value |
+| `Fn + V` (`Ctrl + Shift + V` on an external keyboard) | Open the recent values in `Looking Glass`, `Net Map`, `Packet Lens`, `Mesh`, and `NFC` NDEF prompts | Open the recent values in `cz-term`. `Enter` pastes the selected value |
 | `Alt+Tab` | Open the App Switcher, like `Tab` | Hide `cz-term` or the browser and open the App Switcher. Its programs keep running, and its card brings it back |
 | `Ctrl+K` (or an app's on-screen keyboard) | Toggle `KBD` mode to type into an app (`Esc` ends it, and the app stays open). Deck text prompts accept typing without it | N/A |
 | `Alt` (left Alt on an external keyboard) | Wi-Fi password and Web KVM PIN prompts | Tap to show or hide. Hold to peek. Web KVM viewers can see what you reveal. |

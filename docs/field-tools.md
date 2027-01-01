@@ -20,7 +20,7 @@ These apps help you examine a network or a circuit board, and keep the results o
 
 Use these tools only on networks and hardware that you have permission to test. For radio tools, see [Radio SDR and Cap Apps](radio.md).
 
-In each app, keys `4` to `8` press the buttons at the bottom of the screen, and Left and Right change the view. `ToHub` and `Pivot` add a result to the recent values. To paste it in the terminal, `Looking Glass`, or `Net Map`, press `Fn + V`.
+In each app, keys `4` to `8` press the buttons at the bottom of the screen, and Left and Right change the view. `ToHub` and `Pivot` add a result to the recent values. To paste a recent value in the terminal, `Looking Glass`, `Net Map`, `Packet Lens`, `Mesh`, or an `NFC` NDEF prompt, press `Fn + V`.
 
 <table>
   <tr>
@@ -113,7 +113,7 @@ When you close the app, it restores the settings of the port.
 - `TLS SNI & HTTP`: the names of the websites and servers
 - `ARP & Bcast`: ARP and broadcast traffic
 
-`8` (`Run` or `Pause`) starts and stops the view. `5` (`Iface`) changes the interface, clears the views, and ends a recording. `6` (`Filter`) limits the packets.
+`8` (`Run` or `Pause`) starts and stops the view. `5` (`Iface`) changes the interface, clears the views, and ends a recording. `6` (`Filter`) cycles the built-in capture filters. To enter a custom capture filter (`BPF>`), or to paste a recent host, network, MAC address, or port into it, press `Fn + V` (or `Ctrl + K`).
 
 To save traffic:
 
