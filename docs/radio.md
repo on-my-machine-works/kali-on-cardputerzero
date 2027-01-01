@@ -317,6 +317,13 @@ In [`Stealth`](security.md#stealth-passive-and-web-kvm), the survey only listens
 
 **Handshakes**: with a [USB Wi-Fi adapter that supports monitor mode](usb-and-wireless.md#wireless-monitor-mode--kali-toolsets), the `Chan` page also shows `Mode`. It captures handshakes with `hcxdumptool` into an `hs_<time>.pcapng` file.
 
+**Offline conversion**: press `5` (`Convert`) on `Chan` or `List` to open saved `.pcapng` captures, then press `8` (`Convert`) or `Enter` to run `hcxpcapngtool` on demand:
+
+- Valid PMKID (`WPA*01*`) and EAPOL (`WPA*02*`) hashes save to `<stem>.hc22000` (`0600`) in the active `Wardrive` folder (session folder, `~/captures/cz-wardrive`, or `/run/user/1000/cz-loot/cz-wardrive` while the vault is locked), and the screen shows the exact PMKID and EAPOL counts.
+- If a capture contains zero handshakes or PMKIDs, `Wardrive` removes any empty `.hc22000` file and reports `0 handshakes in <stem>.pcapng`.
+- When valid hashes exist and companion `.gpx` or `.wiglecsv` files are missing, `Wardrive` also converts embedded or sidecar NMEA sentences into `<stem>.gpx` and access point rows into `<stem>.wiglecsv`.
+- Converted `.hc22000` files of 4 KB or less show `[QR]` for [`QR Ferry`](camera.md#qr-ferry) export, and `6` (`ToHub`) pushes the `.hc22000` path and BSSIDs to the recent values for `Fn + V` in `cz-term`. In a terminal, `cz-deck --wardrive --convert [<file.pcapng>] [--json]` runs the same conversion.
+
 > [!CAUTION]
 > Use the handshake mode only on networks that you have permission to test. `hcxdumptool` sends packets to the networks near you. It also does this in `Stealth`. `Passive` locks this mode, and stops a capture that is running.
 
