@@ -53,6 +53,8 @@ const MAX_FPS: u64 = 30;
 /// bounds what an unauthenticated caller can make us allocate. Named because a
 /// bare 256 next to a panel-sized buffer reads like a width.
 const MAX_INPUT_BODY: usize = 256; // not-a-panel-dimension
+/// The most a request line and its headers may take together.
+const MAX_HEAD: u64 = 16 * 1024;
 
 /// Cap on a POST body naming one app to install or remove. A path under the apps
 /// folder, so larger than a key event and still nothing worth allocating for.
@@ -794,8 +796,9 @@ fn serve(
     let secure_flag = if secure { "; Secure" } else { "" };
     let mut reader = BufReader::new(stream.clone());
 
+    let mut head = reader.by_ref().take(MAX_HEAD);
     let mut request = String::new();
-    if reader.read_line(&mut request)? == 0 {
+    if head.read_line(&mut request)? == 0 {
         return Ok(());
     }
     let mut parts = request.split_whitespace();
@@ -812,7 +815,7 @@ fn serve(
     let mut ws_protocols = String::new();
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+        if head.read_line(&mut line)? == 0 {
             break;
         }
         let line = line.trim_end();
@@ -842,6 +845,15 @@ fn serve(
                 cookie_hdr.push_str(v);
             }
         }
+    }
+    // Without its end, a request could be missing the very header that forbids it.
+    if head.limit() == 0 {
+        return write_response(
+            &mut stream,
+            "431 Request Header Fields Too Large",
+            "text/plain",
+            b"request too large",
+        );
     }
 
     let path = target.split('?').next().unwrap_or("/");

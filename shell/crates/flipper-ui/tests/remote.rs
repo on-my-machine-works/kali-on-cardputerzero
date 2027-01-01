@@ -57,6 +57,22 @@ fn next_frame(reader: &mut impl BufRead) -> (usize, Vec<u8>) {
 }
 
 #[test]
+fn a_request_head_has_a_limit() {
+    let view = view();
+    let long = "a".repeat(1024);
+    let cookies = format!("Cookie: {long}\r\n");
+    for (count, code) in [(8, "200"), (16, "431")] {
+        let head = format!("GET / HTTP/1.1\r\n{}", cookies.repeat(count));
+        // Nothing may stay unread, or the close takes the answer with it.
+        let text = if count == 8 { format!("{head}\r\n") } else { head[..16 * 1024].into() };
+        let (status, _) = request(view.addr(), &text);
+        assert!(status.contains(code), "{count} KiB: {status}");
+    }
+    let (status, _) = request(view.addr(), &long.repeat(16));
+    assert!(status.contains("431"), "{status}");
+}
+
+#[test]
 fn serves_the_page_and_the_device_photo() {
     let view = view();
     let addr = view.addr();
