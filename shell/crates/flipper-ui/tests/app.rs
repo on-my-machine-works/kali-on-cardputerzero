@@ -189,6 +189,18 @@ fn an_icon_path_does_not_leave_the_bundle() {
     }
 }
 
+/// A few KB of image can unpack to a file that fills the memory.
+#[test]
+fn a_huge_manifest_is_not_read() {
+    let root = apps_folder("huge");
+    let mut manifest = b"name = \"X\"\nwayland = \"./AppRun\"\n#".to_vec();
+    manifest.resize(5 << 20, b'x');
+    let file = root.join("x.AppImage");
+    bundle_with(&file, &[("app.toml", &manifest)], None);
+    assert!(std::fs::metadata(&file).unwrap().len() < 64 * 1024);
+    assert_eq!(bundle::read(&file, &[]), Err(bundle::Skip::NotOurs));
+}
+
 /// A stock AppImage has no manifest and is not listed; nor is a file that only has
 /// the extension. Both are remembered so the folder is not reopened every visit.
 #[test]

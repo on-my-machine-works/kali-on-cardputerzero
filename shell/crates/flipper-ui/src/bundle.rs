@@ -214,6 +214,9 @@ mod imp {
     use super::Skip;
     use crate::app::{self, AppEntry, MANIFEST};
 
+    /// The largest manifest or icon worth reading. A small image can hold a huge file.
+    const MOST_BYTES: usize = 4 << 20;
+
     /// One bundle, wherever it sits: the hand-off from a desktop names any file.
     pub fn read(path: &Path, group: &[String]) -> Result<AppEntry, Skip> {
         read_keyed(path, &super::key(&super::root(), path), group)
@@ -421,6 +424,9 @@ mod imp {
         let InnerNode::File(file) = &node.inner else {
             return None;
         };
+        if file.file_len() > MOST_BYTES {
+            return None;
+        }
         let mut bytes = Vec::new();
         squashfs.file(file).reader().read_to_end(&mut bytes).ok()?;
         Some(bytes)
