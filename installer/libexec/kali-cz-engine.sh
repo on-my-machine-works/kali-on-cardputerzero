@@ -1197,7 +1197,11 @@ run_remove_dualboot() {
         wipefs -a "$P3_DEV" >/dev/null 2>&1 || true
     fi
 
-    # Restore Stock config first
+    # Restore Stock config first. This runs from the host OS, so its live boot
+    # files are newer than any snapshot.
+    if [ -d "$BOOT_DIR" ]; then
+        refresh_stock_snapshot "$BOOT_DIR"
+    fi
     if [ -d "$BOOT_DIR" ] && [ -f "$BOOT_DIR/config.stock.txt" ]; then
         run_switch_os stock --boot-dir "$BOOT_DIR"
         rm -rf "$BOOT_DIR/kali" "$BOOT_DIR/config.kali.txt" "$BOOT_DIR/kali-dualboot.state"
