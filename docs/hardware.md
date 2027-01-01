@@ -94,7 +94,7 @@ Set these items in `Menu -> Cardputer HW`:
 | :--- | :--- | :--- |
 | `EXT 5V Rail` | `ON` | Supplies the Cap. It also connects the UART, I2C, and SPI pins to the header. The rail is off after a restart |
 | `14P Cap UART` | `ON` for a serial Cap (GPS), then reboot | Enables `/dev/ttyS0` on `GPIO14`/`GPIO15`. Set it to `OFF` when you do not use it, to save battery |
-| `USB-C OTG Mux` | `Host` | Keeps `GPIO23` and `GPIO26` on the header. `OTG` connects these two pins to the internal USB hub. This setting does not change the USB-C port, which has a [physical switch](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb) |
+| `14P USB Mux` | `GPIO` | Keeps `GPIO23` and `GPIO26` on the header. `USB` connects these two pins to port 4 of the internal USB hub. This setting does not change the USB-C port, which has a [physical switch](usb-and-wireless.md#usb-c-otg-gadget--badusb-cz-usb-gadget--cz-badusb) |
 
 - **M5Stack `LoRa` and `GPS` apps** turn on the 5V rail when they start, and restore it when they close. The GPS app also needs `14P Cap UART`.
 - **LoRa Caps**: the M5Stack `LoRa` app supports the [Cap LoRa-1262](https://docs.m5stack.com/en/cap/Cap_LoRa-1262). It does not support the older [Cap LoRa868](https://docs.m5stack.com/en/cap/Cap_LoRa868), which has GPS but no Grove port. With that Cap, the app shows `0x43 not found`.

@@ -6,7 +6,8 @@
 //!   - `grove_5v_out`     : HY2.0-4P Grove 5V rail (`0` = OFF, `1` = ON)
 //!   - `grove_fun`        : Grove pin mux (`0` = UART on GPIO14/15, `1` = I2C1 on GPIO2/3,
 //!     as M5Stack documents it and as a UART modem on the port confirms)
-//!   - `ext_usb_gpio_fun` : USB-C OTG mux (`0` = Host, `1` = Device/OTG)
+//!   - `ext_usb_gpio_fun` : Header USB mux (`0` = GPIO23/26 on the header, `1` = port 4 of the
+//!     USB hub). It does not change the USB-C port
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -81,9 +82,9 @@ pub mod cz {
                 }
                 Rail::UsbMux => {
                     if on {
-                        "< OTG >"
+                        "< USB >"
                     } else {
-                        "< Host >"
+                        "< GPIO >"
                     }
                 }
             }

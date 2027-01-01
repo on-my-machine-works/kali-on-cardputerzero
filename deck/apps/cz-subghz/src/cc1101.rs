@@ -159,7 +159,7 @@ impl Cc1101Radio {
         let mut session = CapSession::acquire_for("cz-subghz", "cc1101-nfc")?;
         if session.usb_mux_otg() {
             return Err(io::Error::other(
-                "USB-C OTG Mux is OTG (GPIO23/GPIO26 disconnected); switch to Host in Cardputer HW",
+                "14P USB Mux is on USB (GPIO23/GPIO26 disconnected); set it to GPIO in Cardputer HW",
             ));
         }
         session.enable_ext_5v(true)?;

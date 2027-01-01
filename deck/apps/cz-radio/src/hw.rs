@@ -96,7 +96,7 @@ impl HardwareStatus {
     pub fn header_items(&self) -> Vec<Kv> {
         let mux_text = match self.rails.ext_usb_gpio_fun {
             Some(true) => ("USB hub (D+/D-)", Tone::Ok),
-            Some(false) => ("GPIO23/26 (Host)", Tone::Warn),
+            Some(false) => ("GPIO23/26", Tone::Warn),
             None => ("N/A", Tone::Dim),
         };
         let pwr_text = match self.rails.ext_5v_out {
@@ -133,8 +133,8 @@ impl HardwareStatus {
                 HeaderGuidance::CapLocked { .. } | HeaderGuidance::SharedSpi0Active => {
                     "Plug USB-A RTL-SDR or close Cap app"
                 }
-                HeaderGuidance::NeedsUsbMuxAnd5v => "HW menu: USB Mux=OTG, EXT 5V=ON",
-                HeaderGuidance::NeedsUsbMux => "HW menu: set USB Mux=OTG (D+/D-)",
+                HeaderGuidance::NeedsUsbMuxAnd5v => "HW menu: 14P USB Mux=USB, 5V=ON",
+                HeaderGuidance::NeedsUsbMux => "HW menu: set 14P USB Mux=USB",
                 HeaderGuidance::NeedsExt5v => "HW menu: turn EXT 5V=ON",
                 HeaderGuidance::CapUsbRouted => "Power off, seat Cap SDR or use USB-A",
                 HeaderGuidance::HostSysfsAbsent => "Plug in an RTL2832U USB dongle",

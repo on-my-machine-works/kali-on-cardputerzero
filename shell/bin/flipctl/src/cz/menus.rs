@@ -644,7 +644,7 @@ pub static HARDWARE: Menu = Menu {
         Row { label: "EXT 5V Rail", icon: 33, frames: 1, stat: Stat::Rail(cz::Rail::Ext5v), act: Act::Rail(cz::Rail::Ext5v) },
         Row { label: "Grove 5V Out", icon: 33, frames: 1, stat: Stat::Rail(cz::Rail::Grove5v), act: Act::Rail(cz::Rail::Grove5v) },
         Row { label: "Grove Pin Mode", icon: 15, frames: 1, stat: Stat::Rail(cz::Rail::GroveMode), act: Act::Rail(cz::Rail::GroveMode) },
-        Row { label: "USB-C OTG Mux", icon: 37, frames: 1, stat: Stat::Rail(cz::Rail::UsbMux), act: Act::Rail(cz::Rail::UsbMux) },
+        Row { label: "14P USB Mux", icon: 37, frames: 1, stat: Stat::Rail(cz::Rail::UsbMux), act: Act::Rail(cz::Rail::UsbMux) },
         Row { label: "14P Cap UART", icon: 11, frames: 1, stat: Stat::CapUart, act: Act::CapUart },
     ],
 };

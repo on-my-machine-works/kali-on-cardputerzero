@@ -18,7 +18,7 @@
 //! the LCD's SPI bus and load it while the rail is on and POWER_EN is low, so
 //! POWER_EN is never driven low, and it is let go only after the rail is off.
 //! The M5IOE1 `ext_usb_gpio_fun` mux routes the header's P0/P1 to GPIO26/GPIO23
-//! only at `0`: in USB-C device mode (`1`) the Cap has no power at all.
+//! only at `0`. At `1` they go to port 4 of the USB hub, and the Cap has no power at all.
 //!
 //! With the rail on, the Cap's Grove port and the header's I2C pins are on
 //! `i2c-1`, the bus of the keyboard and of the M5IOE1 itself: a fault there
@@ -371,9 +371,9 @@ fn led_on(path: &str) -> Option<bool> {
         .map(|v| v != 0)
 }
 
-/// USB-C in device mode: the Cap's POWER_EN is not routed to GPIO26. A header
+/// The header's P0/P1 go to the USB hub, so the Cap's POWER_EN is not on GPIO26. A header
 /// that was given up is not asked: on a blocked bus that takes seconds.
-pub fn usb_device_mode() -> bool {
+pub fn header_on_usb_hub() -> bool {
     !given_up() && led_on(LED_USB_MUX).unwrap_or(false)
 }
 
@@ -434,7 +434,7 @@ pub fn absent() -> &'static str {
         _ if HELD.get() => "HELD",
         Header::Fault(BusFault::Scl) => "SCL",
         Header::Fault(BusFault::Sda) => "SDA",
-        _ if usb_device_mode() => "USB",
+        _ if header_on_usb_hub() => "USB",
         _ => "NONE",
     }
 }
@@ -1121,7 +1121,7 @@ mod tests {
         assert!(!power_up(&mut None));
         assert_eq!(absent(), "NONE");
         *header() = Header::Fault(BusFault::Sda);
-        assert!(!power_up(&mut None) && !bus_ok(&mut None) && !usb_device_mode());
+        assert!(!power_up(&mut None) && !bus_ok(&mut None) && !header_on_usb_hub());
         assert_eq!(absent(), "SDA");
         *header() = Header::Untouched;
     }

@@ -22,7 +22,7 @@
 //! The bridge runs in a session of its own: czctl freezes the app's process
 //! group with `SIGSTOP`, and a frozen bridge could not take the radio out of
 //! RX. Instead it watches the engine, and while the engine is stopped, or the
-//! Cap has no power (USB-C in device mode), the chip sleeps.
+//! Cap has no power (its pins go to the USB hub), the chip sleeps.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -518,7 +518,7 @@ impl Bridge {
     /// The radio is idle: "IDLE" if a CC1101 answers (asleep), else why
     /// not, so that the panel's SUB pill is grey without a Cap.
     fn write_idle(&mut self) {
-        if cap::usb_device_mode() {
+        if cap::header_on_usb_hub() {
             self.chip = None;
             write_status("USB");
         } else if let Some(c) = self.chip() {
@@ -554,7 +554,7 @@ impl Bridge {
         if self.frozen {
             return;
         }
-        if cap::usb_device_mode() {
+        if cap::header_on_usb_hub() {
             self.no_power = true;
             self.chip = None;
             write_status("USB");
@@ -725,7 +725,7 @@ impl Bridge {
         if self.frozen {
             return;
         }
-        if cap::usb_device_mode() {
+        if cap::header_on_usb_hub() {
             self.no_power = true;
             self.cap = None;
             self.chip = None;
@@ -790,7 +790,7 @@ impl Bridge {
         let rx = self.cap.is_some();
         if (rx || self.no_power) && !self.frozen {
             // the bus first: on a blocked one the mux takes seconds to read
-            let lost = !cap::bus_ok(&mut self._power) || cap::usb_device_mode() || self.lost();
+            let lost = !cap::bus_ok(&mut self._power) || cap::header_on_usb_hub() || self.lost();
             if lost && rx {
                 eprintln!("cz-cap: the Cap lost power");
                 self.cap = None;
@@ -936,7 +936,7 @@ pub fn run_cap_bridge(dir: &Path, engine_pid: i32) -> i32 {
     // needs the Cap's power on too.
     let mut power = None;
     let mut chip = None;
-    if cap::bus_ok(&mut power) && !cap::usb_device_mode() {
+    if cap::bus_ok(&mut power) && !cap::header_on_usb_hub() {
         chip = open_cc1101(&mut power);
         if let Some(c) = &chip {
             c.sleep();

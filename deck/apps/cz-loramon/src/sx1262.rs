@@ -512,7 +512,7 @@ impl Sx1262Radio {
             CapSession::acquire_for("cz-loramon", "lora1262").map_err(|e| e.to_string())?;
         if session.usb_mux_otg() {
             return Err(
-                "USB-C OTG Mux is OTG (GPIO23/GPIO26 disconnected); switch to Host in Cardputer HW"
+                "14P USB Mux is on USB (GPIO23/GPIO26 disconnected); set it to GPIO in Cardputer HW"
                     .into(),
             );
         }

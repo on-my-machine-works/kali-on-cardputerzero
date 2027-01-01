@@ -503,7 +503,7 @@ pub(crate) fn run_probe_in(
     let rails_before = session.rails_before();
     let mut warnings = Vec::new();
     let usb_mux_warning = session.usb_mux_otg().then(|| {
-        "USB-C OTG Mux is OTG (GPIO23/GPIO26 disconnected from 14P header); set Host in Cardputer HW"
+        "14P USB Mux is on USB (GPIO23/GPIO26 disconnected from 14P header); set GPIO in Cardputer HW"
             .to_string()
     });
     if let Some(w) = &usb_mux_warning {

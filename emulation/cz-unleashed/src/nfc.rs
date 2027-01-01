@@ -182,7 +182,7 @@ pub fn ats_fwt_us(ats: &[u8]) -> u64 {
 /// `cap::absent`), before the firmware first uses it. Its identity is read
 /// only: the chip stays off till then.
 fn probe_status() -> bool {
-    let ok = !cap::usb_device_mode()
+    let ok = !cap::header_on_usb_hub()
         && cap::power_up(&mut None)
         && cap::ensure_nfc_spidev()
         && St25::open().is_ok();
@@ -318,7 +318,7 @@ impl NfcBridge {
     }
 
     fn chip(&mut self) -> Option<&mut St25> {
-        if cap::usb_device_mode() {
+        if cap::header_on_usb_hub() {
             self.chip = None;
             self.present = false;
             write_status("USB");
@@ -672,7 +672,7 @@ impl NfcBridge {
         }
         // (the bus first: on a blocked one the mux takes seconds to read)
         if (self.present && cap::given_up())
-            || (self.chip.is_some() && (!cap::bus_ok(&mut None) || cap::usb_device_mode()))
+            || (self.chip.is_some() && (!cap::bus_ok(&mut None) || cap::header_on_usb_hub()))
         {
             eprintln!("cz-cap: the Cap lost power (NFC)");
             self.chip = None;

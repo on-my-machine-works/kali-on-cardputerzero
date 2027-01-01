@@ -71,7 +71,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **`Stealth mode`**: `OFF`, `Stealth`, or `Passive`. Press **OK** to open the list, and **OK** again to use the selected mode. `Esc` or `4` closes the list and changes nothing (see [Stealth, Passive and Web KVM](security.md#stealth-passive-and-web-kvm)).
 - **Cardputer HW (`Menu -> Cardputer HW`)**:
   - Screen and sound: `Audio Volume`, `LCD Backlight`, `LCD Timeout`, and `HDMI Desktop`.
-  - Power rails and ports: `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB OTG Gadget`, `USB-C OTG Mux`, and `14P Cap UART`. For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
+  - Power rails and ports: `EXT 5V Rail`, `Grove 5V Out`, `Grove Pin Mode` (`UART` or `I2C`), `USB OTG Gadget`, `14P USB Mux`, and `14P Cap UART`. For the settings that a Cap needs, see [14-Pin Header and Caps](hardware.md#14-pin-header-and-caps).
 - **Web Browser (`Menu -> Web Browser`)**:
   - Opens [Chawan](terminal.md#pictures-wide-characters-and-the-web-browser) at the `Start Page` or the `Bookmarks`, and selects the `Search Engine`. `Browser Help` opens the help page of Chawan, and `Browser Settings` opens its settings file. If Chawan is not installed, the menu shows `Install Browser`.
 - **Camera (`Menu -> Camera`)**:
@@ -157,7 +157,7 @@ Hold `Esc` to leave the terminal, or to close the `M5 Launcher`, the `M5 Store`,
 
 The device keeps your settings after a restart, and also after you flip the power switch off. These items go back to their default state:
 
-- **Power rails and pins**: `EXT 5V Rail` and `Grove 5V Out` are off. `Grove Pin Mode` is `UART`, and `USB-C OTG Mux` is `Host`.
+- **Power rails and pins**: `EXT 5V Rail` and `Grove 5V Out` are off. `Grove Pin Mode` is `UART`, and `14P USB Mux` is `GPIO`.
 - **`USB OTG Gadget`** is off. To use the Web KVM or VNC over USB-C, turn it on again.
 - **[Net Sharing](sharing.md)** is off. If the profile of a tunneled `Uplink` is on the disk, the device keeps that `Uplink`.
 - **[`Tunnel / VPN`](tunnel.md)** is off, and the profiles in RAM are gone.
