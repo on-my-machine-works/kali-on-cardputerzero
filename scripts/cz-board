@@ -47,7 +47,8 @@ require_root() {
     fi
 }
 
-# Older M5IOE1 firmware has no board ID. It gives the board version as a voltage.
+# Older M5IOE1 firmware has no board ID. It gives the board version as a voltage: 2500 mV for V0.3
+# and 2000 mV for V0.6, both +/- 200 mV.
 find_board() {
     local id="" dev mv
     { read -r id < "$ROOT/proc/cardputerzero_hw_id"; } 2>/dev/null || id=""
@@ -62,8 +63,8 @@ find_board() {
         [[ "$(cat "$dev/name" 2>/dev/null)" == m5ioe1 ]] || continue
         mv="$({ for _ in 1 2 3 4 5; do cat "$dev/in_voltage0_raw"; done | sort -n | sed -n 3p
                 cat "$dev/in_voltage0_scale"; } 2>/dev/null | awk 'NR == 1 {raw = $1} NR == 2 {printf "%d", raw * $1}')" || mv=""
-        if [[ -n "$mv" ]] && (( mv >= 2400 && mv <= 2600 )); then echo v3; return; fi
-        if [[ -n "$mv" ]] && (( mv >= 1900 && mv <= 2100 )); then echo retail; return; fi
+        if [[ -n "$mv" ]] && (( mv >= 2300 && mv <= 2700 )); then echo v3; return; fi
+        if [[ -n "$mv" ]] && (( mv >= 1800 && mv <= 2200 )); then echo retail; return; fi
     done
     echo unknown
 }
@@ -72,6 +73,8 @@ board_name() {
     case "$1" in
         v3) echo "V0.3 (pre-release)" ;;
         retail) echo "V0.6 (retail)" ;;
+        0x0[7-9]) echo "V${1#0x0} (retail)" ;;
+        0x0[aA]) echo "V10 (retail)" ;;
         0x*) echo "unknown ($1)" ;;
         *) echo "unknown" ;;
     esac

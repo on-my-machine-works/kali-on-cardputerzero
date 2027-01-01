@@ -266,14 +266,20 @@ class CzBoardTests(unittest.TestCase):
         self.assertIn("sset Speaker on", self.calls.read_text())
 
     def test_the_voltage_gives_the_version_on_older_firmware(self):
-        for raw, shown in ((3070, "V0.3 (pre-release)"), (2414, "V0.6 (retail)"), (1200, "unknown")):
-            with self.subTest(raw):
+        early, retail = "V0.3 (pre-release)", "V0.6 (retail)"
+        cases = [(3070, "0.814453125", early), (2414, "0.814453125", retail), (1200, "0.814453125", "unknown")]
+        for lowest, highest, shown in ((2300, 2700, early), (1800, 2200, retail)):
+            cases += [(lowest - 1, 1, "unknown"), (lowest, 1, shown), (highest, 1, shown), (highest + 1, 1, "unknown")]
+        # The middle of V7, and a pin that reads nothing
+        cases += [(1500, 1, "unknown"), (0, 1, "unknown")]
+        for raw, scale, shown in cases:
+            with self.subTest(raw=raw, scale=scale):
                 for number, (name, value) in enumerate((("bmi270", 9999), ("m5ioe1", raw))):
                     device = self.root / f"sys/bus/iio/devices/iio:device{number}"
                     device.mkdir(parents=True, exist_ok=True)
                     (device / "name").write_text(f"{name}\n")
                     (device / "in_voltage0_raw").write_text(f"{value}\n")
-                    (device / "in_voltage0_scale").write_text("0.814453125\n")
+                    (device / "in_voltage0_scale").write_text(f"{scale}\n")
                 self.assert_status(Board=shown)
 
     def test_a_new_board_gets_the_retail_settings(self):
@@ -285,7 +291,7 @@ class CzBoardTests(unittest.TestCase):
             (device / name).write_text(f"{value}\n")
         self.assertEqual(self.run_tool("apply"), "")
         self.assertEqual(self.config.read_text(), CONFIG)
-        self.assert_status(Board="unknown (0x07)", Reboot_Pending="no")
+        self.assert_status(Board="V7 (retail)", Reboot_Pending="no")
 
         self.config.write_text(self.expected(NOTE, KEYS, PARTS, AMP))
         self.boot_as(V3_E, V3_MAH)
@@ -300,6 +306,18 @@ class CzBoardTests(unittest.TestCase):
                 self.assert_status(Board="V0.3 (pre-release)")
                 self.run_tool("apply")
                 self.assertEqual(self.config.read_text(), self.expected(NOTE, KEYS, PARTS))
+
+    def test_every_board_id_has_a_name_and_the_right_settings(self):
+        names = {3: "V0.3 (pre-release)", 4: "unknown (0x04)", 5: "unknown (0x05)", 6: "V0.6 (retail)",
+                 7: "V7 (retail)", 8: "V8 (retail)", 9: "V9 (retail)", 10: "V10 (retail)", 11: "unknown (0x0B)"}
+        for number, name in names.items():
+            with self.subTest(number):
+                self.config.write_text(CONFIG)
+                self.id.write_text(f"0x{number:02X}\n")
+                self.assert_status(Board=name)
+                self.run_tool("apply")
+                want = self.expected(NOTE, KEYS, PARTS) if number == 3 else CONFIG
+                self.assertEqual(self.config.read_text(), want)
 
     def test_no_board_version_at_all_changes_nothing(self):
         before = self.expected(NOTE, KEYS, PARTS)
