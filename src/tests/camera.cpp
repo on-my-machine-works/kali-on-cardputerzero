@@ -88,6 +88,18 @@ static void documents()
     assert(empty[5] == 120);
 }
 
+static void no_library()
+{
+    Jpeg jpeg;
+    const std::vector<uint8_t> file(500, 0xff);
+    std::vector<uint8_t> pixels;
+    unsigned w = 0, h = 0;
+    Yuv back;
+    assert(!jpeg.size(file, w, h) && !jpeg.decode(file, 1, pixels, back));
+    assert(!jpeg.encode({file.data(), nullptr, nullptr, 20, 20, 20, 0, 1, 1}, 90,
+                        [](const uint8_t *, std::size_t) { return true; }));
+}
+
 // A JPEG from this encoder holds no block that could name a person, a device or a date.
 static void no_metadata()
 {
@@ -134,6 +146,7 @@ int main()
     drawing();
     focus();
     documents();
+    no_library();
     no_metadata();
     std::puts("[OK] camera image functions");
 }

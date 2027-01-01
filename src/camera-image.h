@@ -160,6 +160,7 @@ public:
     // `take` gets the finished file.
     template <class F> bool encode(const Yuv &p, int quality, F &&take)
     {
+        if (!enc_) return false;
         const uint8_t *planes[3] = {p.y, p.u, p.v};
         const int strides[3] = {static_cast<int>(p.stride), static_cast<int>(p.cstride), static_cast<int>(p.cstride)};
         unsigned char *out = nullptr;
@@ -173,7 +174,7 @@ public:
     bool size(const std::vector<uint8_t> &file, unsigned &w, unsigned &h)
     {
         int jw = 0, jh = 0, samp = 0, space = 0;
-        if (header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || jw <= 0 || jh <= 0) return renew();
+        if (!dec_ || header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || jw <= 0 || jh <= 0) return renew();
         w = jw, h = jh;
         return true;
     }
@@ -182,7 +183,7 @@ public:
     bool decode(const std::vector<uint8_t> &file, unsigned shrink, std::vector<uint8_t> &pixels, Yuv &out)
     {
         int jw = 0, jh = 0, samp = 0, space = 0;
-        if (header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || (space != 1 && space != 2) || samp < 0 || samp > 4 ||
+        if (!dec_ || header_(dec_, file.data(), file.size(), &jw, &jh, &samp, &space) || (space != 1 && space != 2) || samp < 0 || samp > 4 ||
             static_cast<uint64_t>(jw) * jh > MAX_PIXELS)
             return renew();
         static constexpr unsigned SX[] = {0, 1, 1, 0, 0}, SY[] = {0, 0, 1, 0, 1};
@@ -209,6 +210,7 @@ private:
     // After a damaged file, a decoder can refuse every good one.
     bool renew()
     {
+        if (!dec_) return false;
         destroy_(dec_);
         dec_ = init_decompress_();
         return false;
