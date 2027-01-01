@@ -140,6 +140,27 @@ echo "[PASS] a fourth partition is refused"
 detach
 
 make_card
+mkdir "$WORK/lib"
+for f in kali-cz-initrd-ui kali-cz-engine.sh; do install -m 0755 /dev/null "$WORK/lib/$f"; done
+printf '#!/bin/sh\necho "Tools missing on this OS: xz"\nexit 1\n' > "$WORK/lib/kci-init"
+chmod 0755 "$WORK/lib/kci-init"
+stage() {
+    local rc=0
+    mount "${LOOP}p1" "$WORK/mnt"
+    KCI_DISK_OVERRIDE="$LOOP" KCI_BOOT_DIR="$WORK/mnt" KCI_CACHE_DIR="$WORK/cache" KCI_USER_HOME="$WORK" \
+        KCI_ALLOW_LOW_BATTERY=1 KCI_STAGE_METHOD=init KCI_INIT_PATH="$WORK/lib/kci-init" \
+        "$ROOT/libexec/kali-cz-helper" download-and-stage --mode dualboot --no-reboot \
+        --source local --local-xz "$WORK/kali.img.xz" > "$WORK/log" 2>&1 || rc=$?
+    [[ ! -e "$WORK/mnt/kali-install.plan" ]] || fail "a refused host was staged"
+    umount "$WORK/mnt"
+    return "$rc"
+}
+expect_refusal 'Tools missing on this OS: xz' stage
+[[ ! -e "$WORK/cache" ]] || fail "the image was copied before the check"
+echo "[PASS] a host without the staging tools is refused before the download"
+detach
+
+make_card
 head -c 45M /dev/zero | put_boot_file filler
 for action in preflight install_kali; do
     expect_refusal 'Boot partition too full' "$action"

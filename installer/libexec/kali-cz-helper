@@ -641,6 +641,15 @@ preflight_dualboot() {
         emit_err "$(tail -n 1 <<< "${out:-Dual-Boot preflight check failed}")"
 }
 
+preflight_init_stage() {
+    local dir out
+    dir="$(dirname "$KCI_INIT_PATH")"
+    [[ -x "$KCI_INIT_PATH" ]] || emit_err "Staging boot program missing: $KCI_INIT_PATH"
+    [[ -x "$dir/kali-cz-initrd-ui" && -x "$dir/kali-cz-engine.sh" ]] ||
+        emit_err "Installer files missing next to $KCI_INIT_PATH"
+    out="$("$KCI_INIT_PATH" --check 2>&1)" || emit_err "${out:-Staging boot check failed}"
+}
+
 cmd_download_and_stage() {
     require_root
     local mode="" stock_mb=0 source_kind="online" local_xz="" no_reboot=0
@@ -665,6 +674,11 @@ cmd_download_and_stage() {
     [[ -b "$disk" && -b "$p1" && -b "$p2" ]] || emit_err "Root SD block device ($disk) not found"
     if [[ "$mode" == "dualboot" ]]; then
         preflight_dualboot --disk "$disk"
+    fi
+    local stage_method
+    stage_method="$(pick_stage_method)"
+    if [[ "$stage_method" == "init" ]]; then
+        preflight_init_stage
     fi
 
     local pre_disk_bytes pre_disk_mb root_src root_bname ext4_errs=0 used_inodes=0
@@ -979,8 +993,6 @@ PY
 
     [[ -d "$BOOT_DIR" && -w "$BOOT_DIR" ]] || emit_err "Boot partition $BOOT_DIR is not mounted writable"
 
-    local stage_method
-    stage_method="$(pick_stage_method)"
     emit_log "Staging boot: ${stage_method}"
 
     if [[ "$stage_method" == "initramfs" ]]; then
@@ -1033,9 +1045,6 @@ PY
         trap - EXIT
     else
         emit_prog 92 "Preparing staging boot" "No initramfs on this OS: using kci-init..."
-        [[ -x "$KCI_INIT_PATH" ]] || emit_err "Staging boot program missing: $KCI_INIT_PATH"
-        [[ -x "$(dirname "$KCI_INIT_PATH")/kali-cz-initrd-ui" && -x "$(dirname "$KCI_INIT_PATH")/kali-cz-engine.sh" ]] ||
-            emit_err "Installer files missing next to $KCI_INIT_PATH"
         rm -f "$BOOT_DIR/initramfs-kali-installer" "$BOOT_DIR/initramfs-kali-installer.tmp"
     fi
 
