@@ -1520,7 +1520,6 @@ dependencies = [
 name = "flipctl-app"
 version = "0.1.0"
 dependencies = [
- "flipper-tokens",
  "flipper-ui",
  "i-slint-common",
  "slint",

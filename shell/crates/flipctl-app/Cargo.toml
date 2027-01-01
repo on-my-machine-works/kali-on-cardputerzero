@@ -41,9 +41,6 @@ features = ["compat-1-2", "renderer-software", "std"]
 version = "=1.17.1"
 features = ["fontconfig-dlopen"]
 
-[build-dependencies]
-flipper-tokens = { path = "../flipper-tokens" }
-
 # Keeps the parts that only apps use in the checks of this workspace.
 [dev-dependencies]
 flipctl-app = { path = ".", features = ["build", "device", "render"] }
