@@ -201,6 +201,24 @@ fn a_huge_manifest_is_not_read() {
     assert_eq!(bundle::read(&file, &[]), Err(bundle::Skip::NotOurs));
 }
 
+/// The block size decides how much memory the squashfs reader reserves.
+#[test]
+fn a_bundle_with_a_bad_block_size_is_not_opened() {
+    let root = apps_folder("blocks");
+    let file = root.join("x.AppImage");
+    bundle_with(&file, &[("app.toml", b"name = \"X\"\nwayland = \"./AppRun\"\n")], None);
+    let mut image = std::fs::read(&file).unwrap();
+    for (block, log) in [(1u32, 0u16), (2 << 20, 21)] {
+        image[64 + 12..64 + 16].copy_from_slice(&block.to_le_bytes());
+        image[64 + 22..64 + 24].copy_from_slice(&log.to_le_bytes());
+        std::fs::write(&file, &image).unwrap();
+        let Err(bundle::Skip::Unreadable(why)) = bundle::read(&file, &[]) else {
+            panic!("{block}")
+        };
+        assert!(why.contains("block size"), "{block}: {why}");
+    }
+}
+
 /// A stock AppImage has no manifest and is not listed; nor is a file that only has
 /// the extension. Both are remembered so the folder is not reopened every visit.
 #[test]

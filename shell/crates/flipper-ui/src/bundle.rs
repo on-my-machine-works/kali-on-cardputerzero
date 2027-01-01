@@ -361,6 +361,9 @@ mod imp {
             return Err(Skip::NotAppImage);
         }
         let offset = squashfs_offset(&header, &mut file).ok_or(Skip::NotAppImage)?;
+        if !can_reserve_blocks(&mut file, offset) {
+            return Err(Skip::Unreadable("bad block size, or too little memory".into()));
+        }
         let squashfs = FilesystemReader::from_reader_with_offset(BufReader::new(file), offset)
             .map_err(|e| unreadable(&e))?;
 
@@ -416,6 +419,26 @@ mod imp {
             }
         }
         (end > 0).then_some(end)
+    }
+
+    /// Whether there is memory for the longest block list that backhand would believe.
+    ///
+    /// It reserves four bytes for each block of a file before it reads the list, takes any
+    /// file size below 2 TiB, and a reservation that fails ends the whole process.
+    fn can_reserve_blocks(file: &mut (impl Read + Seek), offset: u64) -> bool {
+        let mut start = [0u8; 16];
+        if file.seek(SeekFrom::Start(offset)).is_err() || file.read_exact(&mut start).is_err() {
+            return false;
+        }
+        let block = u32::from_le_bytes([start[12], start[13], start[14], start[15]]) as usize;
+        let mut list = Vec::<u8>::new();
+        // The sizes that squashfs allows.
+        let ok = block.is_power_of_two()
+            && (4 << 10..=1 << 20).contains(&block)
+            && list.try_reserve_exact((1 << 43) / block).is_ok();
+        // The compiler may not take the reservation away.
+        std::hint::black_box(&list);
+        ok
     }
 
     /// The bytes of a file at the root of the image.
