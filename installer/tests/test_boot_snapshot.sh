@@ -39,4 +39,9 @@ printf '%s ro init=/usr/lib/kali-cyberdeck-installer/kci-init kali_cz_install=1\
 [[ "$(cat "$fw/config.stock.txt")" == "$host_cfg" ]] || fail "snapshot-stock saved a staging config.txt"
 [[ "$(cat "$fw/cmdline.stock.txt")" == "$host_cmd" ]] || fail "snapshot-stock saved a staging cmdline.txt"
 
+helper="$(dirname "$engine")/kali-cz-helper"
+eval "$(sed -n '/^staging_cmdline_base() {/,/^}/p' "$helper")"
+got="$(staging_cmdline_base 'console=tty1 root=PARTUUID=1234abcd-02 rw rootwait init=/usr/lib/raspberrypi-sys-mods/firstboot quiet *')"
+[[ "$got" == 'console=tty1 root=PARTUUID=1234abcd-02 rootwait quiet *' ]] || fail "staging cmdline base: $got"
+
 echo '[PASS] Stock boot snapshot follows host edits and skips Kali and staging files'

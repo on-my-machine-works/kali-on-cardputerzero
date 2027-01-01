@@ -600,6 +600,41 @@ record_install_epoch() {
     fi
 }
 
+KCI_INIT_PATH="${KCI_INIT_PATH:-/usr/lib/kali-cyberdeck-installer/kci-init}"
+
+# initramfs: build a one-shot RAMdisk with mkinitramfs (Stock OS).
+# init: boot the host kernel with init=kci-init (hosts with no initramfs).
+pick_stage_method() {
+    case "${KCI_STAGE_METHOD:-auto}" in
+        initramfs|init)
+            printf '%s\n' "$KCI_STAGE_METHOD"
+            ;;
+        auto)
+            if command -v mkinitramfs >/dev/null 2>&1 && [[ -d /etc/initramfs-tools ]]; then
+                printf 'initramfs\n'
+            else
+                printf 'init\n'
+            fi
+            ;;
+        *)
+            emit_err "Invalid KCI_STAGE_METHOD: ${KCI_STAGE_METHOD}"
+            ;;
+    esac
+}
+
+# The init= staging boot sets these itself.
+staging_cmdline_base() {
+    local tok toks=() out=()
+    read -r -a toks <<< "$1"
+    for tok in "${toks[@]}"; do
+        case "$tok" in
+            init=*|ro|rw) ;;
+            *) out+=("$tok") ;;
+        esac
+    done
+    printf '%s' "${out[*]}"
+}
+
 cmd_download_and_stage() {
     require_root
     local mode="" stock_mb=0 source_kind="online" local_xz="" no_reboot=0
@@ -930,54 +965,67 @@ PY
         fi
     fi
 
-    # Build one-shot RAMdisk installer without permanently altering /etc/initramfs-tools
-    emit_prog 88 "Building RAMdisk installer" "Packing LCD UI + partition tools..."
     [[ -d "$BOOT_DIR" && -w "$BOOT_DIR" ]] || emit_err "Boot partition $BOOT_DIR is not mounted writable"
 
-    local kver hook_dst premount_dst
-    kver="$(uname -r)"
-    hook_dst="/etc/initramfs-tools/hooks/zz-kali-cz-installer"
-    premount_dst="/etc/initramfs-tools/scripts/local-premount/zz-kali-cz-installer"
+    local stage_method
+    stage_method="$(pick_stage_method)"
+    emit_log "Staging boot: ${stage_method}"
 
-    cleanup_hooks() {
-        rm -f "$hook_dst" "$premount_dst"
-    }
-    trap cleanup_hooks EXIT
+    if [[ "$stage_method" == "initramfs" ]]; then
+        # Build one-shot RAMdisk installer without permanently altering /etc/initramfs-tools
+        emit_prog 88 "Building RAMdisk installer" "Packing LCD UI + partition tools..."
 
-    install -m 0755 "$SELF_DIR/initramfs-hook" "$hook_dst"
-    install -m 0755 "$SELF_DIR/initramfs-local-premount" "$premount_dst"
-    LAST_STDERR_FILE="$(mktemp /tmp/kci-mkinitrd-err.XXXXXX)"
-    # Always rebuild from the installed package, even when retrying a staged boot.
-    rm -f "$BOOT_DIR/initramfs-kali-installer.tmp"
-    mkinitramfs -o "$BOOT_DIR/initramfs-kali-installer.tmp" "$kver" >/dev/null 2>"$LAST_STDERR_FILE" &
-    local mk_pid=$!
-    local mk_sec=0
-    while kill -0 "$mk_pid" 2>/dev/null; do
-        sleep 1
-        mk_sec=$(( mk_sec + 1 ))
-        local mk_pct=$(( 88 + (mk_sec < 7 ? mk_sec : 7) ))
-        emit_prog "$mk_pct" "Building RAMdisk installer" \
-            "Packing LCD UI & partition tools... (${mk_sec}s)"
-    done
-    local mk_rc=0
-    set +e
-    wait "$mk_pid"
-    mk_rc=$?
-    set -e
-    if (( mk_rc != 0 )); then
-        local mk_err=""
-        if [[ -s "$LAST_STDERR_FILE" ]]; then
-            mk_err="$(tail -n 2 "$LAST_STDERR_FILE" | tr '\t\r\n' '   ')"
+        local kver hook_dst premount_dst
+        kver="$(uname -r)"
+        hook_dst="/etc/initramfs-tools/hooks/zz-kali-cz-installer"
+        premount_dst="/etc/initramfs-tools/scripts/local-premount/zz-kali-cz-installer"
+
+        cleanup_hooks() {
+            rm -f "$hook_dst" "$premount_dst"
+        }
+        trap cleanup_hooks EXIT
+
+        install -m 0755 "$SELF_DIR/initramfs-hook" "$hook_dst"
+        install -m 0755 "$SELF_DIR/initramfs-local-premount" "$premount_dst"
+        LAST_STDERR_FILE="$(mktemp /tmp/kci-mkinitrd-err.XXXXXX)"
+        # Always rebuild from the installed package, even when retrying a staged boot.
+        rm -f "$BOOT_DIR/initramfs-kali-installer.tmp"
+        mkinitramfs -o "$BOOT_DIR/initramfs-kali-installer.tmp" "$kver" >/dev/null 2>"$LAST_STDERR_FILE" &
+        local mk_pid=$!
+        local mk_sec=0
+        while kill -0 "$mk_pid" 2>/dev/null; do
+            sleep 1
+            mk_sec=$(( mk_sec + 1 ))
+            local mk_pct=$(( 88 + (mk_sec < 7 ? mk_sec : 7) ))
+            emit_prog "$mk_pct" "Building RAMdisk installer" \
+                "Packing LCD UI & partition tools... (${mk_sec}s)"
+        done
+        local mk_rc=0
+        set +e
+        wait "$mk_pid"
+        mk_rc=$?
+        set -e
+        if (( mk_rc != 0 )); then
+            local mk_err=""
+            if [[ -s "$LAST_STDERR_FILE" ]]; then
+                mk_err="$(tail -n 2 "$LAST_STDERR_FILE" | tr '\t\r\n' '   ')"
+            fi
+            cleanup_hooks
+            emit_err "mkinitramfs failed (rc=${mk_rc}): ${mk_err:-unable to build staging RAMdisk}"
         fi
+        cleanup_helper_tmp
+        [[ -s "$BOOT_DIR/initramfs-kali-installer.tmp" ]] || emit_err "Empty staging RAMdisk"
+        mv -f "$BOOT_DIR/initramfs-kali-installer.tmp" "$BOOT_DIR/initramfs-kali-installer"
+        emit_log "Built RAMdisk initramfs (kernel ${kver}, ${mk_sec}s)"
         cleanup_hooks
-        emit_err "mkinitramfs failed (rc=${mk_rc}): ${mk_err:-unable to build staging RAMdisk}"
+        trap - EXIT
+    else
+        emit_prog 92 "Preparing staging boot" "No initramfs on this OS: using kci-init..."
+        [[ -x "$KCI_INIT_PATH" ]] || emit_err "Staging boot program missing: $KCI_INIT_PATH"
+        [[ -x "$(dirname "$KCI_INIT_PATH")/kali-cz-initrd-ui" && -x "$(dirname "$KCI_INIT_PATH")/kali-cz-engine.sh" ]] ||
+            emit_err "Installer files missing next to $KCI_INIT_PATH"
+        rm -f "$BOOT_DIR/initramfs-kali-installer" "$BOOT_DIR/initramfs-kali-installer.tmp"
     fi
-    cleanup_helper_tmp
-    [[ -s "$BOOT_DIR/initramfs-kali-installer.tmp" ]] || emit_err "Empty staging RAMdisk"
-    mv -f "$BOOT_DIR/initramfs-kali-installer.tmp" "$BOOT_DIR/initramfs-kali-installer"
-    emit_log "Built RAMdisk initramfs (kernel ${kver}, ${mk_sec}s)"
-    cleanup_hooks
-    trap - EXIT
 
     emit_prog 96 "Activating next-boot stage" "Saving Stock boot backup & plan..."
     "$ENGINE_SH" snapshot-stock --boot-dir "$BOOT_DIR" ||
@@ -993,27 +1041,39 @@ INSTALL_XZ_REL="/${xz_rel}"
 INSTALL_SHA256="${expected_sha}"
 INSTALL_STOCK_MB="${stock_mb}"
 INSTALL_TAG="${rel_tag}"
+INSTALL_STAGE="${stage_method}"
 EOF
     record_install_epoch "$BOOT_DIR/kali-install.plan"
 
-    {
-        grep -v -E '^[[:space:]]*(auto_initramfs=|initramfs )' "$BOOT_DIR/config.stock.txt" || true
-        echo ""
-        echo "[all]"
-        echo "auto_initramfs=0"
-        echo "initramfs initramfs-kali-installer followkernel"
-    } > "$BOOT_DIR/config.txt.tmp"
-
     local base_cmd
     base_cmd="$(tr -d '\r\n' < "$BOOT_DIR/cmdline.stock.txt" | sed 's/[[:space:]]*kali_cz_install=1//g')"
-    printf '%s kali_cz_install=1\n' "$base_cmd" > "$BOOT_DIR/cmdline.txt.tmp"
+    if [[ "$stage_method" == "initramfs" ]]; then
+        {
+            grep -v -E '^[[:space:]]*(auto_initramfs=|initramfs )' "$BOOT_DIR/config.stock.txt" || true
+            echo ""
+            echo "[all]"
+            echo "auto_initramfs=0"
+            echo "initramfs initramfs-kali-installer followkernel"
+        } > "$BOOT_DIR/config.txt.tmp"
+        printf '%s kali_cz_install=1\n' "$base_cmd" > "$BOOT_DIR/cmdline.txt.tmp"
+    else
+        # config.txt stays the host's own. Mount the host root read-only and
+        # replace any init= of the host's, since cmdline.stock.txt restores it.
+        cp -f "$BOOT_DIR/config.stock.txt" "$BOOT_DIR/config.txt.tmp"
+        printf '%s ro init=%s kali_cz_install=1\n' "$(staging_cmdline_base "$base_cmd")" "$KCI_INIT_PATH" \
+            > "$BOOT_DIR/cmdline.txt.tmp"
+    fi
 
     sync
     mv -f "$BOOT_DIR/config.txt.tmp" "$BOOT_DIR/config.txt"
     mv -f "$BOOT_DIR/cmdline.txt.tmp" "$BOOT_DIR/cmdline.txt"
     sync
 
-    printf 'DONE\t100\tStaged! Rebooting to RAMdisk...\n'
+    if [[ "$stage_method" == "initramfs" ]]; then
+        printf 'DONE\t100\tStaged! Rebooting to RAMdisk...\n'
+    else
+        printf 'DONE\t100\tStaged! Rebooting to staging boot...\n'
+    fi
     if (( no_reboot == 0 )); then
         nohup sh -c 'sleep 1; systemctl reboot 2>/dev/null || reboot' </dev/null >/dev/null 2>&1 &
     fi
