@@ -334,14 +334,19 @@ mod imp {
     fn parse(src: &str, path: &Path, group: &[String], dir: &Path, key: &str) -> Option<AppEntry> {
         let fallback =
             path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        app::parse_manifest(
+        let mut app = app::parse_manifest(
             src,
             fallback,
             group,
             dir.to_path_buf(),
             path.to_path_buf(),
             key.to_string(),
-        )
+        )?;
+        // The icon is a file at the root of the image, so nothing outside `dir`.
+        if Path::new(&app.icon).file_name() != Some(app.icon.as_ref()) {
+            app.icon.clear();
+        }
+        Some(app)
     }
 
     /// Open the file, find the squashfs, and take the manifest and the icon out of it.

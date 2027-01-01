@@ -173,6 +173,22 @@ fn the_dir_icon_stands_in_for_a_missing_icon_key() {
     assert_eq!(std::fs::read(apps[0].icon_path().unwrap()).unwrap(), b"tick");
 }
 
+/// A manifest cannot name a file outside the image, also not when it is read again.
+#[test]
+fn an_icon_path_does_not_leave_the_bundle() {
+    let root = apps_folder("icon-path");
+    let secret = root.join("secret.png");
+    std::fs::write(&secret, b"secret").unwrap();
+    let up = format!("{}{}", "../".repeat(32), secret.display());
+    for icon in [secret.to_str().unwrap(), &up] {
+        let manifest = format!("name = \"X\"\nwayland = \"./AppRun\"\nicon = \"{icon}\"\n");
+        bundle_with(&root.join("x.AppImage"), &[("app.toml", manifest.as_bytes())], None);
+        for _ in 0..2 {
+            assert_eq!(bundle::discover(&root)[0].icon_path(), None, "{icon}");
+        }
+    }
+}
+
 /// A stock AppImage has no manifest and is not listed; nor is a file that only has
 /// the extension. Both are remembered so the folder is not reopened every visit.
 #[test]
