@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 
 using namespace cam;
@@ -31,6 +32,9 @@ static void windows()
     assert(all.x == 0 && all.y == 0 && all.w == 3280 && all.h == 2464);
     const Rect corner = window(3280, 2464, 188, 141, true, 0, 99999);
     assert(corner.x == 0 && corner.y == 2464 - 141 && corner.w == 188 && corner.h == 141);
+    constexpr int LOW = std::numeric_limits<int>::min();
+    const Rect far = window(3280, 2464, 188, 141, true, LOW, LOW);
+    assert(far.x == 0 && far.y == 0 && far.w == 188 && far.h == 141);
     const Rect small = window(100, 80, 188, 141, true, 50, 40);
     assert(small.x == 0 && small.y == 0 && small.w == 100 && small.h == 80);
 }

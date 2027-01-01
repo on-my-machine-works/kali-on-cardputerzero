@@ -28,6 +28,8 @@ inline Rect window(unsigned w, unsigned h, unsigned dw, unsigned dh, bool actual
 {
     if (!actual) return {0, 0, w, h};
     const unsigned rw = std::min(w, dw), rh = std::min(h, dh);
+    cx = std::clamp(cx, 0, static_cast<int>(w));
+    cy = std::clamp(cy, 0, static_cast<int>(h));
     return {std::clamp(cx - static_cast<int>(rw / 2), 0, static_cast<int>(w - rw)),
             std::clamp(cy - static_cast<int>(rh / 2), 0, static_cast<int>(h - rh)), rw, rh};
 }
