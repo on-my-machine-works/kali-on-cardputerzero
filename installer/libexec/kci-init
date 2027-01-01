@@ -1,0 +1,282 @@
+#!/bin/sh
+# kci-init: staging boot for host OSes that boot without an initramfs.
+#
+# kali-cz-helper appends this to the host's cmdline.txt:
+#     ro init=/usr/lib/kali-cyberdeck-installer/kci-init kali_cz_install=1
+# The host's own kernel then mounts the host root (p2) read-only and runs this
+# script as PID 1.
+#
+# Stage 1 runs from p2, copies the tools into a tmpfs and pivots into it.
+# Stage 2 may only use those copies. It unmounts p2 and runs
+# initramfs-local-premount, the same runner the RAMdisk uses.
+#
+# Any failure before the runner starts restores the host's boot files on p1 and
+# reboots.
+
+LIBDIR=/usr/lib/kali-cyberdeck-installer
+NEWROOT=/run
+OLDROOT=/oldroot
+TARGET_DISK="${KCI_TARGET_DISK:-/dev/mmcblk0}"
+# Loop tests only (tests/test_kci_init.sh): the test kernel may lack vfat, its
+# /proc/cmdline has no kali_cz_install=1, and a reboot would end the test VM.
+P1_FSTYPE="${KCI_P1_FSTYPE:-vfat}"
+CMDLINE_FILE="${KCI_CMDLINE_FILE:-/proc/cmdline}"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+# Tools the engine and the runner call, as listed in initramfs-hook, plus the
+# ones the runner needs that initramfs-tools provides itself.
+KCI_TOOLS="sh sfdisk blockdev blkid wipefs partx partprobe \
+e2fsck resize2fs dumpe2fs tune2fs \
+xz sha256sum od awk sed grep head tail cut tr wc dd \
+cp mv rm rmdir mkdir mktemp chmod chown basename dirname ln ls mknod \
+cat sleep mount umount sync reboot"
+
+# Same list and order as initramfs-local-premount: gpio_forwarder before
+# spi_bcm2835 and m5ioe1 before pwm_bl_m5stack avoid -EPROBE_DEFER.
+KCI_MODULES="vfat fat nls_cp437 nls_iso8859-1 nls_ascii ext4 crc16 mbcache jbd2 \
+i2c_bcm2835 i2c_mux i2c_mux_pinctrl regmap_i2c \
+industrialio kfifo_buf industrialio_triggered_buffer \
+m5ioe1 py32ioexp backlight pwm_bl_m5stack \
+gpio_forwarder spi_bcm2835 \
+bq27xxx_battery bq27xxx_battery_i2c m5_bq27xxx_battery m5_bq27xxx_battery_i2c \
+drm drm_kms_helper drm_dma_helper drm_client_lib \
+drm_mipi_dbi panel_mipi_dbi_m \
+matrix_keymap tca8418_keypad tca8418_keypad_m5stack"
+
+kci_log() {
+    if [ -w /dev/kmsg ]; then
+        echo "kci-init: $*" > /dev/kmsg 2>/dev/null || true
+    fi
+    echo "kci-init: $*" >&2
+}
+
+is_mounted() {
+    awk -v mp="$1" '$2 == mp { found=1 } END { exit !found }' /proc/mounts 2>/dev/null
+}
+
+mount_api_fs() {
+    [ -r /proc/self/mountinfo ] || mount -t proc -o nosuid,nodev,noexec proc /proc
+    is_mounted /sys || mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+    is_mounted /dev || mount -t devtmpfs -o mode=0755,nosuid devtmpfs /dev
+}
+
+final_reboot() {
+    sync
+    if [ "${KCI_TEST_NO_REBOOT:-0}" = 1 ]; then
+        kci_log "test mode: reboot skipped"
+        exit 0
+    fi
+    reboot -f 2>/dev/null || true
+    echo b > /proc/sysrq-trigger 2>/dev/null || true
+    # PID 1 must never exit, or the kernel panics.
+    while :; do sleep 60; done
+}
+
+wait_for_p1() {
+    i=0
+    while [ "$i" -lt 16 ]; do
+        [ -b "${TARGET_DISK}p1" ] && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    [ -b "${TARGET_DISK}p1" ]
+}
+
+restore_host_boot() {
+    rb_mnt="$1"
+    wait_for_p1 || { kci_log "no ${TARGET_DISK}p1 to restore"; return 1; }
+    mkdir -p "$rb_mnt" 2>/dev/null || true
+    mount -t "$P1_FSTYPE" "${TARGET_DISK}p1" "$rb_mnt" || { kci_log "cannot mount ${TARGET_DISK}p1"; return 1; }
+    if [ -f "$rb_mnt/config.stock.txt" ]; then
+        cp -f "$rb_mnt/config.stock.txt" "$rb_mnt/config.txt.tmp" &&
+            mv -f "$rb_mnt/config.txt.tmp" "$rb_mnt/config.txt"
+    fi
+    if [ -f "$rb_mnt/cmdline.stock.txt" ]; then
+        cp -f "$rb_mnt/cmdline.stock.txt" "$rb_mnt/cmdline.txt.tmp" &&
+            mv -f "$rb_mnt/cmdline.txt.tmp" "$rb_mnt/cmdline.txt"
+    fi
+    rm -f "$rb_mnt/kali-install.plan"
+    sync
+    umount "$rb_mnt" 2>/dev/null || true
+}
+
+fail_to_host() {
+    kci_log "$1; restoring the host boot files and rebooting"
+    restore_host_boot "$2"
+    final_reboot
+}
+
+# Ask the dynamic loader first: ldd is a bash script on Debian.
+list_libs() {
+    ll_loader=""
+    for cand in /lib/ld-linux-aarch64.so.1 /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-armhf.so.3; do
+        if [ -x "$cand" ]; then
+            ll_loader="$cand"
+            break
+        fi
+    done
+    if [ -n "$ll_loader" ]; then
+        "$ll_loader" --list "$1" 2>/dev/null
+    elif command -v ldd >/dev/null 2>&1; then
+        ldd "$1" 2>/dev/null
+    fi | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }'
+}
+
+copy_file() {
+    cf_dst="${2:-$1}"
+    mkdir -p "$NEWROOT${cf_dst%/*}" && cp -Lf "$1" "$NEWROOT$cf_dst"
+}
+
+copy_exec() {
+    copy_file "$1" "${2:-$1}" || return 1
+    for ce_lib in $(list_libs "$1"); do
+        # The loader prints a note, not a path, for a static binary.
+        [ -f "$ce_lib" ] || continue
+        [ -e "$NEWROOT$ce_lib" ] || copy_file "$ce_lib" || return 1
+    done
+}
+
+build_newroot() {
+    mount -t tmpfs -o mode=0755 kci-root "$NEWROOT" || return 1
+    mkdir -p "$NEWROOT/usr/bin" "$NEWROOT/usr/sbin" "$NEWROOT/usr/lib" \
+             "$NEWROOT/proc" "$NEWROOT/sys" "$NEWROOT/dev" "$NEWROOT/tmp" \
+             "$NEWROOT/run" "$NEWROOT/etc" "$NEWROOT$OLDROOT" "$NEWROOT$LIBDIR" || return 1
+    chmod 1777 "$NEWROOT/tmp"
+    # Keep the host's merged-/usr symlinks so library paths resolve the same way.
+    for d in bin sbin lib lib64; do
+        if [ -L "/$d" ]; then
+            ln -s "$(readlink "/$d")" "$NEWROOT/$d" || return 1
+            t="$(readlink "/$d")"
+            case "$t" in
+                /*) mkdir -p "$NEWROOT$t" ;;
+                *)  mkdir -p "$NEWROOT/$t" ;;
+            esac
+        elif [ -d "/$d" ]; then
+            mkdir -p "$NEWROOT/$d"
+        fi
+    done
+
+    for tool in $KCI_TOOLS; do
+        tool_path="$(command -v "$tool" 2>/dev/null || true)"
+        case "$tool_path" in
+            /*) copy_exec "$tool_path" || { kci_log "cannot copy $tool_path"; return 1; } ;;
+            *)
+                # partprobe is optional: the engine falls back to partx.
+                [ "$tool" = partprobe ] && continue
+                kci_log "tool not found on host: $tool"
+                return 1
+                ;;
+        esac
+    done
+    # /bin/sh must exist for the runner's and the engine's shebangs.
+    [ -e "$NEWROOT/bin/sh" ] || copy_exec "$(command -v sh)" /bin/sh || return 1
+
+    # A private date, as initramfs-hook does, so a BusyBox date cannot shadow it.
+    copy_exec "$(command -v date)" "$LIBDIR/date" || return 1
+    copy_exec "$LIBDIR/kali-cz-initrd-ui" || return 1
+    copy_file "$LIBDIR/kali-cz-engine.sh" || return 1
+    copy_file "$LIBDIR/initramfs-local-premount" || return 1
+    copy_file "$LIBDIR/kci-init" || return 1
+    chmod 0755 "$NEWROOT$LIBDIR/kali-cz-engine.sh" "$NEWROOT$LIBDIR/initramfs-local-premount" \
+               "$NEWROOT$LIBDIR/kci-init"
+
+    for fw in /lib/firmware/cardputerzero,st7789v_lcd.bin /usr/lib/firmware/cardputerzero,st7789v_lcd.bin; do
+        if [ -r "$fw" ]; then
+            copy_file "$fw" /usr/lib/firmware/cardputerzero,st7789v_lcd.bin || true
+            break
+        fi
+    done
+    : > "$NEWROOT/etc/fstab"
+}
+
+load_modules() {
+    for mod in $KCI_MODULES; do
+        modprobe -q "$mod" 2>/dev/null || true
+    done
+    # Only fall back to upstream panel_mipi_dbi if M5Stack panel_mipi_dbi_m is
+    # absent: both register the SPI driver name panel-mipi-dbi-spi.
+    if ! [ -d /sys/module/panel_mipi_dbi_m ]; then
+        modprobe -q panel_mipi_dbi 2>/dev/null || true
+    fi
+    # Give the panel time to probe and load its firmware from p2 before p2 goes.
+    d_try=0
+    while [ "$d_try" -lt 12 ]; do
+        for sys_card in /sys/class/drm/card[0-9]; do
+            [ -r "$sys_card/dev" ] && return 0
+        done
+        sleep 1
+        d_try=$((d_try + 1))
+    done
+    kci_log "no DRM panel after 12 s; continuing without it"
+}
+
+plan_present() {
+    pp_mnt="$1"
+    wait_for_p1 || return 1
+    mkdir -p "$pp_mnt" 2>/dev/null || true
+    mount -t "$P1_FSTYPE" -o ro "${TARGET_DISK}p1" "$pp_mnt" 2>/dev/null || return 1
+    pp_rc=1
+    [ -f "$pp_mnt/kali-install.plan" ] && pp_rc=0
+    umount "$pp_mnt" 2>/dev/null || true
+    return "$pp_rc"
+}
+
+# Hand over to the host's own init. exec only returns if it fails, and PID 1
+# must not exit, so reboot then.
+boot_host_init() {
+    for hi in /sbin/init /lib/systemd/systemd /usr/lib/systemd/systemd; do
+        [ -x "$hi" ] && exec "$hi" "$@"
+    done
+    kci_log "no init found on the host root"
+    final_reboot
+}
+
+stage1() {
+    mount_api_fs
+    if ! grep -q 'kali_cz_install=1' "$CMDLINE_FILE" 2>/dev/null; then
+        boot_host_init "$@"
+    fi
+    kci_log "staging boot from the host kernel $(cat /proc/sys/kernel/osrelease 2>/dev/null)"
+    mount -o remount,ro / 2>/dev/null || true
+
+    if ! plan_present /boot/firmware; then
+        kci_log "no kali-install.plan on p1; booting the host"
+        restore_host_boot /boot/firmware
+        boot_host_init "$@"
+    fi
+
+    load_modules
+    build_newroot || fail_to_host "could not build the staging root" /boot/firmware
+
+    cd "$NEWROOT" || fail_to_host "cannot enter $NEWROOT" /boot/firmware
+    pivot_root . ".$OLDROOT" || { cd / ; fail_to_host "pivot_root failed" /boot/firmware; }
+    cd / || true
+    # Replace this shell with the copy in the tmpfs, so nothing runs from p2.
+    exec /bin/sh "$LIBDIR/kci-init" --stage2
+}
+
+stage2() {
+    for m in proc sys dev; do
+        mount --move "$OLDROOT/$m" "/$m" 2>/dev/null || mount_api_fs
+    done
+    if ! umount "$OLDROOT"; then
+        kci_log "cannot unmount the host root at $OLDROOT"
+        cat /proc/mounts >&2 2>/dev/null || true
+        fail_to_host "host root still mounted" /run/kci-p1
+    fi
+    rmdir "$OLDROOT" 2>/dev/null || true
+    kci_log "host root unmounted; starting the installer"
+
+    # The runner reboots at the end, success or not.
+    /bin/sh "$LIBDIR/initramfs-local-premount"
+    kci_log "installer runner returned rc=$?"
+    final_reboot
+}
+
+case "${1:-}" in
+    --stage2) stage2 ;;
+    *)        stage1 "$@" ;;
+esac
+final_reboot

@@ -45,6 +45,7 @@ check: deb
 test: check
 	./tests/test_offline_shrink.sh
 	./tests/test_engine_loop.sh
+	./tests/test_kci_init.sh
 
 clean:
 	rm -rf $(BINS) build dist *.ppm

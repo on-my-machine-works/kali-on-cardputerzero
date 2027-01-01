@@ -41,6 +41,7 @@ install -m 0755 "$ROOT/libexec/kali-cz-helper"       "$STAGE/usr/lib/$PKG/kali-c
 install -m 0755 "$ROOT/libexec/kali-cz-engine.sh"    "$STAGE/usr/lib/$PKG/kali-cz-engine.sh"
 install -m 0755 "$ROOT/libexec/initramfs-hook"       "$STAGE/usr/lib/$PKG/initramfs-hook"
 install -m 0755 "$ROOT/libexec/initramfs-local-premount" "$STAGE/usr/lib/$PKG/initramfs-local-premount"
+install -m 0755 "$ROOT/libexec/kci-init"             "$STAGE/usr/lib/$PKG/kci-init"
 
 # Strip ELF binaries cleanly when strip is available
 STRIP_BIN="${STRIP:-strip}"
