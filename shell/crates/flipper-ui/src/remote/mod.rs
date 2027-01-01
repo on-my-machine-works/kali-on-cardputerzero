@@ -1644,21 +1644,27 @@ fn tunnel_status_json(with_profiles: bool) -> String {
     reply.to_string()
 }
 
+const TUNNEL_SCENES: [&str; 6] =
+    ["sidekick", "shield", "travel-router", "dropbox", "surgical", "iot-tap"];
+
+/// Each word is from a fixed list, except the name of the profile, which has no `/` and no
+/// leading `-`. No shell reads them.
 fn vpn_arguments(body: &serde_json::Value) -> Option<Vec<&str>> {
+    let profile = || body["profile"].as_str().filter(|name| is_valid_tunnel_profile_name(name));
     match body["action"].as_str()? {
         "off" => Some(vec!["down"]),
         "verify" => Some(vec!["verify", "--json"]),
         "start" => {
-            let scene = body["scene"].as_str()?;
-            let profile = body["profile"].as_str()?;
-            let storage = body["storage"].as_str()?;
-            if !matches!(scene, "shield" | "travel-router")
-                || !matches!(storage, "ephemeral" | "persistent")
-                || !is_valid_tunnel_profile_name(profile)
-            {
-                return None;
+            let scene = TUNNEL_SCENES.into_iter().find(|s| body["scene"] == *s)?;
+            let storage =
+                ["ephemeral", "persistent"].into_iter().find(|s| body["storage"] == *s)?;
+            let mut args = vec!["up", "--scene", scene];
+            // Sidekick can use the proxy of the computer on USB-C, which needs no profile.
+            if scene != "sidekick" || body["profile"] != "" {
+                args.extend(["--profile", profile()?]);
             }
-            Some(vec!["up", "--scene", scene, "--profile", profile, "--storage", storage])
+            args.extend(["--storage", storage]);
+            Some(args)
         }
         _ => None,
     }
@@ -1669,10 +1675,10 @@ fn tunnel_control(bytes: &[u8]) -> String {
     static BUSY: Mutex<()> = Mutex::new(());
     let request: Value = serde_json::from_slice(bytes).unwrap_or_default();
     let Some(args) = vpn_arguments(&request) else {
-        return json!({"ok":false,"said":"Choose a VPN scene and a valid profile."}).to_string();
+        return json!({"ok":false,"said":"Choose a scene and a valid profile."}).to_string();
     };
     let Ok(_guard) = BUSY.try_lock() else {
-        return json!({"ok":false,"said":"A VPN action is already running."}).to_string();
+        return json!({"ok":false,"said":"A tunnel action is already running."}).to_string();
     };
     let result = run_cz_tunnel(&args, None);
     // A failed Verify exits nonzero but still prints a JSON report.
@@ -1686,9 +1692,13 @@ fn tunnel_control(bytes: &[u8]) -> String {
         return json!({"ok":false,"said":"Could not verify this connection."}).to_string();
     }
     match result {
-        Ok(_) => json!({"ok":true,"said":if args[0] == "down" {"VPN stopped."} else {"VPN started."}}),
-        Err(_) => json!({"ok":false,"said":"VPN action failed. Check the profile and connection on the device."}),
-    }.to_string()
+        Ok(_) => json!({"ok":true,"said":match args[0] {
+            "down" => "Tunnel stopped.",
+            _ => "Tunnel started.",
+        }}),
+        Err(_) => json!({"ok":false,"said":"That did not work. Check the profile and connection on the device."}),
+    }
+    .to_string()
 }
 
 fn tunnel_import_json(body: &str) -> String {
@@ -2093,6 +2103,23 @@ mod tests {
             assert!(vpn_arguments(&start).is_none());
             start[key] = old;
         }
+        for scene in TUNNEL_SCENES {
+            start["scene"] = json!(scene);
+            assert_eq!(vpn_arguments(&start).unwrap()[..3], ["up", "--scene", scene]);
+        }
+        start["profile"] = json!("");
+        for scene in TUNNEL_SCENES {
+            start["scene"] = json!(scene);
+            let args = vpn_arguments(&start);
+            assert_eq!(args.is_some(), scene == "sidekick", "{scene} without a profile");
+        }
+        start["scene"] = json!("sidekick");
+        assert_eq!(
+            vpn_arguments(&start).unwrap(),
+            ["up", "--scene", "sidekick", "--storage", "ephemeral"]
+        );
+        start["profile"].take();
+        assert!(vpn_arguments(&start).is_none(), "a request without the field");
         assert_eq!(vpn_arguments(&json!({"action":"off"})).unwrap(), ["down"]);
         assert_eq!(vpn_arguments(&json!({"action":"verify"})).unwrap(), ["verify", "--json"]);
     }

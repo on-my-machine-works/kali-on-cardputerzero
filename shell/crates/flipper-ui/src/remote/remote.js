@@ -376,7 +376,7 @@ function flipperTunnelDropzone(releaseKeys) {
       <h2 id="cz-tunnel-title">Tunnel</h2>
       <div class="tz-state" id="tz-state">Checking connection…</div>
       <div class="tz-row">
-        <select id="tz-scene" aria-label="Scene"><option value="shield">Shield</option><option value="travel-router">Travel Router</option></select>
+        <select id="tz-scene" aria-label="Scene"><option value="sidekick">Sidekick</option><option value="shield" selected>Shield</option><option value="travel-router">Travel Router</option><option value="dropbox">Dropbox</option><option value="surgical">Surgical</option><option value="iot-tap">IoT-Tap</option></select>
         <select id="tz-profile" aria-label="Profile"><option value="">Choose profile</option></select>
       </div>
       <div class="tz-row">
@@ -430,15 +430,18 @@ function flipperTunnelDropzone(releaseKeys) {
     }
   };
   function controls() {
+    // Sidekick can use the proxy of this computer. The other scenes need a profile.
+    const needsProfile = scene.value !== 'sidekick';
+    profile.options[0].text = needsProfile ? 'Choose profile' : 'Auto (proxy of this computer)';
     for (const button of actions) {
       const action = button.dataset.action;
-      button.disabled = busy || !state || (action === 'start' && !profile.value)
+      button.disabled = busy || !state || (action === 'start' && needsProfile && !profile.value)
         || (action === 'verify' && !state.active)
         || (action === 'off' && !state.active && state.badge !== 'KILL');
     }
     submitBtn.disabled = busy || location.protocol !== 'https:';
   }
-  profile.onchange = controls;
+  profile.onchange = scene.onchange = controls;
   async function refreshStatus(list = true, selected = profile.value) {
     const id = ++generation;
     clearTimeout(timer);
@@ -458,7 +461,7 @@ function flipperTunnelDropzone(releaseKeys) {
         }
         profile.value = selected || st.profile || '';
         if (profile.selectedIndex < 0) profile.selectedIndex = 0;
-        if (st.scene === 'travel-router' || st.scene === 'shield') scene.value = st.scene;
+        if ([...scene.options].some(o => o.value === st.scene)) scene.value = st.scene;
         box.querySelector('#tz-import').open = !data.profiles.length;
       }
     } catch (e) {
@@ -475,7 +478,7 @@ function flipperTunnelDropzone(releaseKeys) {
   for (const button of actions) button.onclick = async () => {
     if (busy) return;
     const action = button.dataset.action;
-    if (action === 'start' && !confirm('Changing the VPN can disconnect this browser. Continue?')) return;
+    if (action === 'start' && !confirm('Changing the tunnel can disconnect this browser. Continue?')) return;
     if (action === 'off' && !confirm('Stop the tunnel and release its kill-switch?')) return;
     busy = true;
     controls();
