@@ -348,7 +348,10 @@ pub fn parse_openssl_date(s: &str) -> Option<u64> {
     let mut hms = it.next()?.split(':').map(|v| v.parse::<u64>().ok());
     let (h, mi, se) = (hms.next()??, hms.next()??, hms.next()??);
     let year: i64 = it.next()?.parse().ok()?;
-    Some(days_from_civil(year, mon, day).checked_mul(86_400)? + h * 3600 + mi * 60 + se)
+    if !(1970..=9999).contains(&year) || !(1..=31).contains(&day) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    Some(days_from_civil(year, mon, day) * 86_400 + h * 3600 + mi * 60 + se)
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's algorithm), for dates >= 1970.
@@ -464,5 +467,15 @@ mod tests {
         assert_eq!(now, 1_796_342_400);
         assert_eq!(days_left(t.not_after.as_deref().unwrap(), now), Some(65));
         assert_eq!(parse_openssl_date("Jan  1 00:00:00 1970 GMT"), Some(0));
+        assert_eq!(parse_openssl_date("Dec 31 23:59:59 9999 GMT"), Some(253_402_300_799));
+        for bad in [
+            "Feb 7 7:446744073709551615:5 2027",
+            "Feb 1 9:9:9 92372036854775807",
+            "Jan 1 0:0:0 -9223372036854775808",
+            "Jan 0 0:0:0 2027",
+            "Jan 1 24:0:0 2027",
+        ] {
+            assert_eq!(parse_openssl_date(bad), None, "{bad}");
+        }
     }
 }
