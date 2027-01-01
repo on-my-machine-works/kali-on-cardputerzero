@@ -11,6 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -112,7 +113,8 @@ struct Step {
     /// The line in the file, from 1.
     line: usize,
     times: u64,
-    action: Action,
+    /// Shared: a file can hold many a REPEAT of one long line.
+    action: Rc<Action>,
 }
 
 /// The number of a command, no more than `max`. A negative one counts as 0, and so does
@@ -180,7 +182,7 @@ fn chord(text: &str) -> Option<Action> {
 fn parse(script: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     // What a REPEAT does again.
-    let mut last: Option<Action> = None;
+    let mut last: Option<Rc<Action>> = None;
     let script = script.replace("\r\n", "\n");
     let ends =
         ['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'];
@@ -190,12 +192,12 @@ fn parse(script: &str) -> Result<Vec<Step>, String> {
         if let (true, Some(again)) = (upper.starts_with("REPEAT "), &last) {
             let count = text.split_whitespace().nth(1).unwrap_or_default();
             let times = number(line, "REPEAT", count, MAX_REPEAT)?.max(1);
-            steps.push(Step { line, times, action: again.clone() });
+            steps.push(Step { line, times, action: Rc::clone(again) });
             continue;
         }
-        let Some(action) = action(line, text)? else { continue };
+        let Some(action) = action(line, text)?.map(Rc::new) else { continue };
         if !["REM", "DELAY", "DEFAULT"].iter().any(|p| upper.starts_with(p)) {
-            last = Some(action.clone());
+            last = Some(Rc::clone(&action));
         }
         steps.push(Step { line, times: 1, action });
     }
@@ -364,7 +366,7 @@ fn play(steps: &[Step], keys: &mut impl Keyboard, log: &mut impl Write) -> io::R
     for step in steps {
         for _ in 0..step.times {
             let at = format!("  L{:02}:", step.line);
-            match &step.action {
+            match &*step.action {
                 Action::DefaultDelay(ms) => {
                     default_delay = Duration::from_millis(*ms);
                     continue;
@@ -788,6 +790,14 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_holds_no_copy_of_the_text() {
+        let script = format!("STRING {}\n{}", "x".repeat(4096), "REPEAT 2\n".repeat(50));
+        let steps = parse(&script).unwrap();
+        assert_eq!(steps.len(), 51);
+        assert!(steps.iter().all(|s| Rc::ptr_eq(&s.action, &steps[0].action)));
+    }
+
+    #[test]
     fn a_wrong_number_is_found_before_the_first_key() {
         for (script, line, command, said) in [
             ("STRING a\nDELAY abc", 2, "DELAY", "'abc'"),
@@ -805,8 +815,8 @@ mod tests {
 
     #[test]
     fn numbers_stay_in_their_limits() {
-        let delay = |text: &str| match parse(text).unwrap().remove(0).action {
-            Action::Delay(ms) | Action::DefaultDelay(ms) => ms,
+        let delay = |text: &str| match &*parse(text).unwrap().remove(0).action {
+            Action::Delay(ms) | Action::DefaultDelay(ms) => *ms,
             other => panic!("{other:?}"),
         };
         assert_eq!(delay("DELAY 3600000"), MAX_DELAY_MS);
@@ -844,7 +854,7 @@ mod tests {
         let mut seen = 0;
         for path in scan_files(&[&folder.to_string_lossy()], &["duck"]) {
             let steps = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert!(steps.iter().all(|s| !matches!(s.action, Action::Unknown(_))), "{path:?}");
+            assert!(steps.iter().all(|s| !matches!(*s.action, Action::Unknown(_))), "{path:?}");
             seen += 1;
         }
         assert!(seen >= 3);
