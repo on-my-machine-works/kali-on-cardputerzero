@@ -66,7 +66,7 @@ Version: $FULLVER
 Architecture: $ARCH
 Maintainer: $MAINTAINER
 Installed-Size: $SIZE_KB
-Depends: libc6 (>= 2.36), bash, coreutils, util-linux, curl, ca-certificates, xz-utils, e2fsprogs, dosfstools, initramfs-tools | linux-initramfs-tool, openssl, python3, sudo
+Depends: libc6 (>= 2.36), bash, coreutils, util-linux, curl, ca-certificates, xz-utils, e2fsprogs, fdisk, dosfstools, initramfs-tools | linux-initramfs-tool, openssl, python3, sudo
 Section: utils
 Priority: optional
 Homepage: https://github.com/on-my-machine-works/kali-on-cardputerzero
