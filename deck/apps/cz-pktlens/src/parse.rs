@@ -52,6 +52,101 @@ pub const RAW_PRESETS: [(&str, &str); 5] = [
     ("EAPOL", "ether proto 0x888e"),
 ];
 
+fn uri_host_port_bpf(trimmed: &str) -> Option<String> {
+    let (_, rest) = trimmed.split_once("://")?;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let hostport = auth.rsplit_once('@').map_or(auth, |(_, hp)| hp);
+    if let Some(rem) = hostport.strip_prefix('[') {
+        let (v6, tail) = rem.split_once(']')?;
+        v6.parse::<std::net::Ipv6Addr>().ok()?;
+        if let Some(p_str) = tail.strip_prefix(':') {
+            let p: u16 = p_str.parse().ok()?;
+            if p > 0 {
+                return Some(format!("host {v6} and port {p}"));
+            }
+        }
+        return Some(format!("host {v6}"));
+    }
+    if let Some((h, p_str)) = hostport.split_once(':') {
+        if !p_str.contains(':') {
+            if let Ok(p) = p_str.parse::<u16>() {
+                if p > 0 && (h.parse::<std::net::IpAddr>().is_ok() || cz_hub::target::is_hostname(h, true)) {
+                    return Some(format!("host {} and port {p}", h.trim_end_matches('.')));
+                }
+            }
+        }
+    }
+    if hostport.parse::<std::net::IpAddr>().is_ok() || cz_hub::target::is_hostname(hostport, true) {
+        return Some(format!("host {}", hostport.trim_end_matches('.')));
+    }
+    None
+}
+
+/// An empty filter means every packet.
+pub fn normalize_bpf_input(raw: &str) -> Result<String, &'static str> {
+    if raw.chars().any(char::is_control) {
+        return Err("Invalid filter characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 240 {
+        return Err("Filter too long");
+    }
+    if !trimmed.contains(char::is_whitespace) {
+        if let Some(bpf) = uri_host_port_bpf(trimmed) {
+            return Ok(bpf);
+        }
+        if let Some(rem) = trimmed.strip_prefix('[') {
+            if let Some((v6, tail)) = rem.split_once(']') {
+                if v6.parse::<std::net::Ipv6Addr>().is_ok() {
+                    if let Some(p_str) = tail.strip_prefix(':') {
+                        if let Ok(p) = p_str.parse::<u16>() {
+                            if p > 0 {
+                                return Ok(format!("host {v6} and port {p}"));
+                            }
+                        }
+                    } else if tail.is_empty() {
+                        return Ok(format!("host {v6}"));
+                    }
+                }
+            }
+        }
+        match cz_hub::classify(trimmed) {
+            Some(cz_hub::Kind::Ip) => return Ok(format!("host {trimmed}")),
+            Some(cz_hub::Kind::Cidr) => return Ok(format!("net {trimmed}")),
+            Some(cz_hub::Kind::Mac | cz_hub::Kind::Bssid) => {
+                return Ok(format!("ether host {}", trimmed.replace('-', ":").to_ascii_lowercase()));
+            }
+            Some(cz_hub::Kind::Fqdn) if cz_hub::target::is_hostname(trimmed, true) => {
+                return Ok(format!("host {}", trimmed.trim_end_matches('.')));
+            }
+            _ => {}
+        }
+        if let Some((h, p_str)) = trimmed.split_once(':') {
+            if !p_str.contains(':') {
+                if let Ok(p) = p_str.parse::<u16>() {
+                    if p > 0 {
+                        if h.is_empty() {
+                            return Ok(format!("port {p}"));
+                        }
+                        if h.parse::<std::net::IpAddr>().is_ok() || cz_hub::target::is_hostname(h, true) {
+                            return Ok(format!("host {} and port {p}", h.trim_end_matches('.')));
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(p) = trimmed.parse::<u16>() {
+            if p > 0 {
+                return Ok(format!("port {p}"));
+            }
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
 /// The raw packet view: `dumpcap` captures, `tcpdump` prints one line a packet.
 /// tcpdump only reads what it is handed, so it needs no privileges, and the pair
 /// stays small where tshark holds tens of megabytes. The interface and the
@@ -309,5 +404,25 @@ mod tests {
         assert!(!t.contains("mdns.dns.qry.name"));
         let d = dumpcap_argv("eth0", "", "/tmp/cz-pktlens").join(" ");
         assert_eq!(d, "dumpcap -q -i eth0 -b files:2 -b filesize:15360 -w /tmp/cz-pktlens/ring.pcapng");
+    }
+
+    #[test]
+    fn normalizes_pasted_targets_and_preserves_bpf_expressions() {
+        assert_eq!(normalize_bpf_input("  "), Ok(String::new()));
+        assert_eq!(normalize_bpf_input("10.0.20.15"), Ok("host 10.0.20.15".into()));
+        assert_eq!(normalize_bpf_input("2001:db8::1"), Ok("host 2001:db8::1".into()));
+        assert_eq!(normalize_bpf_input("10.0.20.0/24"), Ok("net 10.0.20.0/24".into()));
+        assert_eq!(normalize_bpf_input("AA-BB-CC-11-22-33"), Ok("ether host aa:bb:cc:11:22:33".into()));
+        assert_eq!(normalize_bpf_input("443"), Ok("port 443".into()));
+        assert_eq!(normalize_bpf_input(":8080"), Ok("port 8080".into()));
+        assert_eq!(normalize_bpf_input("10.0.20.15:8443"), Ok("host 10.0.20.15 and port 8443".into()));
+        assert_eq!(normalize_bpf_input("intranet.lan"), Ok("host intranet.lan".into()));
+        assert_eq!(normalize_bpf_input("https://10.0.20.15:8443/api"), Ok("host 10.0.20.15 and port 8443".into()));
+        assert_eq!(normalize_bpf_input("https://kali.org/docs"), Ok("host kali.org".into()));
+        for primitive in ["arp", "icmp", "icmp6", "tcp", "udp"] {
+            assert_eq!(normalize_bpf_input(primitive), Ok(primitive.into()));
+        }
+        assert_eq!(normalize_bpf_input("tcp port 443 and not host 10.0.0.1"), Ok("tcp port 443 and not host 10.0.0.1".into()));
+        assert!(normalize_bpf_input("host 10.0.0.1\nrm").is_err());
     }
 }
