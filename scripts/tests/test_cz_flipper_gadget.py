@@ -155,6 +155,56 @@ class Modes(Rig):
         self.assertIn("umount _usb-event remove usb0\n", self.calls)
         self.assertFalse(lease.exists())
 
+    def test_the_end_of_a_mode_ends_the_proxy_of_the_user_and_nothing_else(self):
+        me = os.getuid()
+        folder = self.root / f"run/user/{me}"
+        folder.mkdir(exist_ok=True)
+        passwd = self.root / "etc/passwd"
+        file = folder / "cz-microsocks.pid"
+        programs = {}
+        for name in ("microsocks", "microsock2"):
+            (self.root / name).write_text("#!/bin/sh\nread line\n")
+            (self.root / name).chmod(0o755)
+            programs[name] = subprocess.Popen([self.root / name], stdin=subprocess.PIPE)
+            self.addCleanup(lambda p=programs[name]: (p.kill(), p.wait(), p.stdin.close()))
+            while Path(f"/proc/{programs[name].pid}/comm").read_text().strip() != name:
+                time.sleep(0.01)
+        proxy, other = programs.values()
+
+        def owner(uid):
+            passwd.write_text(f"kali:x:{uid}:{uid}::/home/kali:/bin/sh\n")
+
+        def a_link():
+            (folder / "real.pid").write_text(f"{proxy.pid}\n")
+            file.symlink_to(folder / "real.pid")
+
+        def a_file_of_somebody_else():
+            other_folder = self.root / f"run/user/{me + 1}"
+            other_folder.mkdir()
+            (other_folder / file.name).write_text(f"{proxy.pid}\n")
+            owner(me + 1)
+
+        for name, make in {"a link": a_link, "a pipe": lambda: os.mkfifo(file), "a folder": file.mkdir,
+                           "a file of somebody else": a_file_of_somebody_else,
+                           "another program": lambda: file.write_text(f"{other.pid}\n"),
+                           "more than a number": lambda: file.write_text(f"{proxy.pid} 1\n"),
+                           "all programs": lambda: file.write_text("-1\n")}.items():
+            with self.subTest(name):
+                owner(me)
+                make()
+                self.run_tool("off")
+                self.assertEqual([proxy.poll(), other.poll()], [None, None])
+                if file.is_dir():
+                    file.rmdir()
+                else:
+                    file.unlink(missing_ok=True)
+        owner(me)
+        file.write_text(f"{proxy.pid}\n")
+        self.run_tool("off")
+        self.assertEqual(proxy.wait(1), -15)
+        self.assertIsNone(other.poll())
+        self.run_tool("off")  # (the number belongs to nobody now)
+
     def test_the_hubs_stay_awake_only_with_a_gadget(self):
         hubs = [self.root / f"sys/bus/usb/devices/{hub}/power/control" for hub in ("usb1", "1-1")]
         for hub in hubs:
