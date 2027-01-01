@@ -16,7 +16,7 @@ pub fn is_valid_iface_name(name: &str) -> bool {
     bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-const USB_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 55, 0, 1);
+pub const USB_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 55, 0, 1);
 
 /// An address of an interface that USB mode trusts. With a new index or address it is another
 /// one, as a socket stays bound to the interface that is gone.
@@ -74,6 +74,19 @@ pub fn private_addresses() -> Vec<Private> {
     // SAFETY: `list` came from getifaddrs, and nothing points into it any more.
     unsafe { libc::freeifaddrs(list) };
     found
+}
+
+/// A computer is on the USB cable, and the network port is up. In HOST mode `usb0` can keep its
+/// address, so the address alone does not tell.
+pub fn is_usb_connected() -> bool {
+    is_configured(Path::new("/sys/class/udc"))
+        && private_addresses().iter().any(|p| p.ip == USB_ADDRESS && !p.is_tunnel)
+}
+
+fn is_configured(controllers: &Path) -> bool {
+    std::fs::read_dir(controllers).into_iter().flatten().flatten().any(|udc| {
+        std::fs::read_to_string(udc.path().join("state")).is_ok_and(|s| s.trim() == "configured")
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +248,20 @@ mod tests {
             assert_eq!(role(name, [10, 55, 0, 1], false), None, "{name:?}");
         }
         assert_eq!(role(c"lo", [127, 0, 0, 1], false), None);
+    }
+
+    #[test]
+    fn only_a_configured_controller_has_a_computer() {
+        let udc = std::env::temp_dir().join(format!("cz-udc-test-{}", std::process::id()));
+        assert!(!is_configured(&udc), "no controller");
+        std::fs::create_dir_all(udc.join("3f980000.usb")).unwrap();
+        for (state, is_connected) in
+            [("configured\n", true), ("not attached\n", false), ("suspended\n", false), ("", false)]
+        {
+            std::fs::write(udc.join("3f980000.usb/state"), state).unwrap();
+            assert_eq!(is_configured(&udc), is_connected, "{state}");
+        }
+        std::fs::remove_dir_all(&udc).unwrap();
     }
 
     #[test]

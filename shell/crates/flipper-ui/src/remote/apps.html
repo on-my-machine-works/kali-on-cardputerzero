@@ -271,7 +271,7 @@ function renderProxy(data) {
   let noteText = (data && data.error) || '';
   if (!noteText && !proxyRunning && data) {
     if (data.installed === false) noteText = 'microsocks is not installed';
-    else if (data.usb_ready === false) noteText = 'USB gadget interface 10.55.0.1 is unavailable';
+    else if (data.usb_ready === false) noteText = 'No computer is connected over USB-C';
   }
   errEl.textContent = noteText;
   errEl.hidden = !noteText;
@@ -432,6 +432,10 @@ el('capture-source').onchange = el('capture-format').onchange = updateCapture;
 el('refresh-interfaces').onclick = loadInterfaces;
 el('copy-capture').onclick = () => copyText(el('capture-command').value, el('copy-result'), el('capture-command'));
 loadProxyStatus();
+// The proxy ends by itself when the USB-C cable goes, and this page can be open over a tunnel.
+setInterval(() => {
+  if (proxyRunning && !proxyBusy && !document.hidden) loadProxyStatus();
+}, 3000);
 loadInterfaces();
 
 // Every button is disabled while one of them is working. An install and a remove

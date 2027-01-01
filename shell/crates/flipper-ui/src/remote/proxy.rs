@@ -1,21 +1,29 @@
 //! SOCKS5 proxy (`microsocks`) for the USB host, and its PAC file.
 //!
-//! It listens on the USB address only, never on `0.0.0.0`.
+//! It listens on the USB address only, never on `0.0.0.0`, and only while a computer is there.
 
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use super::netif::{is_usb_connected, USB_ADDRESS};
+
 pub const PROXY_BIND_IP: &str = "10.55.0.1";
-pub const PROXY_BIND_OCTETS: [u8; 4] = [10, 55, 0, 1];
 pub const PROXY_PORT: u16 = 1080;
 pub const PROXY_ENDPOINT: &str = "10.55.0.1:1080";
 pub const PAC_URL: &str = "http://10.55.0.1:8899/proxy.pac";
+
+const LOOK_EVERY: Duration = Duration::from_millis(200);
+/// A computer that resets the port takes the connection away for a moment. With this many looks
+/// in a row, the proxy still ends within a second.
+const LOOKS_TO_BE_GONE: u32 = 2;
+const NO_COMPUTER: &str = "No computer on USB-C: set the switch to SLAVE and connect the cable";
+const UNPLUGGED: &str = "Stopped: USB-C was disconnected";
 
 pub fn validate_bind_addr(addr: &str) -> Result<&'static str, &'static str> {
     if addr == PROXY_BIND_IP {
@@ -25,37 +33,7 @@ pub fn validate_bind_addr(addr: &str) -> Result<&'static str, &'static str> {
     }
 }
 
-pub fn has_local_ipv4(target: [u8; 4]) -> bool {
-    let want = u32::from_ne_bytes(target);
-    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `getifaddrs` populates `list` on success and is paired with `freeifaddrs`.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return false;
-    }
-    let mut found = false;
-    let mut cur = list;
-    while !cur.is_null() {
-        // SAFETY: `cur` is a valid node in the linked list returned by `getifaddrs`.
-        let ifa = unsafe { &*cur };
-        if !ifa.ifa_addr.is_null() {
-            // SAFETY: `ifa_addr` is non-null; check family before casting to `sockaddr_in`.
-            let family = unsafe { (*ifa.ifa_addr).sa_family } as i32;
-            if family == libc::AF_INET {
-                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
-                if sin.sin_addr.s_addr == want {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        cur = ifa.ifa_next;
-    }
-    // SAFETY: `list` was allocated by `getifaddrs`.
-    unsafe { libc::freeifaddrs(list) };
-    found
-}
-
-pub fn find_microsocks() -> Option<PathBuf> {
+fn find_microsocks() -> Option<PathBuf> {
     for candidate in ["/usr/bin/microsocks", "/usr/local/bin/microsocks", "/usr/sbin/microsocks"] {
         let p = Path::new(candidate);
         if p.is_file() {
@@ -218,7 +196,46 @@ impl ProxyState {
 }
 
 pub struct ProxyPivot {
-    state: Mutex<ProxyState>,
+    state: Arc<Mutex<ProxyState>>,
+    is_connected: fn() -> bool,
+}
+
+/// `cz-usb-gadget` ends the proxy itself, and takes the port away a moment later.
+fn explain_exit(state: &Mutex<ProxyState>, is_connected: fn() -> bool) {
+    for _ in 0..5 {
+        if !is_connected() {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            // Without an error, the user stopped it.
+            if st.child.is_none() && st.last_error.is_some() {
+                st.last_error = Some(UNPLUGGED.into());
+            }
+            return;
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+}
+
+/// Ends the proxy when the USB connection goes, also while no browser asks for the status.
+/// Nothing in `/sys/class/udc` makes an event then. It runs only as long as the child `pid`.
+fn watch(state: Weak<Mutex<ProxyState>>, pid: u32, is_connected: fn() -> bool) {
+    let mut gone = 0;
+    loop {
+        std::thread::sleep(LOOK_EVERY);
+        gone = if is_connected() { 0 } else { gone + 1 };
+        let Some(state) = state.upgrade() else { return };
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.poll_child();
+        if st.child.as_ref().map(Child::id) != Some(pid) {
+            drop(st);
+            return explain_exit(&state, is_connected);
+        }
+        if gone >= LOOKS_TO_BE_GONE {
+            st.terminate_and_reap();
+            st.last_error = Some(UNPLUGGED.into());
+            eprintln!("proxy pivot    stopped: USB-C was disconnected");
+            return;
+        }
+    }
 }
 
 impl Default for ProxyPivot {
@@ -229,7 +246,11 @@ impl Default for ProxyPivot {
 
 impl ProxyPivot {
     pub fn new() -> Self {
-        Self { state: Mutex::new(ProxyState::default()) }
+        Self::watching(is_usb_connected)
+    }
+
+    fn watching(is_connected: fn() -> bool) -> Self {
+        Self { state: Arc::default(), is_connected }
     }
 
     pub fn is_running(&self) -> bool {
@@ -241,7 +262,7 @@ impl ProxyPivot {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.poll_child();
         let installed = find_microsocks().is_some();
-        let usb_ready = has_local_ipv4(PROXY_BIND_OCTETS);
+        let usb_ready = (self.is_connected)();
         let pid = st.child.as_ref().map(Child::id);
         ProxyStatus {
             running: pid.is_some(),
@@ -254,7 +275,7 @@ impl ProxyPivot {
 
     pub fn start(&self) -> Result<ProxyStatus, ProxyStatus> {
         let bin = find_microsocks();
-        let usb_ready = has_local_ipv4(PROXY_BIND_OCTETS);
+        let usb_ready = (self.is_connected)();
         let port_str = PROXY_PORT.to_string();
         let args = ["-i", PROXY_BIND_IP, "-p", port_str.as_str()];
         self.start_inner(PROXY_BIND_IP, bin, usb_ready, true, &args, tmpfs_pid_path())
@@ -308,8 +329,7 @@ impl ProxyPivot {
         };
 
         if !usb_ready {
-            let msg = format!("USB gadget interface {PROXY_BIND_IP} is unavailable");
-            st.last_error = Some(msg);
+            st.last_error = Some(NO_COMPUTER.into());
             return Err(ProxyStatus {
                 running: false,
                 pid: None,
@@ -320,7 +340,7 @@ impl ProxyPivot {
         }
 
         if probe_port {
-            match TcpListener::bind((Ipv4Addr::from(PROXY_BIND_OCTETS), PROXY_PORT)) {
+            match TcpListener::bind((USB_ADDRESS, PROXY_PORT)) {
                 Ok(listener) => drop(listener),
                 Err(e) => {
                     let msg = if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -393,6 +413,21 @@ impl ProxyPivot {
         st.child = Some(child);
         st.pid_file = Some(pid_path);
         st.last_error = None;
+        let (state, is_connected) = (Arc::downgrade(&self.state), self.is_connected);
+        let watcher = std::thread::Builder::new()
+            .name("proxy-watch".into())
+            .spawn(move || watch(state, pid, is_connected));
+        if let Err(e) = watcher {
+            st.terminate_and_reap();
+            st.last_error = Some(format!("Cannot watch the USB connection: {e}"));
+            return Err(ProxyStatus {
+                running: false,
+                pid: None,
+                installed: true,
+                usb_ready: true,
+                error: st.last_error.clone(),
+            });
+        }
 
         Ok(ProxyStatus {
             running: true,
@@ -410,7 +445,7 @@ impl ProxyPivot {
             running: false,
             pid: None,
             installed: find_microsocks().is_some(),
-            usb_ready: has_local_ipv4(PROXY_BIND_OCTETS),
+            usb_ready: (self.is_connected)(),
             error: None,
         }
     }
@@ -445,6 +480,61 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn connected() -> ProxyPivot {
+        ProxyPivot::watching(|| true)
+    }
+
+    #[test]
+    fn it_ends_within_a_second_after_the_usb_connection() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static CONNECTED: AtomicBool = AtomicBool::new(true);
+        let pivot = ProxyPivot::watching(|| CONNECTED.load(Ordering::SeqCst));
+        let pid_path =
+            PathBuf::from(format!("/tmp/cz-microsocks-test-usb-{}.pid", std::process::id()));
+        let start = |seconds: &str| {
+            let sleep = Some(PathBuf::from("/bin/sleep"));
+            pivot.start_inner("10.55.0.1", sleep, true, false, &[seconds], pid_path.clone())
+        };
+        let pid = start("30").unwrap().pid.unwrap();
+
+        // A reset of the port, shorter than two looks.
+        CONNECTED.store(false, Ordering::SeqCst);
+        std::thread::sleep(LOOK_EVERY / 2);
+        CONNECTED.store(true, Ordering::SeqCst);
+        std::thread::sleep(LOOK_EVERY * 3);
+        assert_eq!(pivot.status().pid, Some(pid));
+
+        CONNECTED.store(false, Ordering::SeqCst);
+        let since = Instant::now();
+        // Not through the status, which would reap a child that ended by itself.
+        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+            assert!(since.elapsed() < Duration::from_secs(1), "still there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = pivot.status();
+        assert!(!status.running && !status.usb_ready && !pid_path.exists());
+        assert_eq!(status.error.as_deref(), Some(UNPLUGGED));
+        assert!(!pivot.pac().contains("SOCKS5"));
+
+        // `cz-usb-gadget off` ends it first.
+        CONNECTED.store(true, Ordering::SeqCst);
+        let again = start("30").unwrap();
+        assert!(again.error.is_none(), "it starts again");
+        unsafe { libc::kill(again.pid.unwrap() as libc::pid_t, libc::SIGTERM) };
+        std::thread::sleep(LOOK_EVERY * 2);
+        assert!(pivot.status().error.unwrap().contains("exited"));
+        CONNECTED.store(false, Ordering::SeqCst);
+        std::thread::sleep(LOOK_EVERY * 3);
+        assert_eq!(pivot.status().error.as_deref(), Some(UNPLUGGED));
+
+        CONNECTED.store(true, Ordering::SeqCst);
+        start("30").unwrap();
+        pivot.stop();
+        CONNECTED.store(false, Ordering::SeqCst);
+        std::thread::sleep(LOOK_EVERY * 3);
+        assert!(pivot.status().error.is_none(), "the user stopped it");
+    }
+
     #[test]
     fn bind_address_validator_allows_only_usb_gadget_ip() {
         assert_eq!(validate_bind_addr("10.55.0.1"), Ok("10.55.0.1"));
@@ -471,7 +561,7 @@ mod tests {
 
     #[test]
     fn start_reports_missing_binary_and_unavailable_usb_without_panicking() {
-        let pivot = ProxyPivot::new();
+        let pivot = connected();
         let pid_path =
             PathBuf::from(format!("/tmp/cz-microsocks-test-err-{}.pid", std::process::id()));
 
@@ -491,7 +581,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(!err.running);
-        assert!(err.error.as_deref().unwrap_or("").contains("10.55.0.1"));
+        assert_eq!(err.error.as_deref(), Some(NO_COMPUTER));
 
         let err = pivot
             .start_inner(
@@ -509,7 +599,7 @@ mod tests {
 
     #[test]
     fn start_stop_reaps_child_and_cleans_tmpfs_pid_file() {
-        let pivot = ProxyPivot::new();
+        let pivot = connected();
         let pid_path =
             PathBuf::from(format!("/tmp/cz-microsocks-test-run-{}.pid", std::process::id()));
         let _ = std::fs::remove_file(&pid_path);
@@ -544,7 +634,7 @@ mod tests {
 
     #[test]
     fn immediate_exit_is_detected_and_reported() {
-        let pivot = ProxyPivot::new();
+        let pivot = connected();
         let pid_path =
             PathBuf::from(format!("/tmp/cz-microsocks-test-fail-{}.pid", std::process::id()));
         let err = pivot
