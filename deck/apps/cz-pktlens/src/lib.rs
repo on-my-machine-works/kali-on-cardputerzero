@@ -188,6 +188,14 @@ impl Inner {
                     let r = freeze();
                     self.model.apply(Msg::Frozen(r));
                 }
+                Effect::FocusInput { prompt, initial } => {
+                    if let Some(ui) = self.ui.upgrade() {
+                        let c = ui.global::<DeckChrome>();
+                        c.set_input_prompt(prompt.into());
+                        c.set_input_text(initial.into());
+                        c.set_input_active(true);
+                    }
+                }
                 Effect::Quit => cz_kit::shutdown::quit(),
             }
         }
@@ -406,8 +414,12 @@ impl App {
                 shown_toast: String::new(),
             })
         });
-        ui.global::<DeckChrome>().on_deck_key(|text, ctrl, _shift, input_focused| {
-            let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view: false }) else { return false };
+        cz_kit::attach_recent!(ui, DeckChrome);
+        let chrome = ui.global::<DeckChrome>();
+        chrome.on_deck_key(|text, ctrl, _shift, input_focused| {
+            let Some(key) = keys::map(&text, ctrl, KeyCtx { input_focused, search_view: false }) else {
+                return false;
+            };
             with(|i| {
                 let mut out = Vec::new();
                 let handled = i.model.key(key, &mut out);
@@ -416,6 +428,28 @@ impl App {
                 handled
             })
             .unwrap_or(false)
+        });
+        let weak = ui.as_weak();
+        chrome.on_input_accepted(move |text| {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<DeckChrome>().set_input_active(false);
+            }
+            with(|i| {
+                let mut out = Vec::new();
+                i.model.input_accepted(&text, &mut out);
+                i.run(out);
+                i.render();
+            });
+        });
+        let weak = ui.as_weak();
+        chrome.on_input_cancelled(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<DeckChrome>().set_input_active(false);
+            }
+            with(|i| {
+                i.model.input_cancelled();
+                i.render();
+            });
         });
         with(Inner::render);
         Ok(Self { ui, _panel: panel })

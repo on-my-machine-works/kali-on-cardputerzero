@@ -4,7 +4,7 @@ use std::time::Duration;
 use cz_kit::keys::DeckKey;
 use cz_kit::shot;
 use cz_pktlens::state::Lens;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 #[test]
 fn every_lens_renders_inside_chrome() {
@@ -54,7 +54,7 @@ fn every_lens_renders_inside_chrome() {
 
     shot::press(w, DeckKey::Right);
     // A remote viewer is on: the default BPF keeps SSH/KVM out of the tables.
-    assert_eq!(app.inspect(|m| m.bpf_label()).unwrap(), "No-SSH/KVM");
+    assert_eq!(app.inspect(|m| m.bpf_label().to_string()).unwrap(), "No-SSH/KVM");
     assert!(shot::pump_until(|| app.inspect(|m| m.total_pkts() == 147 && !m.running).unwrap(), Duration::from_secs(10)));
     assert!(app.inspect(|m| m.error.clone()).unwrap().is_none());
     for (lens, name) in [(Lens::Talkers, "talkers"), (Lens::Names, "names"), (Lens::Hosts, "hosts"), (Lens::Anomalies, "arp")] {
@@ -76,6 +76,41 @@ fn every_lens_renders_inside_chrome() {
     shot::press(w, DeckKey::Soft(3));
     assert_eq!(std::fs::read_dir(dir.join("captures/pcap")).unwrap().count(), 1);
     assert_eq!(app.inspect(|m| m.toast.clone()).unwrap(), "Froze 1 file(s)");
+
+    // Fn+V arrives as Ctrl+Shift+V.
+    let hub_file = dir.join("cz-targets.json");
+    std::fs::write(&hub_file, b"{broken json").unwrap();
+    let shift: slint::SharedString = char::from(slint::platform::Key::Shift).to_string().into();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: shift.clone() });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift.clone() });
+    let chrome = app.ui.global::<cz_pktlens::DeckChrome>();
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_input_prompt(), "BPF>");
+    assert_eq!(chrome.get_recent_filter(), "all");
+    assert_eq!(chrome.get_recent_rows().row_count(), 0);
+    shot::press(w, DeckKey::Esc);
+    assert_eq!(chrome.get_recent_filter(), "");
+    shot::press(w, DeckKey::Esc);
+    assert!(!chrome.get_input_active());
+
+    let _ = std::fs::remove_file(&hub_file);
+    cz_hub::Hub::open().push(cz_hub::Target::new(cz_hub::Kind::Ip, "10.0.20.77", "cz-netmap", "printer")).unwrap();
+    let t0 = std::time::Instant::now();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: shift.clone() });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+    assert!(t0.elapsed() < Duration::from_millis(50));
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_recent_filter(), "all");
+    shot::capture().save_png(shot::shot_dir().join("cz-pktlens_recent.png"));
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(chrome.get_recent_filter(), "");
+    assert_eq!(chrome.get_input_text(), "10.0.20.77");
+    shot::press(w, DeckKey::Enter);
+    assert!(!chrome.get_input_active());
+    assert_eq!(app.inspect(|m| m.bpf_label().to_string()).unwrap(), "host 10.0.20.77");
+    assert!(shot::pump_until(|| app.inspect(|m| !m.running).unwrap(), Duration::from_secs(10)));
 
     shot::press(w, DeckKey::Esc);
     assert!(shot::quit_requested());

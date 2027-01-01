@@ -83,6 +83,10 @@ pub enum Effect {
     /// Delete the ring buffer: it is from another interface.
     DropRing,
     Freeze,
+    FocusInput {
+        prompt: String,
+        initial: String,
+    },
     Quit,
 }
 
@@ -202,6 +206,7 @@ pub struct Model {
     pub ifaces: Vec<String>,
     pub bpf: usize,
     pub raw_bpf: usize,
+    pub custom_bpf: Option<String>,
     pub local_ips: Vec<String>,
     pub toast: String,
     pub error: Option<String>,
@@ -239,6 +244,7 @@ impl Model {
             ifaces,
             bpf: if remote { 1 } else { 0 },
             raw_bpf: 0,
+            custom_bpf: None,
             local_ips,
             toast: String::new(),
             error: None,
@@ -270,13 +276,15 @@ impl Model {
         self.lens as usize
     }
 
-    pub fn bpf_label(&self) -> &'static str {
+    pub fn bpf_label(&self) -> &str {
         self.filter().0
     }
 
-    /// The active preset of the current view: (label, filter).
-    fn filter(&self) -> (&'static str, &'static str) {
-        if self.lens == Lens::Raw {
+    /// The active filter of the current view: (label, filter).
+    fn filter(&self) -> (&str, &str) {
+        if let Some(custom) = self.custom_bpf.as_deref() {
+            (custom, custom)
+        } else if self.lens == Lens::Raw {
             RAW_PRESETS[self.raw_bpf]
         } else {
             BPF_PRESETS[self.bpf]
@@ -644,6 +652,10 @@ impl Model {
             }
             DeckKey::Left => self.show(self.lens.step(-1), out),
             DeckKey::Right => self.show(self.lens.step(1), out),
+            DeckKey::Search => {
+                let initial = self.custom_bpf.clone().unwrap_or_default();
+                out.push(Effect::FocusInput { prompt: "BPF>".into(), initial });
+            }
             DeckKey::Enter => match self.selected_target() {
                 Some(t) => {
                     self.toast = format!("Hub: {}", t.value);
@@ -673,12 +685,18 @@ impl Model {
     }
 
     fn next_filter(&mut self, out: &mut Vec<Effect>) {
-        if self.lens == Lens::Raw {
-            self.raw_bpf = (self.raw_bpf + 1) % RAW_PRESETS.len();
-        } else {
-            self.bpf = (self.bpf + 1) % BPF_PRESETS.len();
+        if self.custom_bpf.take().is_none() {
+            if self.lens == Lens::Raw {
+                self.raw_bpf = (self.raw_bpf + 1) % RAW_PRESETS.len();
+            } else {
+                self.bpf = (self.bpf + 1) % BPF_PRESETS.len();
+            }
         }
-        self.toast = format!("Filter {}", self.bpf_label());
+        self.toast = fit_px(&format!("Filter {}", self.bpf_label()), 180);
+        self.restart_after_filter_change(out);
+    }
+
+    fn restart_after_filter_change(&mut self, out: &mut Vec<Effect>) {
         if self.paused {
             return;
         }
@@ -692,6 +710,29 @@ impl Model {
             self.start(out);
         }
     }
+
+    pub fn input_accepted(&mut self, raw: &str, out: &mut Vec<Effect>) {
+        match crate::parse::normalize_bpf_input(raw) {
+            Err(why) => self.toast = why.into(),
+            Ok(expr) if expr.is_empty() => {
+                self.custom_bpf = None;
+                if self.lens == Lens::Raw {
+                    self.raw_bpf = 0;
+                } else {
+                    self.bpf = 0;
+                }
+                self.toast = "Filter All".into();
+                self.restart_after_filter_change(out);
+            }
+            Ok(expr) => {
+                self.custom_bpf = Some(expr);
+                self.toast = fit_px(&format!("Filter {}", self.bpf_label()), 180);
+                self.restart_after_filter_change(out);
+            }
+        }
+    }
+
+    pub fn input_cancelled(&mut self) {}
 
     pub fn apply(&mut self, m: Msg) {
         match m {
@@ -767,9 +808,9 @@ impl Model {
             (Some(e), _) => e.clone(),
             (None, false) if self.gen == 0 => "Starting…".to_string(),
             (None, false) => "Paused".to_string(),
-            (None, true) => format!("Listening on {} [{}]…", self.iface, self.bpf_label()),
+            (None, true) => format!("Listening on {} [{}]…", self.iface, fit_px(self.bpf_label(), 128)),
         };
-        let bpf = format!("[{}]", self.bpf_label());
+        let bpf = format!("[{}]", fit_px(self.bpf_label(), 128));
         let body = match self.lens {
             Lens::Raw => return self.chrome(self.raw_body(empty)),
             Lens::Talkers => {
@@ -839,7 +880,7 @@ impl Model {
         let nav = &self.navs[0];
         let heading = match &self.error {
             Some(e) => format!("! {e}"),
-            None => format!("{} [{}]", self.iface, self.bpf_label()),
+            None => format!("{} [{}]", self.iface, fit_px(self.bpf_label(), 220)),
         };
         let items: Vec<Kv> =
             nav.visible().filter_map(|i| self.raw.get(i)).map(|l| Kv::new("", fit_px(&l.text, 300)).tone(l.tone)).collect();
@@ -862,13 +903,14 @@ impl Model {
             chips.push(Chip::new("[REC]", Tone::Bad));
         }
         chips.push(if self.running { Chip::new("[LISTEN]", Tone::Ok) } else { Chip::new("[PAUSED]", Tone::Dim) });
+        let has_filter = self.custom_bpf.is_some() || (if raw { self.raw_bpf } else { self.bpf }) != 0;
         Screen {
             title: format!("< {} >", self.lens.title()),
             chips,
             softkeys: vec![
                 Softkey::close(false),
                 Softkey::new("Iface"),
-                Softkey::new("Filter").active(if raw { self.raw_bpf } else { self.bpf } != 0),
+                Softkey::new("Filter").active(has_filter),
                 match (raw, self.recording) {
                     (_, true) => Softkey::new("StopRec").active(true),
                     (true, false) => Softkey::new("Record"),
@@ -1322,5 +1364,22 @@ mod tests {
         let (rx, tx) = m.now_rates();
         assert_eq!((rx, tx), (0.0, 0.0));
         assert!(m.ranked_talkers().iter().all(|t| m.rate(t) == 0.0));
+    }
+
+    #[test]
+    fn custom_bpf_input_accepts_pasted_targets_and_clears_back_to_presets() {
+        let mut m = idle();
+        let mut out = Vec::new();
+        m.start(&mut out);
+        assert_eq!(press(&mut m, DeckKey::Search), vec![Effect::FocusInput { prompt: "BPF>".into(), initial: String::new() }]);
+        let mut out = Vec::new();
+        m.input_accepted("10.0.20.15", &mut out);
+        assert_eq!(m.bpf_label(), "host 10.0.20.15");
+        assert!(m.render().softkeys[2].active);
+        assert!(matches!(&out[..], [Effect::StopRaw, Effect::Raw { bpf, .. }] if bpf == "host 10.0.20.15"), "{out:?}");
+        let out = press(&mut m, DeckKey::Soft(2));
+        assert!(m.custom_bpf.is_none());
+        assert_eq!(m.bpf_label(), "All");
+        assert!(matches!(&out[..], [Effect::StopRaw, Effect::Raw { bpf, .. }] if bpf.is_empty()));
     }
 }
