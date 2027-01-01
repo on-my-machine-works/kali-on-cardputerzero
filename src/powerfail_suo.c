@@ -1,32 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * CardputerZero v5 synchronous power-switch / power-fail cutoff driver
+ * CardputerZero v5 synchronous power-switch / power-fail driver
  *
  * Hardware topology:
- *   - Physical slide switch connects to the M5IOE1 co-processor (I2C 0x4f).
- *   - When switched OFF, M5IOE1 holds 5V/3.3V alive for PWR_OFF_DELAY
- *     (registers 0xB2..0xB3, 16-bit LE ms, range 200..65535 ms) and pulls
- *     BCM2835 GPIO6 low (falling-edge IRQ).
- *   - M5IOE1 cuts battery power immediately when m5ioe1 pin 11
- *     (disabled-gpios, active-low) is asserted, or when PWR_OFF_DELAY expires.
+ *   - The slide switch feeds BCM2835 GPIO6 (low = OFF), the PWR_DET input of the M5IOE1
+ *     co-processor (I2C 0x4f), and, through diode D6, the enable line of the main rail.
+ *   - The M5IOE1 holds the same enable line with PYG14_PWR_EN. Its GPIO_LOCK protects that
+ *     pin, so Linux cannot cut the rail. The rail drops only when the switch is OFF and the
+ *     hold time is over (PWR_OFF_DELAY, 0xB2..0xB3, 16-bit LE ms, range 200..65535).
+ *   - The M5IOE1 starts that countdown 100 to 150 ms after the switch goes OFF. It cannot
+ *     be stopped: the chip clears READY and goes back to POWER_ON only when it is over,
+ *     even if the switch is ON again.
+ *   - disabled-gpios is m5ioe1 line 11. Lines count from 0, so this is PYG12_LCD_RST, the
+ *     reset of the LCD panel (active low). It is not a power control.
  *
  * Shutdown sequence on switch-off:
- *   1. Debounce GPIO6 (default 150 ms; abort & re-arm if GPIO6 returned high).
+ *   1. Debounce GPIO6 (default 150 ms). If the switch is ON again, re-arm, and repair READY
+ *      and the hold time if the M5IOE1 had started its countdown.
  *   2. Blank LCD backlight immediately for crisp tactile/visual feedback.
- *   3. Close any open vault, and note the cause of the stop if cz-boot-status saves it.
+ *   3. Close any open vault, and note the cause of the stop if cz-boot-status saves it. The
+ *      time for this depends on the hold time that the M5IOE1 really has.
  *      Synchronously flush /boot/firmware and / via sync_filesystem() while
  *      holding s_umount read lock, plus trigger SysRq S for any extra mounts.
  *   4. Trigger SysRq U (emergency read-only remount) and poll sb_rdonly() on
  *      / and /boot/firmware until both superblocks complete SB_RDONLY.
  *   5. Wait ftl_settle_ms (default 60 ms) for the microSD internal flash
  *      controller (FTL) to finish programming NAND pages with stable 3.3V.
- *   6. Assert disabled-gpios to cut M5IOE1 battery power immediately (with a
- *      kernel_power_off() fallback if external 5V keeps rails alive).
+ *   6. Read GPIO6 again. If the switch is ON, the rail stays up: restart. If it is OFF,
+ *      shorten the hold time and wait for the rail to drop.
  *
  * Clean software poweroff integration (SYS_OFF_MODE_POWER_OFF_PREPARE):
  *   - Lowers M5IOE1 PWR_OFF_DELAY to halted_off_time_ms (250 ms) so flipping
- *     the switch OFF after `systemctl poweroff` cuts battery power promptly,
- *     and asserts disabled-gpios immediately if the switch is already OFF.
+ *     the switch OFF after `systemctl poweroff` cuts battery power promptly.
  */
 
 #include <linux/atomic.h>
@@ -36,8 +41,11 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/ktime.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/namei.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
@@ -51,12 +59,32 @@
 #include <linux/umh.h>
 #include <linux/workqueue.h>
 
+#define M5IOE1_REG_REV			0x02
+#define M5IOE1_REG_READY		0xB0
 #define M5IOE1_REG_OFF_TIME_L		0xB2
 #define M5IOE1_REG_OFF_TIME_H		0xB3
+#define M5IOE1_REG_PWR_STATE		0xB6
+
+/* Only this firmware has the power registers. m5ioe1 makes the same check. */
+#define M5IOE1_REV_C154			0x5A
+#define M5IOE1_READY_BIT		BIT(0)
+#define M5IOE1_STATE_POWER_ON		1
 #define M5IOE1_OFF_TIME_MIN_MS		200U
 #define M5IOE1_OFF_TIME_MAX_MS		65535U
 #define DEFAULT_DEBOUNCE_MS		150U
 #define LEGACY_DT_DEBOUNCE_MS		500U
+
+/* The longest wait for the vault and the boot note together. */
+#define HELPER_MAX_MS			4000U
+/* The M5IOE1 default, for when the real hold time is not known. */
+#define HOLD_UNKNOWN_MS			2000U
+#define HOLD_COMFORTABLE_MS		6000U
+
+#define SWITCH_POLL_MS			20U
+#define REPAIR_FIRST_MS			100U
+#define REPAIR_POLL_MS			250U
+#define REPAIR_MARGIN_MS		4000U
+#define WIFI_RESET_MS			1500U
 
 static int debounce_ms = -1;
 module_param(debounce_ms, int, 0644);
@@ -87,7 +115,20 @@ struct powerfail_suo_data {
 	struct workqueue_struct *wq;
 	int irq;
 	atomic_t triggered;
-	struct work_struct work;
+	bool stopping;
+	struct delayed_work work;
+
+	/* Two writers of PWR_OFF_DELAY would mix their bytes. */
+	struct mutex off_time_lock;
+	bool cutting;
+	unsigned int hold_ms;		/* As read back. 0: not known */
+
+	/* While these two differ, a countdown of the M5IOE1 may still run. */
+	atomic_t countdowns;
+	int countdowns_over;
+	ktime_t countdown_start;
+	unsigned long repair_until;
+	struct delayed_work repair;
 };
 
 static u16 clamp_off_time_ms(unsigned int ms)
@@ -104,8 +145,7 @@ static u16 clamp_off_time_ms(unsigned int ms)
  * Write order avoids transient 16-bit underflow between the two SMBus writes.
  */
 static int powerfail_set_ioe_off_time(struct powerfail_suo_data *data,
-				      unsigned int target_ms,
-				      unsigned int *readback_ms)
+				      unsigned int target_ms)
 {
 	u16 clamped = clamp_off_time_ms(target_ms);
 	unsigned int lo = clamped & 0xFF;
@@ -113,6 +153,7 @@ static int powerfail_set_ioe_off_time(struct powerfail_suo_data *data,
 	unsigned int rb_lo = 0, rb_hi = 0;
 	int ret;
 
+	WRITE_ONCE(data->hold_ms, 0);
 	if (!data->ioe_regmap)
 		return -ENODEV;
 
@@ -136,15 +177,133 @@ static int powerfail_set_ioe_off_time(struct powerfail_suo_data *data,
 			return ret;
 	}
 
-	if (readback_ms) {
-		if (regmap_read(data->ioe_regmap, M5IOE1_REG_OFF_TIME_L, &rb_lo) == 0 &&
-		    regmap_read(data->ioe_regmap, M5IOE1_REG_OFF_TIME_H, &rb_hi) == 0)
-			*readback_ms = ((rb_hi & 0xFF) << 8) | (rb_lo & 0xFF);
-		else
-			*readback_ms = clamped;
-	}
+	ret = regmap_read(data->ioe_regmap, M5IOE1_REG_OFF_TIME_L, &rb_lo);
+	if (ret)
+		return ret;
+	ret = regmap_read(data->ioe_regmap, M5IOE1_REG_OFF_TIME_H, &rb_hi);
+	if (ret)
+		return ret;
+	WRITE_ONCE(data->hold_ms, ((rb_hi & 0xFF) << 8) | (rb_lo & 0xFF));
 
 	return 0;
+}
+
+static bool countdown_may_run(struct powerfail_suo_data *data)
+{
+	return atomic_read(&data->countdowns) != READ_ONCE(data->countdowns_over);
+}
+
+/* A countdown from a short OFF pulse goes on, so a switch-off soon after it has less time. */
+static unsigned int hold_left_ms(struct powerfail_suo_data *data)
+{
+	unsigned int hold_ms = READ_ONCE(data->hold_ms);
+	s64 gone_ms;
+
+	if (!countdown_may_run(data))
+		return hold_ms;
+	gone_ms = ktime_ms_delta(ktime_get_boottime(), data->countdown_start);
+
+	return gone_ms < hold_ms ? hold_ms - (unsigned int)gone_ms : 0;
+}
+
+/* The rest of the hold time is for root writeback, SysRq U and the card. */
+static unsigned int helper_limit_ms(unsigned int hold_ms)
+{
+	if (!hold_ms)
+		hold_ms = HOLD_UNKNOWN_MS;
+	if (hold_ms < HOLD_COMFORTABLE_MS)
+		return hold_ms / 5;
+
+	return min(hold_ms / 2, HELPER_MAX_MS);
+}
+
+/*
+ * After a short OFF pulse the M5IOE1 can have cleared READY, which leaves the key LEDs in their
+ * boot sequence, and reset the hold time. Both can be set again only in POWER_ON, and the chip
+ * gets there when its countdown is over. So this polls, and the switch works in the meantime.
+ */
+static int powerfail_repair_ioe(struct powerfail_suo_data *data)
+{
+	struct regmap *map = data->ioe_regmap;
+	unsigned int rev, state, ready, lo, hi;
+	bool repaired = false;
+	int ret;
+
+	ret = regmap_read(map, M5IOE1_REG_REV, &rev);
+	if (ret)
+		return ret;
+	if (rev != M5IOE1_REV_C154)
+		return 0;
+
+	ret = regmap_read(map, M5IOE1_REG_PWR_STATE, &state);
+	if (ret)
+		return ret;
+	if (state != M5IOE1_STATE_POWER_ON)
+		return -EAGAIN;
+
+	ret = regmap_read(map, M5IOE1_REG_OFF_TIME_L, &lo);
+	if (!ret)
+		ret = regmap_read(map, M5IOE1_REG_OFF_TIME_H, &hi);
+	if (ret)
+		return ret;
+
+	if ((hi << 8 | lo) != clamp_off_time_ms(off_time_ms) || !READ_ONCE(data->hold_ms)) {
+		mutex_lock(&data->off_time_lock);
+		ret = data->cutting ? 0 : powerfail_set_ioe_off_time(data, off_time_ms);
+		mutex_unlock(&data->off_time_lock);
+		if (ret)
+			return ret;
+		repaired = true;
+	}
+
+	ret = regmap_read(map, M5IOE1_REG_READY, &ready);
+	if (ret)
+		return ret;
+	if (!(ready & M5IOE1_READY_BIT)) {
+		ret = regmap_write(map, M5IOE1_REG_READY, M5IOE1_READY_BIT);
+		if (ret)
+			return ret;
+		repaired = true;
+	}
+
+	if (repaired)
+		dev_info(data->dev, "M5IOE1 is in POWER_ON again: hold time %u ms, READY set\n",
+			 READ_ONCE(data->hold_ms));
+	return 0;
+}
+
+static void powerfail_repair_work(struct work_struct *work)
+{
+	struct powerfail_suo_data *data =
+		container_of(to_delayed_work(work), struct powerfail_suo_data, repair);
+	int countdowns = atomic_read(&data->countdowns);
+	int ret = powerfail_repair_ioe(data);
+
+	if (!ret) {
+		WRITE_ONCE(data->countdowns_over, countdowns);
+		return;
+	}
+	if (READ_ONCE(data->stopping) || READ_ONCE(data->cutting))
+		return;
+	if (time_after(jiffies, READ_ONCE(data->repair_until))) {
+		dev_warn(data->dev, "M5IOE1 does not go back to POWER_ON: %d\n", ret);
+		return;
+	}
+	queue_delayed_work(data->wq, &data->repair, msecs_to_jiffies(REPAIR_POLL_MS));
+}
+
+/* `start` is when the countdown can have started, at the earliest. */
+static void powerfail_queue_repair(struct powerfail_suo_data *data, ktime_t start,
+				   unsigned int delay_ms)
+{
+	if (!data->ioe_regmap)
+		return;
+	if (!countdown_may_run(data))
+		data->countdown_start = start;
+	atomic_inc(&data->countdowns);
+	WRITE_ONCE(data->repair_until,
+		   jiffies + msecs_to_jiffies(clamp_off_time_ms(off_time_ms) + REPAIR_MARGIN_MS));
+	mod_delayed_work(data->wq, &data->repair, msecs_to_jiffies(delay_ms));
 }
 
 static struct super_block *sync_and_pin_mount(struct device *dev,
@@ -207,22 +366,21 @@ static bool path_exists(const char *name)
 }
 
 /* Does nothing without `busy`. The helper removes `busy` when it is done. */
-static void run_helper(struct device *dev, char **argv, const char *busy, ktime_t start)
+static void run_helper(struct device *dev, char **argv, const char *busy, ktime_t start,
+		       unsigned int limit_ms)
 {
 	static char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
 
 	if (!path_exists(busy))
 		return;
 
-	/* The switch bypasses systemd. Reserve half the 8 s rail hold for
-	 * root writeback, SysRq U and the card, even if userspace stalls.
-	 */
+	/* The switch bypasses systemd, and userspace can stall. */
 	if (call_usermodehelper(argv[0], argv, envp, UMH_NO_WAIT)) {
 		dev_warn(dev, "cannot start %s\n", argv[0]);
 		return;
 	}
 	while (path_exists(busy)) {
-		if (ktime_ms_delta(ktime_get_boottime(), start) >= 4000) {
+		if (ktime_ms_delta(ktime_get_boottime(), start) >= limit_ms) {
 			dev_warn(dev, "%s not done at cutoff deadline\n", argv[0]);
 			return;
 		}
@@ -231,39 +389,75 @@ static void run_helper(struct device *dev, char **argv, const char *busy, ktime_
 	dev_info(dev, "%s done before root sync\n", argv[0]);
 }
 
-static void close_vault(struct device *dev, ktime_t start)
+static void close_vault(struct device *dev, ktime_t start, unsigned int limit_ms)
 {
 	static char *argv[] = { "/usr/bin/cz-vault", "lock", "--force", NULL };
 
-	run_helper(dev, argv, "/dev/mapper/cz_vault", start);
+	run_helper(dev, argv, "/dev/mapper/cz_vault", start, limit_ms);
 }
 
 /* The file is only there after `cz-boot-status persist on`. */
-static void note_powerfail(struct device *dev, ktime_t start)
+static void note_powerfail(struct device *dev, ktime_t start, unsigned int limit_ms)
 {
 	static char *argv[] = { "/usr/bin/cz-boot-status", "stop", "powerfail", NULL };
 
-	run_helper(dev, argv, "/var/lib/cz-boot/open", start);
+	run_helper(dev, argv, "/var/lib/cz-boot/open", start, limit_ms);
+}
+
+static unsigned int debounce_time_ms(void)
+{
+	int ms = READ_ONCE(debounce_ms);
+
+	return ms >= 0 ? (unsigned int)ms : DEFAULT_DEBOUNCE_MS;
+}
+
+static bool switch_is_on(struct powerfail_suo_data *data)
+{
+	return gpiod_get_raw_value_cansleep(data->gpiod) > 0;
+}
+
+static void powerfail_rearm(struct powerfail_suo_data *data)
+{
+	atomic_set(&data->triggered, 0);
+	if (!READ_ONCE(data->stopping))
+		enable_irq(data->irq);
+}
+
+/* The file systems are read-only now, and the switch keeps the rail up. */
+static void powerfail_restart(struct powerfail_suo_data *data, ktime_t start)
+{
+	/* systemd runs it before a restart. Without it, Wi-Fi can be dead after the start. */
+	static char *argv[] = {
+		"/usr/lib/systemd/system-shutdown/cz-cyw43439-reset", "reboot", NULL
+	};
+	static char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+
+	dev_info(data->dev, "power switch is ON again after %lld ms; restarting\n",
+		 ktime_ms_delta(ktime_get_boottime(), start));
+
+	/* Until this driver loads again, nothing else undoes these two. */
+	if (data->disabled_gpiod)
+		gpiod_set_value_cansleep(data->disabled_gpiod, 0);
+	if (data->cutting)
+		powerfail_set_ioe_off_time(data, off_time_ms);
+	if (path_exists(argv[0]) && !call_usermodehelper(argv[0], argv, envp, UMH_NO_WAIT))
+		msleep(WIFI_RESET_MS);
+	kernel_restart(NULL);
 }
 
 static void powerfail_suo_work(struct work_struct *work)
 {
 	struct powerfail_suo_data *data =
-		container_of(work, struct powerfail_suo_data, work);
-	int db_cfg = READ_ONCE(debounce_ms);
-	unsigned int db_ms = (db_cfg >= 0) ? (unsigned int)db_cfg : DEFAULT_DEBOUNCE_MS;
+		container_of(to_delayed_work(work), struct powerfail_suo_data, work);
 	unsigned int wait_limit_ms = READ_ONCE(ro_wait_ms);
 	unsigned int settle_ms = READ_ONCE(ftl_settle_ms);
 	struct path root_path, boot_path;
 	bool root_pinned = false, boot_pinned = false;
 	struct super_block *root_sb, *boot_sb;
 	unsigned int waited_ms = 0;
+	unsigned int hold_ms, limit_ms;
 	ktime_t t_start;
-	s64 elapsed_ms;
 	int val;
-
-	if (db_ms)
-		msleep(db_ms);
 
 	/*
 	 * Raw level on GPIO6:
@@ -273,28 +467,32 @@ static void powerfail_suo_work(struct work_struct *work)
 	val = gpiod_get_raw_value_cansleep(data->gpiod);
 	if (val < 0) {
 		dev_err(data->dev, "failed to read powerfail gpio: %d\n", val);
-		atomic_set(&data->triggered, 0);
-		enable_irq(data->irq);
+		powerfail_rearm(data);
 		return;
 	}
 
 	if (val > 0) {
+		unsigned int db_ms = debounce_time_ms();
+
 		dev_info(data->dev,
 			 "powerfail transient cleared during %u ms debounce\n",
 			 db_ms);
-		atomic_set(&data->triggered, 0);
-		enable_irq(data->irq);
+		powerfail_queue_repair(data, ktime_sub_ms(ktime_get_boottime(), db_ms),
+				       REPAIR_FIRST_MS);
+		powerfail_rearm(data);
 		return;
 	}
 
 	t_start = ktime_get_boottime();
+	hold_ms = hold_left_ms(data);
+	limit_ms = helper_limit_ms(hold_ms);
 
 	/* Blank LCD backlight first for immediate user feedback. */
 	if (data->backlight)
 		backlight_device_set_brightness(data->backlight, 0);
 
-	close_vault(data->dev, t_start);
-	note_powerfail(data->dev, t_start);
+	close_vault(data->dev, t_start, limit_ms);
+	note_powerfail(data->dev, t_start, limit_ms);
 
 	/*
 	 * 1. Synchronous VFS + journal flush on /boot/firmware (FAT32) and / (ext4)
@@ -337,21 +535,36 @@ static void powerfail_suo_work(struct work_struct *work)
 	if (settle_ms)
 		msleep(settle_ms);
 
-	elapsed_ms = ktime_ms_delta(ktime_get_boottime(), t_start);
 	dev_emerg(data->dev,
-		  "power-off sync+ro finished in %lld ms (ro_wait=%u ms); cutting rail\n",
-		  elapsed_ms, waited_ms);
+		  "power-off sync+ro finished in %lld ms (ro_wait=%u ms, hold=%u ms, helpers=%u ms)\n",
+		  ktime_ms_delta(ktime_get_boottime(), t_start), waited_ms, hold_ms, limit_ms);
 
-	/* 4. Assert M5IOE1 disabled pin (active-low) to cut battery power. */
+	if (switch_is_on(data)) {
+		powerfail_restart(data, t_start);
+		return;
+	}
+
+	/* 4. Nothing needs the rest of the hold time now. */
+	mutex_lock(&data->off_time_lock);
+	WRITE_ONCE(data->cutting, true);
+	powerfail_set_ioe_off_time(data, READ_ONCE(halted_off_time_ms));
+	mutex_unlock(&data->off_time_lock);
 	if (data->disabled_gpiod)
 		gpiod_set_value_cansleep(data->disabled_gpiod, 1);
 
 	/*
-	 * Normally M5IOE1 removes 5V/3.3V within a few milliseconds.
-	 * If external USB-C power keeps rails alive, halt cleanly rather than
-	 * leaving a read-only system running with a dark screen.
+	 * 5. Wait for the rail to drop. A halted system with the switch ON would look dead, so
+	 *    watch the switch for as long as the M5IOE1 can hold the rail. If the rail is still
+	 *    up after that, something else powers it: halt cleanly.
 	 */
-	msleep(500);
+	hold_ms = max(hold_ms, HOLD_UNKNOWN_MS) + 1000;
+	for (waited_ms = 0; waited_ms < hold_ms; waited_ms += SWITCH_POLL_MS) {
+		if (switch_is_on(data)) {
+			powerfail_restart(data, t_start);
+			return;
+		}
+		msleep(SWITCH_POLL_MS);
+	}
 	kernel_power_off();
 }
 
@@ -363,7 +576,7 @@ static irqreturn_t powerfail_suo_irq_handler(int irq, void *dev_id)
 		return IRQ_HANDLED;
 
 	disable_irq_nosync(data->irq);
-	queue_work(data->wq, &data->work);
+	queue_delayed_work(data->wq, &data->work, msecs_to_jiffies(debounce_time_ms()));
 
 	return IRQ_HANDLED;
 }
@@ -373,10 +586,14 @@ static int powerfail_sys_off_prepare(struct sys_off_data *sys_data)
 	struct powerfail_suo_data *data = sys_data->cb_data;
 	unsigned int halt_ms = READ_ONCE(halted_off_time_ms);
 
-	if (atomic_xchg(&data->triggered, 1))
+	/* The switch-off work came here through kernel_power_off(), and did all this. */
+	if (current_work() == &data->work.work)
 		return NOTIFY_DONE;
 
+	WRITE_ONCE(data->stopping, true);
 	disable_irq(data->irq);
+	cancel_delayed_work_sync(&data->work);
+	cancel_delayed_work_sync(&data->repair);
 
 	if (data->backlight)
 		backlight_device_set_brightness(data->backlight, 0);
@@ -385,9 +602,9 @@ static int powerfail_sys_off_prepare(struct sys_off_data *sys_data)
 	 * Shorten M5IOE1 PWR_OFF_DELAY on clean software shutdown so sliding
 	 * the physical switch OFF after CPU halt cuts battery power in ~0.25 s.
 	 */
-	powerfail_set_ioe_off_time(data, halt_ms, NULL);
+	powerfail_set_ioe_off_time(data, halt_ms);
 
-	/* If the physical switch is already OFF, cut battery rail immediately. */
+	/* With the switch already OFF, the rail drops soon. Keep the panel dark until then. */
 	if (data->disabled_gpiod &&
 	    gpiod_get_raw_value_cansleep(data->gpiod) == 0)
 		gpiod_set_value_cansleep(data->disabled_gpiod, 1);
@@ -404,8 +621,18 @@ static void powerfail_destroy_wq(void *ptr)
 {
 	struct powerfail_suo_data *data = ptr;
 
-	cancel_work_sync(&data->work);
 	destroy_workqueue(data->wq);
+}
+
+/* Runs before devm frees the IRQ: the work calls enable_irq(). */
+static void powerfail_quiesce(void *ptr)
+{
+	struct powerfail_suo_data *data = ptr;
+
+	WRITE_ONCE(data->stopping, true);
+	disable_irq(data->irq);
+	cancel_delayed_work_sync(&data->work);
+	cancel_delayed_work_sync(&data->repair);
 }
 
 static void powerfail_bind_ioe_regmap(struct powerfail_suo_data *data)
@@ -413,7 +640,6 @@ static void powerfail_bind_ioe_regmap(struct powerfail_suo_data *data)
 	struct device *dev = data->dev;
 	struct device_node *np;
 	struct i2c_client *i2c;
-	unsigned int rb_ms = 0;
 	int ret;
 
 	np = of_parse_phandle(dev->of_node, "disabled-gpios", 0);
@@ -435,12 +661,12 @@ static void powerfail_bind_ioe_regmap(struct powerfail_suo_data *data)
 		return;
 	}
 
-	ret = powerfail_set_ioe_off_time(data, off_time_ms, &rb_ms);
+	ret = powerfail_set_ioe_off_time(data, off_time_ms);
 	if (ret)
 		dev_warn(dev, "failed to set M5IOE1 PWR_OFF_DELAY: %d\n", ret);
 	else
 		dev_info(dev, "M5IOE1 PWR_OFF_DELAY set to %u ms (readback=%u ms)\n",
-			 clamp_off_time_ms(off_time_ms), rb_ms);
+			 clamp_off_time_ms(off_time_ms), data->hold_ms);
 }
 
 static int powerfail_suo_probe(struct platform_device *pdev)
@@ -456,7 +682,11 @@ static int powerfail_suo_probe(struct platform_device *pdev)
 
 	data->dev = dev;
 	atomic_set(&data->triggered, 0);
-	INIT_WORK(&data->work, powerfail_suo_work);
+	atomic_set(&data->countdowns, 0);
+	mutex_init(&data->off_time_lock);
+	INIT_DELAYED_WORK(&data->work, powerfail_suo_work);
+	INIT_DELAYED_WORK(&data->repair, powerfail_repair_work);
+	platform_set_drvdata(pdev, data);
 
 	if (debounce_ms < 0) {
 		if (of_property_read_u32(dev->of_node, "debounce-ms", &dt_debounce) == 0 &&
@@ -491,13 +721,24 @@ static int powerfail_suo_probe(struct platform_device *pdev)
 	/*
 	 * Dedicated high-priority unbound workqueue so our shutdown handler
 	 * never stalls behind or deadlocks with system_wq (where SysRq U runs).
+	 * Two at a time: a repair that waits for a blocked bus must not delay a switch-off.
 	 */
 	data->wq = alloc_workqueue("powerfail_suo",
-				   WQ_UNBOUND | WQ_HIGHPRI | WQ_MEM_RECLAIM, 1);
+				   WQ_UNBOUND | WQ_HIGHPRI | WQ_MEM_RECLAIM, 2);
 	if (!data->wq)
 		return -ENOMEM;
 
 	ret = devm_add_action_or_reset(dev, powerfail_destroy_wq, data);
+	if (ret)
+		return ret;
+
+	ret = devm_request_irq(dev, data->irq, powerfail_suo_irq_handler,
+			       0, dev_name(dev), data);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to request irq %d\n", data->irq);
+
+	ret = devm_add_action_or_reset(dev, powerfail_quiesce, data);
 	if (ret)
 		return ret;
 
@@ -509,13 +750,8 @@ static int powerfail_suo_probe(struct platform_device *pdev)
 	if (ret)
 		dev_warn(dev, "failed to register sys-off prepare handler: %d\n", ret);
 
-	ret = devm_request_irq(dev, data->irq, powerfail_suo_irq_handler,
-			       0, dev_name(dev), data);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "failed to request irq %d\n", data->irq);
-
-	platform_set_drvdata(pdev, data);
+	/* After a restart with the switch, a countdown from before it can still run. */
+	powerfail_queue_repair(data, 0, 0);
 
 	dev_info(dev,
 		 "probed: irq=%d, debounce=%d ms, off_time=%u ms, ro_wait=%u ms, settle=%u ms\n",
@@ -543,5 +779,5 @@ module_platform_driver(powerfail_suo_driver);
 
 MODULE_AUTHOR("dianjixz <dianjixz@m5stack.com>");
 MODULE_DESCRIPTION("CardputerZero synchronous power-fail sync/remount-ro/cutoff driver");
-MODULE_VERSION("3");
+MODULE_VERSION("4");
 MODULE_LICENSE("GPL");

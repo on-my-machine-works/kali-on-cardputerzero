@@ -280,8 +280,8 @@ pub enum Lock {
     Emergency,
 }
 
-/// Also runs when the power goes: `powerfail_suo` starts it and waits 4 s for the mapping
-/// to go. Without an open vault it does nothing.
+/// Also runs when the power goes: `powerfail_suo` starts it and waits up to 4 s for the mapping
+/// to go, or less when the power lasts for a shorter time. Without an open vault it does nothing.
 pub fn lock(env: &Env, how: Lock, container: Option<&Container>) -> Result<()> {
     let Some(dev) = mapping() else {
         adopt::forget_adopted(env);
@@ -571,10 +571,12 @@ mod tests {
         assert!(TERM_WAIT + KILL_WAIT + CLOSE_WAIT < limit);
         assert!(WIPE_TERM_WAIT + WIPE_KILL_WAIT + WIPE_CLOSE_WAIT < Duration::from_secs(1));
         let driver = include_str!("../../../../src/powerfail_suo.c");
-        assert!(
-            driver.contains("start) >= 4000"),
-            "the driver waits 4 s for the mapping"
-        );
-        assert!(TERM_WAIT + KILL_WAIT + CLOSE_WAIT < Duration::from_secs(4));
+        let wait = driver
+            .lines()
+            .find_map(|l| l.strip_prefix("#define HELPER_MAX_MS"))
+            .and_then(|l| l.trim().strip_suffix('U'))
+            .unwrap();
+        let wait = Duration::from_millis(wait.parse().unwrap());
+        assert!(TERM_WAIT + KILL_WAIT + CLOSE_WAIT < wait);
     }
 }

@@ -97,7 +97,7 @@ Every part of the system fits the handheld screen, thumb keyboard, and hardware 
 - The browser Web KVM (`:8899`) is off by default. A PIN protects the live screen, the remote keyboard, and the Kali desktop.
 - `Menu -> Apps` groups Kali, M5, and Flipper apps by category. `App Manager` installs or removes apps from both stores.
 - By default, Sway stays running while an HDMI monitor is connected, Remote VNC is enabled, or a Web KVM `Desktop` tab is open. Closing a VNC viewer leaves Remote VNC enabled.
-- When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff.
+- When you flip the physical power switch off, the kernel blanks the LCD, flushes writes, and remounts `/` and `/boot/firmware` read-only before cutoff. If you flip it on again before the power is gone, the device restarts.
 
 ## Boot Time, Memory, Disk, and Battery Life
 
