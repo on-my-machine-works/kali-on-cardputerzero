@@ -184,9 +184,11 @@ impl MtrTrace {
     /// Feed one raw line: `x idx seq`, `h idx ip`, `d idx name`, `p idx usec seq`.
     pub fn feed(&mut self, line: &str) {
         let mut it = line.split_whitespace();
-        let (Some(kind), Some(idx)) = (it.next(), it.next().and_then(|v| v.parse::<u32>().ok())) else {
+        // A hop is a TTL, so it fits in a byte.
+        let (Some(kind), Some(idx)) = (it.next(), it.next().and_then(|v| v.parse::<u8>().ok())) else {
             return;
         };
+        let idx = u32::from(idx);
         match kind {
             "x" => {
                 self.probes += 1;
@@ -210,7 +212,7 @@ impl MtrTrace {
                     let h = self.hop(idx);
                     h.recv += 1;
                     h.last_us = us;
-                    h.sum_us += us;
+                    h.sum_us = h.sum_us.saturating_add(us);
                     h.worst_us = h.worst_us.max(us);
                     h.best_us = if h.recv == 1 { us } else { h.best_us.min(us) };
                 }
@@ -441,6 +443,16 @@ mod tests {
         assert!(h1.worst_ms().unwrap() >= h1.avg_ms().unwrap());
         assert!(hops.iter().all(|h| (0.0..=100.0).contains(&h.loss_pct())));
         assert!(t.cycles() >= 1);
+    }
+
+    #[test]
+    fn mtr_extreme_numbers() {
+        let mut t = MtrTrace::default();
+        for l in ["p 0 18446744073709551615", "p 0 2", "h 4294967295 192.0.2.1", "h 256 192.0.2.1"] {
+            t.feed(l);
+        }
+        let hops = t.hops();
+        assert_eq!((hops.len(), hops[0].recv, hops[0].worst_us), (1, 2, u64::MAX));
     }
 
     #[test]
