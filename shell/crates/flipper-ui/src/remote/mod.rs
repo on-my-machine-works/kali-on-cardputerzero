@@ -1649,11 +1649,12 @@ const TUNNEL_SCENES: [&str; 6] =
 
 /// Each word is from a fixed list, except the name of the profile, which has no `/` and no
 /// leading `-`. No shell reads them.
-fn vpn_arguments(body: &serde_json::Value) -> Option<Vec<&str>> {
+fn vpn_arguments(body: &serde_json::Value) -> Option<Vec<String>> {
     let profile = || body["profile"].as_str().filter(|name| is_valid_tunnel_profile_name(name));
+    let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
     match body["action"].as_str()? {
-        "off" => Some(vec!["down"]),
-        "verify" => Some(vec!["verify", "--json"]),
+        "off" => Some(words(&["down"])),
+        "verify" => Some(words(&["verify", "--json"])),
         "start" => {
             let scene = TUNNEL_SCENES.into_iter().find(|s| body["scene"] == *s)?;
             let storage =
@@ -1664,7 +1665,11 @@ fn vpn_arguments(body: &serde_json::Value) -> Option<Vec<&str>> {
                 args.extend(["--profile", profile()?]);
             }
             args.extend(["--storage", storage]);
-            Some(args)
+            Some(words(&args))
+        }
+        "save" => {
+            let file = format!("/run/cz-tunnel/profiles/{}.json", profile()?);
+            Some(words(&["import", "--from", "file", &file, "--storage", "persistent"]))
         }
         _ => None,
     }
@@ -1680,6 +1685,7 @@ fn tunnel_control(bytes: &[u8]) -> String {
     let Ok(_guard) = BUSY.try_lock() else {
         return json!({"ok":false,"said":"A tunnel action is already running."}).to_string();
     };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = run_cz_tunnel(&args, None);
     // A failed Verify exits nonzero but still prints a JSON report.
     if args[0] == "verify" {
@@ -1694,6 +1700,7 @@ fn tunnel_control(bytes: &[u8]) -> String {
     match result {
         Ok(_) => json!({"ok":true,"said":match args[0] {
             "down" => "Tunnel stopped.",
+            "import" => "Profile saved to disk.",
             _ => "Tunnel started.",
         }}),
         Err(_) => json!({"ok":false,"said":"That did not work. Check the profile and connection on the device."}),
@@ -2120,6 +2127,13 @@ mod tests {
         );
         start["profile"].take();
         assert!(vpn_arguments(&start).is_none(), "a request without the field");
+        let save = |name| vpn_arguments(&json!({"action":"save","profile":name}));
+        let file = "/run/cz-tunnel/profiles/home.wg.json";
+        assert_eq!(
+            save("home.wg").unwrap(),
+            ["import", "--from", "file", file, "--storage", "persistent"]
+        );
+        assert!(["", "../state", "a/b", "a b", "-a", "a;id"].iter().all(|n| save(n).is_none()));
         assert_eq!(vpn_arguments(&json!({"action":"off"})).unwrap(), ["down"]);
         assert_eq!(vpn_arguments(&json!({"action":"verify"})).unwrap(), ["verify", "--json"]);
     }

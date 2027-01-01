@@ -381,6 +381,7 @@ function flipperTunnelDropzone(releaseKeys) {
       </div>
       <div class="tz-row">
         <label>Storage <select id="tz-storage"><option value="ephemeral">RAM</option><option value="persistent">Disk</option></select></label>
+        <button type="button" data-action="save" disabled>Save to disk</button>
         <button type="button" data-action="start" disabled>Start</button>
         <button type="button" data-action="verify" disabled>Verify</button>
         <button type="button" data-action="off" disabled>OFF</button>
@@ -413,7 +414,7 @@ function flipperTunnelDropzone(releaseKeys) {
   const profile = box.querySelector('#tz-profile');
   const scene = box.querySelector('#tz-scene');
   const actions = box.querySelectorAll('[data-action]');
-  let timer, busy = false, state = null, generation = 0;
+  let timer, busy = false, state = null, generation = 0, inRam = new Set();
   const msgEl = box.querySelector('#tz-msg');
   const closeBtn = box.querySelector('#tz-close');
   const submitBtn = box.querySelector('#tz-submit');
@@ -436,13 +437,14 @@ function flipperTunnelDropzone(releaseKeys) {
     for (const button of actions) {
       const action = button.dataset.action;
       button.disabled = busy || !state || (action === 'start' && needsProfile && !profile.value)
+        || (action === 'save' && !inRam.has(profile.value))
         || (action === 'verify' && !state.active)
         || (action === 'off' && !state.active && state.badge !== 'KILL');
     }
     submitBtn.disabled = busy || location.protocol !== 'https:';
   }
   profile.onchange = scene.onchange = controls;
-  async function refreshStatus(list = true, selected = profile.value) {
+  async function refreshStatus(list = true, selected = profile.value, keepScene = false) {
     const id = ++generation;
     clearTimeout(timer);
     try {
@@ -456,12 +458,16 @@ function flipperTunnelDropzone(releaseKeys) {
       stateEl.textContent = [st.badge || st.status || 'OFF', st.scene, st.profile].filter(Boolean).join(' · ');
       if (list) {
         profile.replaceChildren(new Option('Choose profile', ''));
+        inRam = new Set();
         for (const p of data.profiles) {
-          if (p.name) profile.add(new Option(p.name + ' · ' + p.engine, p.name));
+          if (!p.name) continue;
+          const ram = p.storage === 'ephemeral';
+          if (ram) inRam.add(p.name);
+          profile.add(new Option(p.name + ' · ' + p.engine + (ram ? ' · RAM' : ''), p.name));
         }
         profile.value = selected || st.profile || '';
         if (profile.selectedIndex < 0) profile.selectedIndex = 0;
-        if ([...scene.options].some(o => o.value === st.scene)) scene.value = st.scene;
+        if (!keepScene && [...scene.options].some(o => o.value === st.scene)) scene.value = st.scene;
         box.querySelector('#tz-import').open = !data.profiles.length;
       }
     } catch (e) {
@@ -496,7 +502,7 @@ function flipperTunnelDropzone(releaseKeys) {
       say('Connection interrupted. Check the device before retrying.', true);
     } finally {
       busy = false;
-      if (box.open) refreshStatus(false);
+      if (box.open) refreshStatus(action === 'save', profile.value, true);
     }
   };
   box.onclose = () => {
