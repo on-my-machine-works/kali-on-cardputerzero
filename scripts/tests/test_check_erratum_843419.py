@@ -219,8 +219,8 @@ v:      .skip 8
             return Path(tmp, "a").read_bytes()
 
     def test_a_link_without_the_fix(self):
-        data = self.link(1020, "-Ttext=0x400000")
-        self.assertEqual([(hit.address, hit.sequence) for hit in check.scan(data)], [(0x400FF8, 1)])
+        data = self.link(1020, "-Ttext=0x410000")
+        self.assertEqual([(hit.address, hit.sequence) for hit in check.scan(data)], [(0x410FF8, 1)])
 
     def test_headers_that_grow_after_the_linker_looked_for_the_sequence(self):
         """PR 34200. The result must match the linked code, whether or not this ld has the fault."""
