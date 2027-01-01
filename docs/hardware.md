@@ -158,7 +158,7 @@ A microSD card can keep old copies of overwritten data in places that software c
 
 ## Read the Status of the Power Chip
 
-The `M5IOE1` chip (`0x4f` on `i2c-1`) keeps the power on for 8 seconds after you flip the power switch off. Its kernel driver shows the state of the chip to all users, without `sudo`:
+The `M5IOE1` chip (`0x4f` on `i2c-1`) keeps the power on after you flip the power switch off, so that Linux can save its data. This takes about 3 seconds, and the key LEDs run in reverse during that time. If the SD card is slow or the save fails, the power stays on for up to 8 seconds. The kernel driver of the chip shows the state of the chip to all users, without `sudo`:
 
 ```bash
 cat /sys/devices/platform/powerfail/m5ioe1_status
@@ -169,7 +169,7 @@ cat /sys/devices/platform/powerfail/m5ioe1_status
 | `uid`, `rev` | The type of the chip and its firmware. Other firmware than `0x5a` shows only these two. |
 | `ready` | `1`: Linux has started. With `0`, the key LEDs show the start pattern. |
 | `gpio_lock` | `1`: the pin that holds the power is protected. |
-| `pwr_off_delay_ms` | How long the power stays on after the switch goes off. |
+| `pwr_off_delay_ms` | The longest time that the power stays on after the switch goes off. |
 | `pwr_state` | `0` idle, `1` on, `2` the switch moved, `3` the power goes off soon, `4` back to idle. |
 | `pwr_det_mv`, `pwr_det_th_mv` | The voltage behind the switch, and the level above which the switch counts as on. The battery has about two times `pwr_det_mv`. |
 | `hw_version`, `minor_version` | The board version: `0x03` is V0.3, `0x06` is V0.6, and `0x07` to `0x0a` are V7 to V10. |

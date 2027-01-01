@@ -53,7 +53,7 @@ The screen shows how many files moved and how many stayed. `cz-vault status` sho
 
 To unlock the vault and leave the files in RAM, run `sudo cz-vault open --no-adopt-loot`.
 
-Shut down from the menu to give the vault time to close. The power switch leaves about eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. It allows less if you flipped the switch shortly before, because then less time is left. You can lose recent writes if the card is slow or a program has unsaved changes.
+Shut down from the menu to give the vault time to close. The power switch leaves up to eight seconds before power runs out. The device allows up to four seconds to close the vault before it flushes the SD card. It allows less if you flipped the switch shortly before, because then less time is left. You can lose recent writes if the card is slow or a program has unsaved changes.
 
 [MTP](usb-and-wireless.md#share-files-over-mtp) does not show the vault. To share a file, copy it to `~/Public`. That copy is not encrypted.
 
