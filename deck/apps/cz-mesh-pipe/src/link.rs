@@ -336,10 +336,9 @@ mod tests {
             format!("meshtasticd (:4403) unreachable: {refused}")
         );
 
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = free.local_addr().unwrap().to_string();
-        drop(free);
-        let mut link = Link::to(&host);
+        // The port of a closed listener can go to another test at once. Port 1 is never given out.
+        let host = "127.0.0.1:1";
+        let mut link = Link::to(host);
         assert!(link.shared.is_none(), "cz-mesh talks to this device only");
         assert_eq!(
             link.send(1, "CZ ALERT"),

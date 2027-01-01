@@ -436,10 +436,8 @@ mod tests {
 
     #[test]
     fn a_text_without_a_service_fails_and_does_not_wait_for_ever() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let mesh = Running::at(addr);
+        // The port of a closed listener can go to another test at once. Port 1 is never given out.
+        let mesh = Running::at(([127, 0, 0, 1], 1).into());
         mesh.send(1, "lost");
         let MeshEvent::Sent(out, Err(why)) = mesh.next() else {
             panic!("not refused");
