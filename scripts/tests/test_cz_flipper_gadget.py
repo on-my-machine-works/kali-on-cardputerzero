@@ -389,8 +389,8 @@ class Mtp(Rig):
         for path in (r"My\ Files", r"a\:b", r"it\'s", r"back\\slash"):
             self.assertIn(f"--property=BindPaths=/home/kali/{path}:/home/kali/{path}:norbind", self.binds())
         self.assertIn(r"--property=BindReadOnlyPaths=/home/kali/My\ Files:", self.binds())
-        for name in ("hi", "link"):
-            self.assertNotIn(name, self.binds())
+        for name in ("say", "link"):
+            self.assertNotIn(f"/home/kali/{name}", self.binds())
         self.assertNotIn("/home/kali/say", self.used_config.read_text())
         self.assertIn("its name has a quote", done.stderr)
 
