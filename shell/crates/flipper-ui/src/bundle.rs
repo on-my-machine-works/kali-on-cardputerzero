@@ -391,7 +391,7 @@ mod imp {
         let shoff = u64::from_le_bytes(header[0x28..0x30].try_into().ok()?);
         let shentsize = u64::from(u16::from_le_bytes(header[0x3a..0x3c].try_into().ok()?));
         let shnum = u64::from(u16::from_le_bytes(header[0x3c..0x3e].try_into().ok()?));
-        let mut end = shoff + shentsize * shnum;
+        let mut end = shoff.checked_add(shentsize * shnum)?;
         if shentsize >= 64 {
             for i in 0..shnum {
                 file.seek(SeekFrom::Start(shoff + i * shentsize)).ok()?;
@@ -404,7 +404,7 @@ mod imp {
                 }
                 let off = u64::from_le_bytes(section[0x18..0x20].try_into().ok()?);
                 let size = u64::from_le_bytes(section[0x20..0x28].try_into().ok()?);
-                end = end.max(off + size);
+                end = end.max(off.checked_add(size)?);
             }
         }
         (end > 0).then_some(end)
@@ -494,6 +494,12 @@ mod imp {
             assert!(is_type2(&header));
             let mut cursor = Cursor::new(elf.clone());
             assert_eq!(squashfs_offset(&header, &mut cursor), Some(600));
+            let mut far = elf.clone();
+            far[64 + 0x18..64 + 0x20].fill(0xff);
+            assert_eq!(squashfs_offset(&header, &mut Cursor::new(far)), None);
+            let mut past = header;
+            past[0x28..0x30].fill(0xff);
+            assert_eq!(squashfs_offset(&past, &mut cursor), None);
             let mut plain = header;
             plain[8..11].copy_from_slice(b"\0\0\0");
             assert!(!is_type2(&plain));
