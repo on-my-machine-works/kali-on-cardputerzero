@@ -277,6 +277,37 @@ restore_stock_boot_on_p1() {
     fi
 }
 
+is_kali_boot_config() {
+    grep -q '^[[:space:]]*os_prefix=kali/' "$1" 2>/dev/null
+}
+
+is_staging_boot_config() {
+    grep -q '^[[:space:]]*initramfs[[:space:]][[:space:]]*initramfs-kali-installer' "$1" 2>/dev/null
+}
+
+is_staging_cmdline() {
+    grep -q 'kali_cz_install=1' "$1" 2>/dev/null
+}
+
+# A snapshot taken only at install time would undo every later host edit on the
+# way back from Kali. Skip the Kali and staging configs: they are not the host's.
+refresh_stock_snapshot() {
+    rs_dir="$1"
+    rs_cfg="$rs_dir/config.txt"
+    rs_cmd="$rs_dir/cmdline.txt"
+    if [ -s "$rs_cfg" ] && ! is_kali_boot_config "$rs_cfg" && ! is_staging_boot_config "$rs_cfg"; then
+        cp -f "$rs_cfg" "$rs_dir/config.stock.txt.tmp"
+        sync
+        mv -f "$rs_dir/config.stock.txt.tmp" "$rs_dir/config.stock.txt"
+    fi
+    if [ -s "$rs_cmd" ] && ! is_staging_cmdline "$rs_cmd"; then
+        cp -f "$rs_cmd" "$rs_dir/cmdline.stock.txt.tmp"
+        sync
+        mv -f "$rs_dir/cmdline.stock.txt.tmp" "$rs_dir/cmdline.stock.txt"
+    fi
+    sync
+}
+
 make_work_dir() {
     mkdir -p /tmp
     if command -v mktemp >/dev/null 2>&1; then
@@ -1114,6 +1145,7 @@ run_switch_os() {
     case "$TARGET_OS" in
         kali)
             [ -f "$BOOT_DIR/config.kali.txt" ] || { echo "Dual-Boot Kali config missing in $BOOT_DIR" >&2; return 1; }
+            refresh_stock_snapshot "$BOOT_DIR"
             cp -f "$BOOT_DIR/config.kali.txt" "$BOOT_DIR/config.txt.tmp"
             sync
             mv -f "$BOOT_DIR/config.txt.tmp" "$BOOT_DIR/config.txt"

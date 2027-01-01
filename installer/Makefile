@@ -40,6 +40,7 @@ deb: assets
 check: deb
 	python3 tests/test_store_compliance.py
 	bash tests/test_sources.sh
+	bash tests/test_boot_snapshot.sh
 
 test: check
 	./tests/test_offline_shrink.sh

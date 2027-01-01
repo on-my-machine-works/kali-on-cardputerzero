@@ -245,8 +245,12 @@ echo "[*] 3. Testing Dual-Boot OS switching (Kali <-> Stock) & Online Dual-Boot 
 mount "${LOOP_STOCK}p1" "$WORK/mnt_p1"
 "$ENGINE" switch-os stock --boot-dir "$WORK/mnt_p1"
 ! grep -q "os_prefix=kali/" "$WORK/mnt_p1/config.txt" || { echo "FAIL: switch-os stock kept os_prefix"; exit 1; }
+echo "gpu_mem=128" >> "$WORK/mnt_p1/config.txt"
 "$ENGINE" switch-os kali --boot-dir "$WORK/mnt_p1"
 grep -qxF "os_prefix=kali/" "$WORK/mnt_p1/config.txt" || { echo "FAIL: switch-os kali missing os_prefix"; exit 1; }
+"$ENGINE" switch-os stock --boot-dir "$WORK/mnt_p1"
+grep -qxF "gpu_mem=128" "$WORK/mnt_p1/config.txt" || { echo "FAIL: return to Stock undid a host config.txt edit"; exit 1; }
+"$ENGINE" switch-os kali --boot-dir "$WORK/mnt_p1"
 
 # Mount p2 live (just like running Stock OS!) and run online remove-dualboot!
 mount "${LOOP_STOCK}p2" "$WORK/mnt_p2"
