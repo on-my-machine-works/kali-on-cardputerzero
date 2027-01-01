@@ -91,6 +91,9 @@ shell/bin/cz-term/scripts/run-conformance.sh
 # License notices: make sure that they list every Rust crate in the binaries:
 python3 scripts/ci/check_crate_notices.py
 
+# CPU erratum 843419: make sure that no binary has code that the Cortex-A53 can run with a wrong address:
+python3 scripts/ci/check_erratum_843419.py work/prebuilt-shell
+
 # Check MTP and live deployment without connecting a device
 python3 -m unittest scripts.tests.test_cz_flipper_gadget scripts.tests.test_deploy_live
 
