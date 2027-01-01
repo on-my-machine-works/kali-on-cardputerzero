@@ -63,7 +63,7 @@ copy_with_libs() {
 
 HOST_TOOLS="sh dash awk grep cat mount umount mkdir cp mv rm ln readlink chmod sleep sync
 pivot_root date blockdev blkid wipefs partx e2fsck resize2fs dumpe2fs tune2fs xz sha256sum od
-sed head tail cut tr wc dd df du rmdir mktemp chown basename dirname ls mknod reboot stat"
+sed head tail cut tr wc dd df du chroot rmdir mktemp chown basename dirname ls mknod reboot stat"
 for tool in $HOST_TOOLS; do
     # Take the system's own binary, not a wrapper earlier in PATH.
     p=""
@@ -185,7 +185,20 @@ run_kci_init
 grep -q 'could not build the staging root' "$WORK/kci.log" || fail "failure not logged"
 echo "[PASS] host boot files restored, plan removed"
 
-echo "[*] 3. A staging cmdline with no plan restores the host's cmdline"
+echo "[*] 3. A staging shell that does not run restores the host boot files"
+mount "$LOOP2" "$WORK/p2"
+install -m 0755 "$ROOT/libexec/kali-cz-engine.sh" "$WORK/p2$LIBDIR/kali-cz-engine.sh"
+printf '#!/bin/sh\nexit 127\n' > "$WORK/p2/usr/sbin/chroot"
+chmod 0755 "$WORK/p2/usr/sbin/chroot"
+umount "$WORK/p2"
+reset_p1 plan
+run_kci_init
+[[ -z "$(p1_file probe.txt)" ]] || fail "the runner started with a broken shell"
+[[ "$(p1_file cmdline.txt)" == "$(p1_file cmdline.stock.txt)" ]] || fail "cmdline.txt not restored with a broken shell"
+grep -q 'the staging shell does not run' "$WORK/kci.log" || fail "broken shell not logged"
+echo "[PASS] host boot files restored"
+
+echo "[*] 4. A staging cmdline with no plan restores the host's cmdline"
 reset_p1 noplan
 run_kci_init
 [[ "$(p1_file cmdline.txt)" == "$(p1_file cmdline.stock.txt)" ]] || fail "cmdline.txt not restored without a plan"

@@ -223,8 +223,6 @@ plan_present() {
     return "$pp_rc"
 }
 
-# Hand over to the host's own init. exec only returns if it fails, and PID 1
-# must not exit, so reboot then.
 boot_host_init() {
     for hi in /sbin/init /lib/systemd/systemd /usr/lib/systemd/systemd; do
         [ -x "$hi" ] && exec "$hi" "$@"
@@ -249,6 +247,10 @@ stage1() {
 
     load_modules
     build_newroot || fail_to_host "could not build the staging root" /boot/firmware
+    # A failed exec ends the shell, and PID 1 must not exit. Prove that the
+    # copied shell runs while the host's tools can still undo the staging.
+    chroot "$NEWROOT" /bin/sh -n "$LIBDIR/kci-init" ||
+        fail_to_host "the staging shell does not run" /boot/firmware
 
     cd "$NEWROOT" || fail_to_host "cannot enter $NEWROOT" /boot/firmware
     pivot_root . ".$OLDROOT" || { cd / ; fail_to_host "pivot_root failed" /boot/firmware; }
