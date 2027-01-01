@@ -309,6 +309,33 @@ refresh_stock_snapshot() {
     sync
 }
 
+# Dual-Boot rewrites the partition table with p1, p2 and its own p3, so any
+# other partition would be lost. p3 is ours if a boot file on p1 names its
+# PARTUUID: the marker of an unfinished install, the state file, or Kali's
+# cmdline.txt.
+check_kali_partition() {
+    ck_disk="$1"
+    ck_boot="$2"
+    ck_p3="$(part_dev "$ck_disk" 3)"
+    ck_dump="$(sfdisk -d "$ck_disk")" || return 1
+    ck_other="$(printf '%s\n' "$ck_dump" | awk -v p1="$(part_dev "$ck_disk" 1)" \
+        -v p2="$(part_dev "$ck_disk" 2)" -v p3="$ck_p3" \
+        '$2 == ":" && /start=/ && $1 != p1 && $1 != p2 && $1 != p3 { print $1; exit }')"
+    if [ -n "$ck_other" ]; then
+        echo "Card has an extra partition (${ck_other##*/}). Back it up, then flash from a PC." >&2
+        return 1
+    fi
+    printf '%s\n' "$ck_dump" | awk -v p3="$ck_p3" '$1 == p3 { found=1 } END { exit !found }' || return 0
+    ck_id="$(printf '%s\n' "$ck_dump" | awk '/^label-id:/ { sub(/^0x/, "", $2); print $2 }')"
+    for ck_file in kali-dualboot.pending kali-dualboot.state kali/cmdline.txt; do
+        if grep -qiE "PARTUUID=${ck_id}-03([[:space:]]|\$)" "$ck_boot/$ck_file" 2>/dev/null; then
+            return 0
+        fi
+    done
+    echo "Partition ${ck_p3##*/} is not Kali's. Back it up, then flash from a PC." >&2
+    return 1
+}
+
 make_work_dir() {
     mkdir -p /tmp
     if command -v mktemp >/dev/null 2>&1; then
@@ -511,6 +538,11 @@ run_dualboot() {
     # First restore Stock boot files on p1 so any pre-partition abort boots Stock cleanly
     restore_stock_boot_on_p1 "$P1_DEV" "$WORK"
 
+    mkdir -p "$WORK/boot_fw"
+    mount -t vfat -o ro "$P1_DEV" "$WORK/boot_fw"
+    check_kali_partition "$DISK" "$WORK/boot_fw"
+    umount "$WORK/boot_fw"
+
     # Inspect archive on p2 (or external XZ_FILE) and capture existing Wi-Fi profiles early
     mkdir -p "$WORK/src_p2" "$WORK/saved_wifi"
     SRC_XZ="$XZ_FILE"
@@ -710,6 +742,11 @@ run_dualboot() {
 
     update_status "RUNNING" 31 "Creating Kali partition (p3)" "Preserving Stock PARTUUIDs..." "$P3_DEV"
     SAFE_TO_ROLLBACK=1
+    # Claim p3 before it exists, so a retry after a power loss accepts it.
+    mount -t vfat "$P1_DEV" "$WORK/boot_fw"
+    printf 'KALI_PARTUUID=%s-03\n' "${LABEL_ID#0x}" > "$WORK/boot_fw/kali-dualboot.pending"
+    sync
+    umount "$WORK/boot_fw"
     {
         echo "label: dos"
         if [ -n "$LABEL_ID" ]; then echo "label-id: $LABEL_ID"; fi
@@ -956,7 +993,8 @@ EOF
     } > "$WORK/boot_fw/config.kali.txt"
 
     cp -f "$WORK/boot_fw/config.kali.txt" "$WORK/boot_fw/config.txt.tmp"
-    rm -f "$WORK/boot_fw/initramfs-kali-installer" "$WORK/boot_fw/kali-install.plan"
+    rm -f "$WORK/boot_fw/initramfs-kali-installer" "$WORK/boot_fw/kali-install.plan" \
+          "$WORK/boot_fw/kali-dualboot.pending"
     cat > "$WORK/boot_fw/kali-dualboot.state" <<EOF
 DUALBOOT=1
 STOCK_PART=${P2_DEV}
@@ -1205,6 +1243,8 @@ run_remove_dualboot() {
         return 1
     fi
 
+    check_kali_partition "$DISK" "$BOOT_DIR"
+
     if [ -b "$P3_DEV" ]; then
         umount "$P3_DEV" 2>/dev/null || true
         wipefs -a "$P3_DEV" >/dev/null 2>&1 || true
@@ -1217,7 +1257,8 @@ run_remove_dualboot() {
     fi
     if [ -d "$BOOT_DIR" ] && [ -f "$BOOT_DIR/config.stock.txt" ]; then
         run_switch_os stock --boot-dir "$BOOT_DIR"
-        rm -rf "$BOOT_DIR/kali" "$BOOT_DIR/config.kali.txt" "$BOOT_DIR/kali-dualboot.state"
+        rm -rf "$BOOT_DIR/kali" "$BOOT_DIR/config.kali.txt" "$BOOT_DIR/kali-dualboot.state" \
+               "$BOOT_DIR/kali-dualboot.pending"
         sync
     fi
 

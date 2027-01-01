@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Dual-Boot must refuse a card it would damage, before it changes anything:
+# a partition that is not Kali's.
+set -euo pipefail
+
+if [[ $EUID -ne 0 ]]; then
+    exec sudo "$0" "$@"
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENGINE="$ROOT/libexec/kali-cz-engine.sh"
+UI="$ROOT/src/kali-cz-initrd-ui"
+[[ -x "$UI" ]] || make -C "$ROOT" all
+
+WORK="$(mktemp -d /var/tmp/kci-guard-test.XXXXXX)"
+LOOP=""
+cleanup() {
+    set +e
+    umount "$WORK/mnt" 2>/dev/null
+    [[ -n "$LOOP" ]] && losetup -d "$LOOP"
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+mkdir "$WORK/mnt"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+attach() {
+    LOOP="$(losetup -Pf --show "$1")"
+    udevadm settle
+}
+
+detach() {
+    losetup -d "$LOOP"
+    LOOP=""
+}
+
+truncate -s 130M "$WORK/kali.img"
+printf 'label: dos\n2048,131072,c\n133120,131072,83\n' | sfdisk -q "$WORK/kali.img"
+attach "$WORK/kali.img"
+mkfs.vfat -F 32 "${LOOP}p1" >/dev/null
+mkfs.ext4 -q "${LOOP}p2"
+mount "${LOOP}p1" "$WORK/mnt"
+head -c 20M /dev/urandom > "$WORK/mnt/kernel8.img"
+echo 'arm_64bit=1' > "$WORK/mnt/config.txt"
+umount "$WORK/mnt"
+mount "${LOOP}p2" "$WORK/mnt"
+mkdir "$WORK/mnt/etc"
+echo 'PARTUUID=0-02 / ext4 defaults 0 1' > "$WORK/mnt/etc/fstab"
+umount "$WORK/mnt"
+detach
+xz -0 -T0 "$WORK/kali.img"
+SHA="$(sha256sum "$WORK/kali.img.xz" | cut -d' ' -f1)"
+
+# make_card [sfdisk line for p3] [sfdisk line for p4]
+make_card() {
+    rm -f "$WORK/card.img"
+    truncate -s 1800M "$WORK/card.img"
+    { printf 'label: dos\nlabel-id: 0x1234abcd\n2048,131072,c\n133120,2457600,83\n'; printf '%s\n' "$@"; } |
+        sfdisk -q "$WORK/card.img"
+    attach "$WORK/card.img"
+    mkfs.vfat -F 32 "${LOOP}p1" >/dev/null
+    mkfs.ext4 -q "${LOOP}p2"
+    mount "${LOOP}p1" "$WORK/mnt"
+    echo 'gpu_mem=64' > "$WORK/mnt/config.txt"
+    echo 'root=PARTUUID=1234abcd-02' > "$WORK/mnt/cmdline.txt"
+    umount "$WORK/mnt"
+}
+
+put_boot_file() {
+    mount "${LOOP}p1" "$WORK/mnt"
+    mkdir -p "$(dirname "$WORK/mnt/$1")"
+    cat > "$WORK/mnt/$1"
+    umount "$WORK/mnt"
+}
+
+install_kali() {
+    "$ENGINE" dualboot --disk "$LOOP" --xz-file "$WORK/kali.img.xz" --sha256 "$SHA" \
+        --stock-mb 800 --stream-bin "$UI" > "$WORK/log" 2>&1
+}
+
+# expect_refusal MESSAGE COMMAND...: the command fails and the card stays as it was.
+expect_refusal() {
+    local message="$1" before after
+    shift
+    before="$(sfdisk -d "$LOOP"; dumpe2fs -h "${LOOP}p2" 2>/dev/null | grep '^Block count')"
+    if "$@"; then fail "$1 accepted the card"; fi
+    grep -q "$message" "$WORK/log" || { cat "$WORK/log" >&2; fail "$1 failed for another reason"; }
+    after="$(sfdisk -d "$LOOP"; dumpe2fs -h "${LOOP}p2" 2>/dev/null | grep '^Block count')"
+    [[ "$before" == "$after" ]] || fail "$1 changed the card before it refused"
+}
+
+remove_kali() {
+    local rc=0
+    mount "${LOOP}p1" "$WORK/mnt"
+    "$ENGINE" remove-dualboot --disk "$LOOP" --boot-dir "$WORK/mnt" > "$WORK/log" 2>&1 || rc=$?
+    umount "$WORK/mnt"
+    return "$rc"
+}
+
+make_card '2590720,+,83'
+mkfs.ext4 -q "${LOOP}p3"
+mount "${LOOP}p3" "$WORK/mnt"
+echo 'my files' > "$WORK/mnt/notes.txt"
+umount "$WORK/mnt"
+for action in install_kali remove_kali; do
+    expect_refusal "is not Kali's" "$action"
+done
+mount -o ro "${LOOP}p3" "$WORK/mnt"
+[[ "$(cat "$WORK/mnt/notes.txt")" == 'my files' ]] || fail "files on p3 lost"
+umount "$WORK/mnt"
+echo "[PASS] a p3 with other data is refused and kept"
+
+echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.pending
+install_kali || { cat "$WORK/log" >&2; fail "could not repeat an unfinished install"; }
+mount -o ro "${LOOP}p1" "$WORK/mnt"
+[[ ! -e "$WORK/mnt/kali-dualboot.pending" ]] || fail "marker left after the install"
+cmp -s "$WORK/mnt/config.txt" "$WORK/mnt/config.kali.txt" || fail "Kali is not the next boot"
+umount "$WORK/mnt"
+remove_kali || { cat "$WORK/log" >&2; fail "could not remove Kali"; }
+echo "[PASS] Kali's own p3 can be installed again and removed"
+detach
+
+make_card '2590720,409600,83' '3000320,+,83'
+echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.state
+for action in install_kali remove_kali; do
+    expect_refusal 'extra partition' "$action"
+done
+echo "[PASS] a fourth partition is refused"
+detach
