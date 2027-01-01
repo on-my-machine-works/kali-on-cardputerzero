@@ -10,7 +10,6 @@ import re
 import select
 import signal
 import socket
-import sqlite3
 import ssl
 import struct
 import subprocess
@@ -1782,16 +1781,17 @@ def wait_for_czctl():
     raise RuntimeError("czctl did not return after restart")
 
 
-# As Net Map made it before the history moved to ~/captures.
-OLD_SCANS = """
-PRAGMA journal_mode=WAL;
-CREATE TABLE scans (id INTEGER PRIMARY KEY, network_cidr TEXT NOT NULL, preset TEXT NOT NULL,
-    timestamp INTEGER NOT NULL, command TEXT NOT NULL, hosts_up INTEGER NOT NULL);
-CREATE TABLE hosts (network_cidr TEXT NOT NULL, scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
-    timestamp INTEGER NOT NULL, host_ip TEXT NOT NULL, mac TEXT NOT NULL, vendor TEXT NOT NULL,
-    hostname TEXT NOT NULL, open_ports_json TEXT NOT NULL);
-PRAGMA user_version = 1;
-"""
+def net_map_scans(path):
+    """`(network, command)` of each scan in a Net Map history, oldest first, or why it is not one."""
+    try:
+        info = path.lstat()
+        if (info.st_uid, info.st_mode) != (1000, 0o100600):
+            return f"{path} has owner {info.st_uid} and mode {info.st_mode:o}"
+        scans = json.loads(path.read_text())
+        return [(s["meta"]["cidr"], s["meta"]["command"]) for s in sorted(scans, key=lambda s: s["meta"]["id"])
+                if s["meta"]["hosts_up"] == len(s["hosts"])]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return f"{path}: {e!r}"
 
 
 def folder_modes(root):
@@ -1905,8 +1905,9 @@ def check_vault(st, folders):
                 and empty() and not os.path.ismount(CAPTURES) and "cz_vault" not in sudo_sh("dmsetup ls").stdout
                 and sudo_sh(f"grep -aqF {marker.decode()} {image}").returncode == 1)
 
-    old_scans = Path("/home/kali/.local/share/cz-deck/netmap.db")
-    scans = Path(CAPTURES, "netmap/netmap.db")
+    scans = Path(CAPTURES, "netmap/netmap.json")
+    pending = Path("/run/user/1000/cz-loot/netmap/pending.json")
+    old_scan = ("192.0.2.0/24", marker.decode())
 
     def net_map():
         found = sh("pgrep -fx '/usr/bin/cz-deck --netmap'").stdout.split()
@@ -1931,6 +1932,7 @@ def check_vault(st, folders):
 
     prefs = [SavedPref(Path("/home/kali/.config/czctl", n)) for n in
              ("lock_boot", "lock_auto", "vault_lock", "web_kvm_mode", "remote_pin")]
+    targets = SavedPref(Path("/run/user/1000/cz-targets.json"))
 
     def restart(**settings):
         for pref_file in prefs:
@@ -1958,12 +1960,10 @@ def check_vault(st, folders):
     try:
         note.parent.mkdir(exist_ok=True)
         note.write_bytes(marker)
-        old_scans.parent.mkdir(parents=True)
-        db = sqlite3.connect(old_scans)
-        db.executescript(OLD_SCANS)
-        db.execute("INSERT INTO scans VALUES (1, '192.0.2.0/24', 'sn', 1, ?, 0)", [marker.decode()])
-        db.commit()
-        db.close()
+        scans.parent.mkdir(mode=0o700, exist_ok=True)
+        scans.touch(mode=0o600)
+        scans.write_text(json.dumps([{"meta": {"id": 1, "cidr": old_scan[0], "preset": "sn", "timestamp": 1,
+                                               "command": old_scan[1], "hosts_up": 0}, "hosts": []}]))
         rc, why, took, _ = vault("init", "--size-mb", "64", stdin=key + b"\n")
         mounted = sh(f"findmnt -no FSTYPE,OPTIONS {CAPTURES}").stdout
         if not check(st, rc == 0 and state() == "unlocked" and capped() and note.read_bytes() == marker
@@ -1971,7 +1971,7 @@ def check_vault(st, folders):
               f"Created a 64 MiB vault with capped Argon2id and migrated notes ({took:.1f} s)",
               f"init: {rc} {why} {mounted}"):
             return
-        check(st, scans.is_file() and not old_scans.parent.exists(), "Moved the old Net Map history into the vault")
+        check(st, net_map_scans(scans) == [old_scan], "Moved the Net Map history into the vault", f"{net_map_scans(scans)}")
         inside = folder_modes(CAPTURES)
         check(st, all(inside.get(name) == mode for name, mode in folders.items()),
               f"Empty folders that were in ~/captures are in the vault ({len(folders)})",
@@ -2010,10 +2010,7 @@ def check_vault(st, folders):
         check(st, open_net_map() and empty(), "Net Map starts while the vault is locked")
         close_net_map()
         vault("open", stdin=key + b"\n")
-        db = sqlite3.connect(scans)
-        check(st, db.execute("SELECT command FROM scans").fetchall() == [(marker.decode(),)]
-              and db.execute("PRAGMA integrity_check").fetchone() == ("ok",), "Net Map history is whole")
-        db.close()
+        check(st, net_map_scans(scans) == [old_scan], "Net Map history is whole", f"{net_map_scans(scans)}")
 
         with writer() as holder:
             rc, why, _, _ = vault("lock")
@@ -2041,6 +2038,45 @@ def check_vault(st, folders):
         cookie = hdrs.get("set-cookie", "").split(";", 1)[0].strip()
         if not check(st, code == 200 and cookie, "Local KVM ready for Tab hold"):
             return
+        kvm_tap("back", cookie, wait_s=0.4)
+
+        def scan_this_device():
+            """Scan opens the list of targets, and then scans the first. Enter would probe a neighbor."""
+            if json.loads(targets.path.read_text())["targets"][0]["value"] != "127.0.0.1":
+                raise RuntimeError("Another program changed the shared target")
+            for _ in range(2):
+                kvm_tap("run", cookie, wait_s=0.8)
+
+        def scanned(path, number):
+            for _ in range(100):
+                found = net_map_scans(path)
+                if isinstance(found, list) and len(found) == number:
+                    break
+                time.sleep(0.2)
+            return found
+
+        vault("lock")
+        targets.path.write_text(json.dumps({"schema_version": 1, "updated_at": int(time.time()), "active_session": None,
+                                            "targets": [{"kind": "host", "value": "127.0.0.1", "src": "qa", "meta": "",
+                                                         "ts": int(time.time())}]}))
+        ready = not pending.exists() and open_net_map()
+        scan_this_device()
+        staged = scanned(pending, 1)
+        check(st, ready and isinstance(staged, list) and [cidr for cidr, _ in staged] == ["127.0.0.1"] and empty()
+              and pending.parent.stat().st_mode & 0o7777 == 0o700,
+              "A Net Map scan while locked is only in RAM, in pending.json", f"{ready=}, {staged=}")
+        close_net_map()
+        rc, why, _, _ = vault("open", stdin=key + b"\n")
+        adopted = scans.with_name(pending.name)
+        check(st, rc == 0 and not pending.exists() and net_map_scans(adopted) == staged
+              and net_map_scans(scans) == [old_scan], "Unlock moved the scan into the vault",
+              f"open: {rc} {why}, {net_map_scans(adopted)}")
+        open_net_map()
+        scan_this_device()
+        merged = scanned(scans, 3)
+        check(st, merged == [old_scan, *staged, *staged] and not adopted.exists(),
+              "Net Map added the scan from RAM to netmap.json", f"{merged}")
+        close_net_map()
         kvm_tap("back", cookie, wait_s=0.4)
         with writer() as holder:
             try:
@@ -2077,7 +2113,7 @@ def check_vault(st, folders):
               "All flushed writes survived, vault open for reset")
     finally:
         close_net_map()
-        for pref_file in prefs:
+        for pref_file in (*prefs, targets):
             pref_file.restore()
         rc, why, _, _ = vault("reset", "--delete-data", stdin=b"DELETE\n")
         check(st, rc == 0 and not os.path.exists("/dev/mapper/cz_vault") and not os.path.ismount(CAPTURES),
@@ -2086,10 +2122,9 @@ def check_vault(st, folders):
         if state() == "unconfigured" and note.exists() and note.read_bytes() == marker:
             note.unlink()
             note.parent.rmdir()
-            for left in (scans, old_scans):
-                if left.exists():
-                    left.unlink()
-                    left.parent.rmdir()
+            if scans.exists():
+                scans.unlink()
+                scans.parent.rmdir()
     folder = os.lstat(CAPTURES)
     with tempfile.NamedTemporaryFile(dir=CAPTURES) as probe:
         probe.write(b"writable")

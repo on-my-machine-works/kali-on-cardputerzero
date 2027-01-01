@@ -4,6 +4,7 @@ import contextlib
 from functools import partial
 import http.server
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -107,7 +108,7 @@ class LiveChecks(unittest.TestCase):
             (captures / "linked/x").symlink_to("/nowhere")
             (captures / "b.pcap").write_text("mine too")
             history.mkdir()
-            (history / "netmap.db").write_text("scans")
+            (history / "old.json").write_text("scans")
 
             def state():
                 return {str(p.relative_to(temp)): (p.lstat().st_mode, p.read_text() if p.is_file() else "")
@@ -158,6 +159,24 @@ class LiveChecks(unittest.TestCase):
             (root / "xterm").chmod(0o775)
             self.assertEqual(check(), [f"xterm has owner {os.getuid()} and mode 775"])
             self.assertEqual(len(problems(Path(temp) / "nothing")), len(load("REMOTE_SUITE")["WEB_ASSETS"]))
+
+    def test_a_net_map_history_is_private_and_whole(self):
+        scans = load("REMOTE_SUITE")["net_map_scans"]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "netmap.json"
+            self.assertIn("FileNotFoundError", scans(path))
+            history = [{"meta": {"id": n, "cidr": "192.0.2.0/24", "command": f"scan {n}", "hosts_up": 0}, "hosts": []}
+                       for n in (2, 1)]
+            path.write_text(json.dumps(history))
+            info = Mock(st_uid=1000, st_mode=0o100600)
+            with patch.object(Path, "lstat", return_value=info):
+                self.assertEqual(scans(path), [("192.0.2.0/24", "scan 1"), ("192.0.2.0/24", "scan 2")])
+                info.st_mode = 0o100644
+                self.assertIn("mode 100644", scans(path))
+                info.st_mode = 0o100600
+                for text in ("{", "{}x", '[{"meta": {}}]', "[1]"):
+                    path.write_text(text)
+                    self.assertIsInstance(scans(path), str, text)
 
     def test_destructive_option_propagates_and_peer_waits_for_success(self):
         argv = ["test-live-device.py", "--destructive", "--peer-host", "a", "b"]
