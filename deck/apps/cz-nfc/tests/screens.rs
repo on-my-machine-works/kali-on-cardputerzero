@@ -158,6 +158,81 @@ fn nfc_four_stage_progressive_flow_and_shots() {
     assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Home);
     assert!(!app.inspect(|m| m.bridging).unwrap());
 
+    // Fn+V arrives as Ctrl+Shift+V. A hex key takes no recent value.
+    for _ in 0..4 {
+        shot::press(w, DeckKey::Down);
+    }
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Keyring);
+    cz_hub::Hub::open()
+        .push(cz_hub::Target::new(
+            cz_hub::Kind::Uri,
+            "https://kali.org/docs",
+            "cz-lookglass",
+            "",
+        ))
+        .unwrap();
+    let chrome = app.ui.global::<cz_nfc::DeckChrome>();
+    let shift: slint::SharedString = char::from(slint::platform::Key::Shift).to_string().into();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased {
+        text: shift.clone(),
+    });
+    assert!(!chrome.get_input_active());
+    assert_eq!(chrome.get_recent_filter(), "");
+    shot::press(w, DeckKey::Soft(4));
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_input_prompt(), "Key Hex>");
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased {
+        text: shift.clone(),
+    });
+    assert_eq!(chrome.get_recent_filter(), "");
+    shot::press(w, DeckKey::Esc);
+    assert!(!chrome.get_input_active());
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Home);
+
+    shot::press(w, DeckKey::Down);
+    shot::press(w, DeckKey::Down);
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::MfcWrite);
+    let t0 = std::time::Instant::now();
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased {
+        text: shift.clone(),
+    });
+    assert!(t0.elapsed() < Duration::from_millis(50));
+    assert!(chrome.get_input_active());
+    assert_eq!(chrome.get_input_prompt(), "URL>");
+    assert_eq!(chrome.get_recent_filter(), "all");
+    shot::press(w, DeckKey::Enter);
+    assert_eq!(chrome.get_recent_filter(), "");
+    assert_eq!(chrome.get_input_text(), "https://kali.org/docs");
+    shot::press(w, DeckKey::Enter);
+    assert!(!chrome.get_input_active());
+    assert!(app
+        .inspect(|m| m.render().text().contains("https://kali.org/docs"))
+        .unwrap());
+
+    shot::press(w, DeckKey::Soft(1));
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    shot::press_ctrl(w, 'V');
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+    assert!(!chrome.get_input_active());
+    assert_eq!(chrome.get_recent_filter(), "");
+
     for k in [
         "CZ_HUB_PATH",
         "CZ_CAPTURES_DIR",

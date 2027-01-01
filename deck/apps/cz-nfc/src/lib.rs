@@ -448,6 +448,14 @@ mod gui {
                         prompt,
                         initial,
                     } => self.open_input(title, prompt, initial),
+                    Effect::FocusInlineInput { prompt, initial } => {
+                        if let Some(ui) = self.ui.upgrade() {
+                            let c = ui.global::<DeckChrome>();
+                            c.set_input_prompt(prompt.into());
+                            c.set_input_text(initial.into());
+                            c.set_input_active(true);
+                        }
+                    }
                     Effect::StartWrite(job) => self.start_write(job),
                     Effect::StartEmulate(tag) => self.start_emulate(tag),
                     Effect::StartBridge => self.start_bridge(),
@@ -1006,6 +1014,9 @@ mod gui {
                 });
             });
 
+            cz_kit::attach_recent!(ui, DeckChrome, || {
+                with(|i| i.model.pending_input_accepts_recent()).unwrap_or(false)
+            });
             chrome.on_input_accepted(|text| {
                 with(|i| {
                     if let Some(ui) = i.ui.upgrade() {

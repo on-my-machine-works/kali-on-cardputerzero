@@ -77,6 +77,15 @@ pub enum InputField {
     WriteValueAddr,
 }
 
+impl InputField {
+    pub fn accepts_recent_targets(self) -> bool {
+        matches!(
+            self,
+            Self::NdefUrl | Self::NdefText | Self::WifiSsid | Self::WifiPass
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Quit,
@@ -92,6 +101,10 @@ pub enum Effect {
     ClearUserKeys,
     OpenInput {
         title: String,
+        prompt: String,
+        initial: String,
+    },
+    FocusInlineInput {
         prompt: String,
         initial: String,
     },
@@ -763,6 +776,11 @@ impl Model {
         self.pending_input = None;
     }
 
+    pub fn pending_input_accepts_recent(&self) -> bool {
+        self.pending_input
+            .is_some_and(InputField::accepts_recent_targets)
+    }
+
     pub fn on_input_accepted(&mut self, raw: String) -> Vec<Effect> {
         let Some(field) = self.pending_input.take() else {
             return Vec::new();
@@ -1309,6 +1327,26 @@ impl Model {
             DeckKey::Soft(2) => {
                 if let Some(field) = self.default_write_input_field() {
                     self.open_write_field_editor(field)
+                } else {
+                    Vec::new()
+                }
+            }
+            DeckKey::Search => {
+                if let Some(field) = self
+                    .default_write_input_field()
+                    .filter(|f| f.accepts_recent_targets())
+                {
+                    let mut eff = self.open_write_field_editor(field);
+                    if let [Effect::OpenInput {
+                        prompt, initial, ..
+                    }] = &mut eff[..]
+                    {
+                        return vec![Effect::FocusInlineInput {
+                            prompt: std::mem::take(prompt),
+                            initial: std::mem::take(initial),
+                        }];
+                    }
+                    eff
                 } else {
                     Vec::new()
                 }
