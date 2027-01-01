@@ -295,6 +295,12 @@ mod tests {
     }
 
     #[test]
+    fn a_file_can_hold_any_time() {
+        let b = only_burst(parse_ook(&format!(";ook\n{}", "4294967295 7295\n".repeat(5))).unwrap());
+        assert_eq!((b.profile.te_us, b.profile.baud_est), (u32::MAX, 0));
+    }
+
+    #[test]
     fn the_list_is_bounded_and_follows_no_link() {
         let base = std::env::temp_dir().join(format!("cz-subghz-saved-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);

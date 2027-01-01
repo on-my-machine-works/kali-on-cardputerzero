@@ -774,23 +774,25 @@ fn classify_encoding(pulses: &[PulsePair], te_us: u32) -> (OokEncoding, u32) {
         }
     }
 
+    // A file can hold times of more than an hour.
+    let baud = |units: u32| 1_000_000 / te_us.saturating_mul(units);
     if data_total < 4 {
-        return (OokEncoding::RawOok, 1_000_000 / (2 * te_us).max(1));
+        return (OokEncoding::RawOok, baud(2));
     }
     if pwm_1_3 * 100 >= data_total * 70 {
-        return (OokEncoding::Pwm1To3, 1_000_000 / (4 * te_us).max(1));
+        return (OokEncoding::Pwm1To3, baud(4));
     }
     if man_valid * 100 >= data_total * 78
         && man_1_1 * 100 >= data_total * 12
         && man_mark_2 > 0
         && man_gap_2 > 0
     {
-        return (OokEncoding::Manchester, 1_000_000 / (2 * te_us).max(1));
+        return (OokEncoding::Manchester, baud(2));
     }
     if pwm_1_2 * 100 >= data_total * 70 {
-        return (OokEncoding::Pwm1To2, 1_000_000 / (3 * te_us).max(1));
+        return (OokEncoding::Pwm1To2, baud(3));
     }
-    (OokEncoding::RawOok, 1_000_000 / (2 * te_us).max(1))
+    (OokEncoding::RawOok, baud(2))
 }
 
 fn percent(part: usize, whole: usize) -> usize {
