@@ -14,7 +14,9 @@ use cz_runner::{Collected, Spec};
 use serde::Serialize;
 
 use crate::gpx::{self, TrackPoint};
+use crate::parse::{freq_to_channel, RadioType, Sighting};
 use crate::state::APP;
+use crate::wigle;
 
 pub const HCXPCAPNGTOOL_BIN: &str = "/usr/bin/hcxpcapngtool";
 pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -85,6 +87,8 @@ pub struct ConvertReport {
     pub qr_ferry_ready: bool,
     pub gpx_path: Option<PathBuf>,
     pub gpx_points: usize,
+    pub wigle_path: Option<PathBuf>,
+    pub wigle_aps: usize,
     pub targets: Vec<(String, String)>,
     pub status: String,
 }
@@ -159,6 +163,7 @@ fn verify_regular_single_link(path: &Path, max_bytes: u64) -> Result<u64, String
 pub fn build_hcxpcapngtool_args(
     hc_out: &Path,
     nmea_out: Option<&Path>,
+    csv_out: Option<&Path>,
     pcap_in: &Path,
 ) -> Result<Vec<String>, String> {
     let name = pcap_in
@@ -178,6 +183,9 @@ pub fn build_hcxpcapngtool_args(
     let mut args = vec!["-o".to_string(), hc_out.display().to_string()];
     if let Some(nmea) = nmea_out {
         args.push(format!("--nmea-out={}", nmea.display()));
+    }
+    if let Some(csv) = csv_out {
+        args.push(format!("--csv={}", csv.display()));
     }
     args.push("--".to_string());
     args.push(safe_in);
@@ -542,10 +550,151 @@ pub fn parse_nmea_track_points(nmea: &str) -> Vec<TrackPoint> {
     out
 }
 
+fn channel_to_freq_mhz(ch: u16) -> u16 {
+    match ch {
+        1..=13 => 2407 + 5 * ch,
+        14 => 2484,
+        32..=177 => 5000 + 5 * ch,
+        _ => 0,
+    }
+}
+
+/// The columns are those of `hcxpcapngtool` 7.
+pub fn parse_hcx_csv_sightings(text: &str) -> Vec<Sighting> {
+    let mut out: Vec<Sighting> = Vec::new();
+    for raw in text.lines() {
+        let cols: Vec<&str> = raw.trim_end_matches(['\r', '\n']).split('\t').collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let date = cols[0].trim();
+        let time = cols[1].trim();
+        let mac = cols[2].trim().to_ascii_uppercase();
+        if mac.len() != 17 || mac.split(':').count() != 6 {
+            continue;
+        }
+        let name = cols[3].trim().to_string();
+        let enc = cols[4].trim();
+        let cipher = cols[5].trim();
+        let akm = cols[6].trim();
+        let mut auth = String::new();
+        if enc.contains("WPA3") || akm.contains("SAE") {
+            auth.push_str("[WPA3-SAE-CCMP]");
+        }
+        if enc.contains("WPA2") {
+            if akm.contains("EAP") || akm.contains("802.1X") {
+                auth.push_str("[WPA2-EAP-CCMP]");
+            } else {
+                auth.push_str("[WPA2-PSK-CCMP]");
+            }
+        } else if enc.contains("WPA") {
+            auth.push_str(&format!(
+                "[WPA-{}-{}]",
+                akm.trim_matches(['[', ']']),
+                cipher.trim_matches(['[', ']'])
+            ));
+        } else if enc.contains("WEP") {
+            auth.push_str("[WEP]");
+        }
+        auth.push_str("[ESS]");
+
+        let channel: u16 = cols[8].trim().parse().unwrap_or(0);
+        let freq_mhz = channel_to_freq_mhz(channel);
+        let channel = if channel != 0 {
+            channel
+        } else {
+            freq_to_channel(freq_mhz)
+        };
+        let rssi = cols[9]
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|&v| v != 0)
+            .unwrap_or(-80);
+        let ts = if !date.is_empty() && !time.is_empty() {
+            format!("{date}T{time}Z")
+        } else {
+            String::new()
+        };
+
+        let (mut lat, mut lon, mut alt_m, mut hdop) = (None, None, None, None);
+        if cols.len() >= 20 {
+            let fix_ok = !matches!(cols[16].trim(), "" | "0");
+            if fix_ok {
+                let la = cols[14].trim().parse::<f64>().ok();
+                let lo = cols[15].trim().parse::<f64>().ok();
+                if let (Some(la), Some(lo)) = (la, lo) {
+                    if gpx::valid_coord(la, lo) && (la.abs() > 1e-6 || lo.abs() > 1e-6) {
+                        lat = Some(la);
+                        lon = Some(lo);
+                    }
+                }
+                hdop = cols[18]
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|&v| v > 0.0 && v.is_finite());
+                alt_m = cols[19]
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite());
+            }
+        }
+
+        if let Some(existing) = out.iter_mut().find(|s| s.mac == mac) {
+            existing.hits += 1;
+            if rssi > existing.rssi {
+                existing.rssi = rssi;
+            }
+            if existing.name.is_empty() && !name.is_empty() {
+                existing.name = name;
+            }
+            if existing.lat.is_none() && lat.is_some() {
+                existing.lat = lat;
+                existing.lon = lon;
+                existing.alt_m = alt_m;
+                existing.hdop = hdop;
+            }
+        } else {
+            out.push(Sighting {
+                mac,
+                name,
+                auth_mode: auth,
+                channel,
+                freq_mhz,
+                rssi,
+                radio: RadioType::Wifi,
+                first_seen: ts.clone(),
+                last_seen: ts,
+                lat,
+                lon,
+                alt_m,
+                hdop,
+                hits: 1,
+                watch_hit: false,
+            });
+        }
+    }
+    out
+}
+
 fn has_companion_gpx(dir: &Path, stem: &str) -> bool {
     let mut candidates = vec![format!("{stem}.gpx")];
     if let Some(stamp) = stem.strip_prefix("hs_") {
         candidates.push(format!("wardrive_{stamp}.gpx"));
+    }
+    candidates.into_iter().any(|n| {
+        fs::symlink_metadata(dir.join(n))
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file() && m.len() > 0)
+    })
+}
+
+fn has_companion_wigle(dir: &Path, stem: &str) -> bool {
+    let mut candidates = vec![format!("{stem}.wiglecsv"), format!("{stem}.wigle.csv")];
+    if let Some(stamp) = stem.strip_prefix("hs_") {
+        candidates.push(format!("wardrive_{stamp}.wiglecsv"));
+        candidates.push(format!("wardrive_{stamp}.wigle.csv"));
     }
     candidates.into_iter().any(|n| {
         fs::symlink_metadata(dir.join(n))
@@ -659,59 +808,67 @@ fn convert_pcapng_full(
     let scratch = ScratchDir::create_in(&loot_dir.path)?;
     let tmp_hc = scratch.path.join("out.hc22000");
     let want_gpx = !has_companion_gpx(&loot_dir.path, &stem);
+    let want_wigle = !has_companion_wigle(&loot_dir.path, &stem);
     let tmp_nmea = want_gpx.then(|| scratch.path.join("out.nmea"));
+    let tmp_csv = want_wigle.then(|| scratch.path.join("out.csv"));
 
-    let args = build_hcxpcapngtool_args(&tmp_hc, tmp_nmea.as_deref(), pcap_path)?;
+    let args =
+        build_hcxpcapngtool_args(&tmp_hc, tmp_nmea.as_deref(), tmp_csv.as_deref(), pcap_path)?;
 
-    let (hc_text, nmea_text) = if (demo || cz_runner::fixture_mode()) && bin == HCXPCAPNGTOOL_BIN {
-        let raw_in = read_bounded_nofollow(pcap_path, 4096).unwrap_or_default();
-        let marker = String::from_utf8_lossy(&raw_in);
-        if in_size == 0 || marker.contains("NO_HANDSHAKES") || marker.starts_with("EMPTY") {
-            (String::new(), String::new())
+    let (hc_text, nmea_text, csv_text) =
+        if (demo || cz_runner::fixture_mode()) && bin == HCXPCAPNGTOOL_BIN {
+            let raw_in = read_bounded_nofollow(pcap_path, 4096).unwrap_or_default();
+            let marker = String::from_utf8_lossy(&raw_in);
+            if in_size == 0 || marker.contains("NO_HANDSHAKES") || marker.starts_with("EMPTY") {
+                (String::new(), String::new(), String::new())
+            } else {
+                let hc = cz_runner::fixture::read_fixture("wardrive/sample.hc22000")
+                    .unwrap_or_else(|_| FALLBACK_FIXTURE_HC22000.to_string());
+                (hc, String::new(), String::new())
+            }
         } else {
-            let hc = cz_runner::fixture::read_fixture("wardrive/sample.hc22000")
-                .unwrap_or_else(|_| FALLBACK_FIXTURE_HC22000.to_string());
-            (hc, String::new())
-        }
-    } else {
-        let spec = Spec::new(bin).args(args);
-        let collected: Collected =
-            cz_runner::job::collect_blocking(spec, timeout).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::TimedOut {
-                    "hcxpcapngtool timed out".to_string()
-                } else {
-                    format!("hcxpcapngtool failed: {e}")
+            let spec = Spec::new(bin).args(args);
+            let collected: Collected =
+                cz_runner::job::collect_blocking(spec, timeout).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::TimedOut {
+                        "hcxpcapngtool timed out".to_string()
+                    } else {
+                        format!("hcxpcapngtool failed: {e}")
+                    }
+                })?;
+            if !collected.ok() && !tmp_hc.exists() {
+                let reason = collected
+                    .stderr
+                    .lines()
+                    .chain(collected.stdout.lines())
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("hcxpcapngtool failed");
+                if reason.contains("No such file") || collected.code == Some(127) {
+                    return Err("hcxpcapngtool not installed".into());
                 }
-            })?;
-        if !collected.ok() && !tmp_hc.exists() {
-            let reason = collected
-                .stderr
-                .lines()
-                .chain(collected.stdout.lines())
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("hcxpcapngtool failed");
-            if reason.contains("No such file") || collected.code == Some(127) {
-                return Err("hcxpcapngtool not installed".into());
+                return Err(cz_kit::fit(reason, 64));
             }
-            return Err(cz_kit::fit(reason, 64));
-        }
-        let read_opt = |p: &Path, limit: u64| -> String {
-            if !p.exists() {
-                return String::new();
-            }
-            read_bounded_nofollow(p, limit)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default()
+            let read_opt = |p: &Path, limit: u64| -> String {
+                if !p.exists() {
+                    return String::new();
+                }
+                read_bounded_nofollow(p, limit)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default()
+            };
+            (
+                read_opt(&tmp_hc, MAX_HASH_READ_BYTES),
+                tmp_nmea
+                    .as_deref()
+                    .map(|p| read_opt(p, MAX_AUX_READ_BYTES))
+                    .unwrap_or_default(),
+                tmp_csv
+                    .as_deref()
+                    .map(|p| read_opt(p, MAX_AUX_READ_BYTES))
+                    .unwrap_or_default(),
+            )
         };
-        (
-            read_opt(&tmp_hc, MAX_HASH_READ_BYTES),
-            tmp_nmea
-                .as_deref()
-                .map(|p| read_opt(p, MAX_AUX_READ_BYTES))
-                .unwrap_or_default(),
-        )
-    };
 
     let summary = parse_hc22000(&hc_text);
     let storage = storage_label(loot_dir.mode).to_string();
@@ -732,6 +889,8 @@ fn convert_pcapng_full(
             qr_ferry_ready: false,
             gpx_path: None,
             gpx_points: 0,
+            wigle_path: None,
+            wigle_aps: 0,
             targets: Vec::new(),
             status,
         });
@@ -767,12 +926,30 @@ fn convert_pcapng_full(
         }
     }
 
+    let mut wigle_path = None;
+    let mut wigle_aps = 0usize;
+    if want_wigle && !csv_text.is_empty() {
+        let sightings = parse_hcx_csv_sightings(&csv_text);
+        if !sightings.is_empty() {
+            let csv = wigle::format_wigle_csv(&sightings);
+            if let Ok(p) =
+                atomic_write_private(&loot_dir.path, &format!("{stem}.wiglecsv"), csv.as_bytes())
+            {
+                wigle_aps = sightings.len();
+                wigle_path = Some(p);
+            }
+        }
+    }
+
     let mut status = format!(
         "{} PMKID, {} EAPOL -> {hc_name}",
         summary.pmkid_count, summary.eapol_count
     );
     if gpx_path.is_some() {
         status.push_str(" +GPX");
+    }
+    if wigle_path.is_some() {
+        status.push_str(" +CSV");
     }
 
     Ok(ConvertReport {
@@ -788,6 +965,8 @@ fn convert_pcapng_full(
         qr_ferry_ready: hc_bytes > 0 && hc_bytes <= QR_FERRY_MAX_BYTES,
         gpx_path,
         gpx_points,
+        wigle_path,
+        wigle_aps,
         targets: summary.targets,
         status,
     })
@@ -873,6 +1052,7 @@ mod tests {
         let args = build_hcxpcapngtool_args(
             Path::new("/tmp/out.hc22000"),
             Some(Path::new("/tmp/out.nmea")),
+            Some(Path::new("/tmp/out.csv")),
             Path::new("hs_20261221-101500.pcapng"),
         )
         .unwrap();
@@ -882,6 +1062,7 @@ mod tests {
                 "-o",
                 "/tmp/out.hc22000",
                 "--nmea-out=/tmp/out.nmea",
+                "--csv=/tmp/out.csv",
                 "--",
                 "./hs_20261221-101500.pcapng",
             ]
@@ -935,11 +1116,12 @@ mod tests {
             nmea_with_csum("GPGGA,101500.00,3746.4957,N,12225.1650,W,1,09,1.1,18.4,M,-30.0,M,,");
         let script = format!(
             "#!/bin/sh\n\
-             hc=\"\"; nmea=\"\"; in_file=\"\"\n\
+             hc=\"\"; nmea=\"\"; csv=\"\"; in_file=\"\"\n\
              while [ $# -gt 0 ]; do\n\
                case \"$1\" in\n\
                  -o) hc=\"$2\"; shift 2 ;;\n\
                  --nmea-out=*) nmea=\"${{1#*=}}\"; shift ;;\n\
+                 --csv=*) csv=\"${{1#*=}}\"; shift ;;\n\
                  --) shift; in_file=\"$1\"; break ;;\n\
                  *) in_file=\"$1\"; shift ;;\n\
                esac\n\
@@ -950,6 +1132,9 @@ mod tests {
 EOF\n\
                if [ -n \"$nmea\" ]; then\n\
                  printf '%s\\n%s\\n' '{rmc}' '{gga}' >> \"$nmea\"\n\
+               fi\n\
+               if [ -n \"$csv\" ]; then\n\
+                 printf '2026-12-21\\t10:15:00\\taa:bb:cc:11:22:33\\tKaliDeckLab\\t[WPA2]\\t[CCMP]\\t[PSK]\\t00\\t6\\t-54\\t0\\tE\\t0\\tS\\t37.774928\\t-122.419417\\t1\\t9\\t1.1\\t18.4\\tM\\n' >> \"$csv\"\n\
                fi\n\
              else\n\
                : > \"$hc\"\n\
@@ -1031,6 +1216,12 @@ EOF\n\
             fs::metadata(gpx_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        let wigle_path = rep1.wigle_path.as_ref().unwrap();
+        assert_eq!(rep1.wigle_aps, 1);
+        assert_eq!(
+            fs::metadata(wigle_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         let rep1_again = convert_pcapng_with_bin(
             &session_loot,
@@ -1043,6 +1234,10 @@ EOF\n\
         assert!(
             rep1_again.gpx_path.is_none(),
             "companion GPX already existed"
+        );
+        assert!(
+            rep1_again.wigle_path.is_none(),
+            "companion CSV already existed"
         );
 
         assert!(fs::read_dir(&session_loot.path)
