@@ -507,6 +507,15 @@ impl Inner {
                         self.model.push_log(format!("hub err: {e}"));
                     }
                 },
+                Effect::PushHubMany(targets) => match self.hub.push_many(targets) {
+                    Ok(_) => self.model.push_log("pushed converted hashes to cz-hub"),
+                    Err(e) => {
+                        self.model.toast = "Hub err".into();
+                        self.model.push_log(format!("hub err: {e}"));
+                    }
+                },
+                Effect::RefreshCaptures => self.refresh_captures(),
+                Effect::ConvertCapture(path) => self.convert_capture(path),
                 Effect::LaunchZmx => self.launch_zmx(),
             }
         }
@@ -1057,6 +1066,48 @@ impl Inner {
                 self.model.push_log(format!("gpx err: {e}"));
             }
         }
+    }
+
+    fn refresh_captures(&mut self) {
+        match loot::resolve(APP) {
+            Ok(dir) => {
+                let list = convert::list_pcapng_captures(&dir.path);
+                self.model.loot = Some(dir);
+                self.model.set_captures(list);
+            }
+            Err(e) => {
+                self.model.toast = cz_kit::fit(&format!("Loot: {e}"), 24);
+                self.model.set_captures(Vec::new());
+            }
+        }
+    }
+
+    fn convert_capture(&mut self, pcap_path: PathBuf) {
+        let loot_dir = match loot::resolve(APP) {
+            Ok(dir) => {
+                self.model.loot = Some(dir.clone());
+                dir
+            }
+            Err(e) => {
+                let eff = self
+                    .model
+                    .apply_convert_result(Err(format!("loot: {e}")), Vec::new());
+                self.run_effects(eff);
+                return;
+            }
+        };
+        let demo = self.model.demo;
+        thread::spawn(move || {
+            let res = convert::convert_pcapng_in_dir(&loot_dir, &pcap_path, demo);
+            let list = convert::list_pcapng_captures(&loot_dir.path);
+            post(move |i| {
+                if cz_kit::shutdown::exiting() {
+                    return;
+                }
+                let eff = i.model.apply_convert_result(res, list);
+                i.run_effects(eff);
+            });
+        });
     }
 
     fn launch_zmx(&mut self) {

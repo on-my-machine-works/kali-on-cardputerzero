@@ -14,6 +14,7 @@ fn assert_native_softkeys(app: &cz_wardrive::App) {
         View::Preflight => "Retry",
         View::Survey => "Record",
         View::Channels => "Scan",
+        View::Captures => "Convert",
         View::Targets | View::TargetDetail | View::Raw => "Save",
         View::Help => "",
     };
@@ -159,6 +160,59 @@ fn wardrive_progressive_screens_and_csv() {
         shot::press(w, DeckKey::Down);
     }
     save(&app, "2a_channels_5g");
+
+    fs::write(
+        tmpfs.join("cz-wardrive/hs_20261221-101500.pcapng"),
+        b"PCAPNG_HANDSHAKE",
+    )
+    .unwrap();
+    fs::write(
+        tmpfs.join("cz-wardrive/hs_20261221-101400.pcapng"),
+        b"NO_HANDSHAKES",
+    )
+    .unwrap();
+    shot::press(w, DeckKey::Soft(1));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Captures);
+    assert_eq!(app.inspect(|m| m.captures.len()).unwrap(), 2);
+    save(&app, "2c_captures");
+
+    shot::press(w, DeckKey::Soft(4));
+    assert!(shot::pump_until(
+        || app.inspect(|m| !m.converting).unwrap(),
+        Duration::from_secs(3)
+    ));
+    let conv_txt = app.inspect(|m| m.render().text()).unwrap();
+    assert!(conv_txt.contains("1 PMKID, 1 EAPOL"), "{conv_txt}");
+    assert!(tmpfs
+        .join("cz-wardrive/hs_20261221-101500.hc22000")
+        .is_file());
+    assert!(!captures.join("cz-wardrive").exists());
+    let hub_items = cz_hub::Hub::open().read().recent_targets;
+    assert!(
+        hub_items
+            .iter()
+            .any(|t| t.value.ends_with("hs_20261221-101500.hc22000")),
+        "{hub_items:?}"
+    );
+    save(&app, "2d_captures_converted");
+
+    shot::press(w, DeckKey::Down);
+    shot::press(w, DeckKey::Enter);
+    assert!(shot::pump_until(
+        || app.inspect(|m| !m.converting).unwrap(),
+        Duration::from_secs(3)
+    ));
+    let zero_txt = app.inspect(|m| m.render().text()).unwrap();
+    assert!(
+        zero_txt.contains("0 handshakes in hs_20261221-101400.pcapng"),
+        "{zero_txt}"
+    );
+    assert!(!tmpfs
+        .join("cz-wardrive/hs_20261221-101400.hc22000")
+        .exists());
+
+    shot::press(w, DeckKey::Soft(0));
+    assert_eq!(app.inspect(|m| m.view()).unwrap(), View::Channels);
     shot::press(w, DeckKey::Soft(0));
 
     // Detail card from the list

@@ -6,12 +6,13 @@ use cz_cap::loot::{LootDir, StorageMode};
 use cz_cap::PreflightCheck;
 use cz_hub::posture::Posture;
 use cz_hub::{Kind, Target};
-use cz_kit::geometry::fit_px;
+use cz_kit::geometry::{fit_px, human_bytes};
 use cz_kit::keys::DeckKey;
 use cz_kit::model::{Chip, Kv, Row, Softkey, Tone};
 use cz_kit::nav::{ListNav, ViewStack};
 use cz_kit::screen::{Body, Col, Detail, Screen, Table};
 
+use crate::convert::{self, CaptureFile, ConvertReport};
 use crate::gpx::{self, TrackPoint};
 use crate::parse::{RadioType, Sighting};
 use crate::wigle;
@@ -27,6 +28,7 @@ pub const MAX_TRACK_POINTS: usize = 4096;
 const SURVEY_ROWS: usize = cz_kit::geometry::TABLE_ROWS;
 const LIST_COLS: &[Col] = &[("Nearby", 6, 236, false)];
 const CHANNEL_COLS: &[Col] = &[("Channel", 6, 110, false)];
+const CAPTURE_COLS: &[Col] = &[("Capture", 6, 236, false)];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -36,6 +38,7 @@ pub enum View {
     Channels,
     Targets,
     TargetDetail,
+    Captures,
     Raw,
     Help,
 }
@@ -68,6 +71,9 @@ pub enum Effect {
     SaveCsv,
     SaveGpx,
     PushHub(Target),
+    PushHubMany(Vec<Target>),
+    RefreshCaptures,
+    ConvertCapture(std::path::PathBuf),
     LaunchZmx,
 }
 
@@ -182,10 +188,15 @@ pub struct Model {
     pub logs: VecDeque<String>,
     /// Limits the list to one frequency.
     channel: Option<u16>,
+    pub captures: Vec<CaptureFile>,
+    pub converting: bool,
+    pub convert_status: Option<(String, Tone)>,
+    zero_checked_stems: Vec<String>,
     pub pre_nav: ListNav,
     pub channels_nav: ListNav,
     pub survey_nav: ListNav,
     pub targets_nav: ListNav,
+    pub captures_nav: ListNav,
     pub detail_nav: ListNav,
     pub raw_nav: ListNav,
     pub help_nav: ListNav,
@@ -204,7 +215,7 @@ impl Model {
         let mut channels_nav = ListNav::table();
         channels_nav.set_len(13);
         let mut help_nav = ListNav::detail();
-        help_nav.set_len(6);
+        help_nav.set_len(7);
         let root = if preflight.ready || preflight.wifi_ready {
             View::Survey
         } else {
@@ -235,10 +246,15 @@ impl Model {
             seq: 0,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             channel: None,
+            captures: Vec::new(),
+            converting: false,
+            convert_status: None,
+            zero_checked_stems: Vec::new(),
             pre_nav,
             channels_nav,
             survey_nav: ListNav::table(),
             targets_nav: ListNav::table(),
+            captures_nav: ListNav::table(),
             detail_nav: ListNav::detail(),
             raw_nav: ListNav::detail(),
             help_nav,
@@ -665,6 +681,113 @@ impl Model {
         self.stack.push(View::Raw);
     }
 
+    pub fn set_captures(&mut self, mut list: Vec<CaptureFile>) {
+        let held = self
+            .captures
+            .get(self.captures_nav.sel)
+            .map(|c| c.file_name.clone());
+        for c in &mut list {
+            if c.existing_hc22000.is_none() && self.zero_checked_stems.contains(&c.stem) {
+                c.checked_zero = true;
+            }
+        }
+        let pos = held.and_then(|name| list.iter().position(|c| c.file_name == name));
+        self.captures = list;
+        match pos {
+            Some(at) => self.captures_nav.moved(at, self.captures.len()),
+            None => self.captures_nav.set_len(self.captures.len()),
+        }
+    }
+
+    fn open_captures(&mut self) -> Vec<Effect> {
+        self.convert_status = None;
+        if self.stack.current() != View::Captures {
+            self.captures_nav.select(0);
+            self.stack.push(View::Captures);
+        }
+        vec![Effect::RefreshCaptures]
+    }
+
+    fn start_convert_selected(&mut self) -> Vec<Effect> {
+        if self.converting {
+            return Vec::new();
+        }
+        let Some(cap) = self.captures.get(self.captures_nav.sel) else {
+            self.toast = "No .pcapng captures".into();
+            return Vec::new();
+        };
+        self.converting = true;
+        self.convert_status = Some((format!("Converting {}...", cap.file_name), Tone::Accent));
+        vec![Effect::ConvertCapture(cap.path.clone())]
+    }
+
+    fn push_selected_capture_to_hub(&mut self) -> Vec<Effect> {
+        let Some(cap) = self.captures.get(self.captures_nav.sel) else {
+            return Vec::new();
+        };
+        let Some(ex) = &cap.existing_hc22000 else {
+            self.toast = "Convert capture first".into();
+            return Vec::new();
+        };
+        let targets =
+            convert::hub_targets_for_hashes(&ex.path, ex.pmkid_count, ex.eapol_count, &ex.targets);
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        self.toast = "Sent to Hub".into();
+        vec![Effect::PushHubMany(targets)]
+    }
+
+    pub fn apply_convert_result(
+        &mut self,
+        result: Result<ConvertReport, String>,
+        list: Vec<CaptureFile>,
+    ) -> Vec<Effect> {
+        self.converting = false;
+        match result {
+            Ok(rep) if rep.total_hashes == 0 => {
+                if !self.zero_checked_stems.contains(&rep.stem) {
+                    self.zero_checked_stems.push(rep.stem.clone());
+                }
+                self.set_captures(list);
+                self.toast = fit_px(&rep.status, 176);
+                self.convert_status = Some((rep.status.clone(), Tone::Warn));
+                self.push_log(rep.status);
+                Vec::new()
+            }
+            Ok(rep) => {
+                self.zero_checked_stems.retain(|s| s != &rep.stem);
+                self.set_captures(list);
+                let suffix = if rep.storage == "tmpfs" { " [TMP]" } else { "" };
+                self.toast = format!(
+                    "{} PMKID, {} EAPOL{suffix}",
+                    rep.pmkid_count, rep.eapol_count
+                );
+                self.convert_status = Some((rep.status.clone(), Tone::Ok));
+                self.push_log(format!("hcx: {}", rep.status));
+                if let Some(p) = &rep.hc22000_path {
+                    let targets = convert::hub_targets_for_hashes(
+                        p,
+                        rep.pmkid_count,
+                        rep.eapol_count,
+                        &rep.targets,
+                    );
+                    if !targets.is_empty() {
+                        return vec![Effect::PushHubMany(targets)];
+                    }
+                }
+                Vec::new()
+            }
+            Err(err) => {
+                self.set_captures(list);
+                self.toast = fit_px(&format!("Convert: {err}"), 176);
+                self.convert_status = Some((format!("Error: {err}"), Tone::Bad));
+                self.push_log(format!("hcx err: {err}"));
+                Vec::new()
+            }
+        }
+    }
+
     /// Follow `cz-stealth`. True when the running scan has to change.
     pub fn set_posture(&mut self, posture: Posture) -> bool {
         let before = (self.passive, self.listen_only, self.mode);
@@ -786,6 +909,7 @@ impl Model {
                     }
                     Vec::new()
                 }
+                DeckKey::Soft(1) => self.open_captures(),
                 DeckKey::Soft(2) if !self.ext_ifaces.is_empty() => self.toggle_mode(),
                 DeckKey::Soft(3) => {
                     self.open_raw();
@@ -809,6 +933,7 @@ impl Model {
                     }
                     Vec::new()
                 }
+                DeckKey::Soft(1) => self.open_captures(),
                 DeckKey::Soft(4) => self.save_csv(),
                 DeckKey::Soft(3) => {
                     if let Some(s) = self.listed().get(self.targets_nav.sel) {
@@ -817,6 +942,17 @@ impl Model {
                     self.open_raw();
                     Vec::new()
                 }
+                _ => Vec::new(),
+            },
+            View::Captures => match key {
+                k if self.captures_nav.key(k) => Vec::new(),
+                DeckKey::Soft(1) if !self.converting => vec![Effect::RefreshCaptures],
+                DeckKey::Soft(2) if !self.converting => self.push_selected_capture_to_hub(),
+                DeckKey::Soft(3) => {
+                    self.open_raw();
+                    Vec::new()
+                }
+                DeckKey::Enter | DeckKey::Soft(4) => self.start_convert_selected(),
                 _ => Vec::new(),
             },
             View::TargetDetail => match key {
@@ -1019,7 +1155,7 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Convert"),
                         if self.ext_ifaces.is_empty() {
                             Softkey::none()
                         } else {
@@ -1080,12 +1216,82 @@ impl Model {
                     chips,
                     softkeys: vec![
                         close,
-                        Softkey::none(),
+                        Softkey::new("Convert"),
                         Softkey::none(),
                         Softkey::new("Raw"),
                         save,
                     ],
                     busy: self.running,
+                    toast: self.toast.clone(),
+                    body: Body::Table(table),
+                    ..Default::default()
+                }
+            }
+            View::Captures => {
+                let mut nav = self.captures_nav;
+                nav.set_len(self.captures.len());
+                let (header, header_tone) = match &self.convert_status {
+                    Some((msg, tone)) => (fit_px(msg, 300), Some(*tone)),
+                    None => (
+                        format!("Saved .pcapng ({})   Enter/8 Convert", self.captures.len()),
+                        None,
+                    ),
+                };
+                let mut table = Table::windowed(CAPTURE_COLS, &nav, |i| {
+                    let cap = &self.captures[i];
+                    let (badge, tone, sub) = if let Some(ex) = &cap.existing_hc22000 {
+                        let qr = if ex.qr_ferry_ready() { " [QR]" } else { "" };
+                        (
+                            "HC22K",
+                            Tone::Ok,
+                            format!(
+                                "{} PMKID, {} EAPOL  {}{qr}",
+                                ex.pmkid_count,
+                                ex.eapol_count,
+                                human_bytes(ex.size_bytes)
+                            ),
+                        )
+                    } else if cap.checked_zero {
+                        (
+                            "0 HS",
+                            Tone::Warn,
+                            format!("0 handshakes  {}", human_bytes(cap.size_bytes)),
+                        )
+                    } else {
+                        (
+                            "PCAP",
+                            Tone::Accent,
+                            format!("{}  Ready to convert", human_bytes(cap.size_bytes)),
+                        )
+                    };
+                    Row::new([fit_px(&cap.file_name, 228)])
+                        .sub(fit_px(&sub, 240))
+                        .badge(badge, tone)
+                })
+                .header(header)
+                .badge(252, 58)
+                .empty("No .pcapng captures in storage yet");
+                if let Some(t) = header_tone {
+                    table = table.header_tone(t);
+                }
+                let can_hub = !self.converting
+                    && self
+                        .captures
+                        .get(nav.sel)
+                        .and_then(|c| c.existing_hc22000.as_ref())
+                        .is_some();
+                Screen {
+                    title: "Captures".into(),
+                    chips,
+                    softkeys: vec![
+                        close,
+                        Softkey::new("Refresh").enabled(!self.converting),
+                        Softkey::new("ToHub").enabled(can_hub),
+                        Softkey::new("Raw"),
+                        Softkey::new("Convert")
+                            .enabled(!self.captures.is_empty() && !self.converting),
+                    ],
+                    busy: self.converting || self.running,
                     toast: self.toast.clone(),
                     body: Body::Table(table),
                     ..Default::default()
@@ -1239,6 +1445,7 @@ impl Model {
                     Kv::new("Record", "Goes on in the background, saves on Stop"),
                     Kv::new("Sync", "Sets the UTC clock from a 3D fix"),
                     Kv::new("Storage", "Session or captures, RAM if vault locked"),
+                    Kv::new("Convert", "Extracts .hc22000 hashes from .pcapng"),
                     Kv::new("Tip", "Plug USB Wi-Fi for handshake mode"),
                 ];
                 Screen {
@@ -1546,5 +1753,128 @@ mod tests {
             (m.mode, m.toast.as_str()),
             (CaptureMode::Passive, "USB Wi-Fi removed")
         );
+    }
+
+    #[test]
+    fn captures_view_drives_on_demand_convert_and_hub_handoff() {
+        let mut m = passive_model();
+        m.on_key(DeckKey::Soft(2));
+        assert_eq!(m.view(), View::Channels);
+        assert_eq!(m.on_key(DeckKey::Soft(1)), vec![Effect::RefreshCaptures]);
+        assert_eq!(m.view(), View::Captures);
+
+        let pcap1 = std::path::PathBuf::from("/tmp/hs_20261221-101500.pcapng");
+        let pcap2 = std::path::PathBuf::from("/tmp/hs_20261221-101400.pcapng");
+        m.set_captures(vec![
+            CaptureFile {
+                file_name: "hs_20261221-101500.pcapng".into(),
+                stem: "hs_20261221-101500".into(),
+                path: pcap1.clone(),
+                size_bytes: 2048,
+                modified_secs: 20,
+                existing_hc22000: None,
+                checked_zero: false,
+            },
+            CaptureFile {
+                file_name: "hs_20261221-101400.pcapng".into(),
+                stem: "hs_20261221-101400".into(),
+                path: pcap2.clone(),
+                size_bytes: 512,
+                modified_secs: 10,
+                existing_hc22000: None,
+                checked_zero: false,
+            },
+        ]);
+        assert_eq!(
+            m.on_key(DeckKey::Soft(4)),
+            vec![Effect::ConvertCapture(pcap1.clone())]
+        );
+        assert!(m.converting);
+
+        let hc_path = std::path::PathBuf::from("/tmp/hs_20261221-101500.hc22000");
+        let updated = vec![
+            CaptureFile {
+                file_name: "hs_20261221-101500.pcapng".into(),
+                stem: "hs_20261221-101500".into(),
+                path: pcap1,
+                size_bytes: 2048,
+                modified_secs: 20,
+                existing_hc22000: Some(convert::ExistingHashes {
+                    path: hc_path.clone(),
+                    size_bytes: 296,
+                    pmkid_count: 1,
+                    eapol_count: 1,
+                    targets: vec![("AA:BB:CC:11:22:33".into(), "KaliDeckLab".into())],
+                }),
+                checked_zero: false,
+            },
+            CaptureFile {
+                file_name: "hs_20261221-101400.pcapng".into(),
+                stem: "hs_20261221-101400".into(),
+                path: pcap2.clone(),
+                size_bytes: 512,
+                modified_secs: 10,
+                existing_hc22000: None,
+                checked_zero: false,
+            },
+        ];
+        let eff = m.apply_convert_result(
+            Ok(ConvertReport {
+                ok: true,
+                input_name: "hs_20261221-101500.pcapng".into(),
+                stem: "hs_20261221-101500".into(),
+                storage: "tmpfs".into(),
+                pmkid_count: 1,
+                eapol_count: 1,
+                total_hashes: 2,
+                hc22000_path: Some(hc_path),
+                hc22000_bytes: 296,
+                qr_ferry_ready: true,
+                gpx_path: None,
+                gpx_points: 0,
+                wigle_path: None,
+                wigle_aps: 0,
+                targets: vec![("AA:BB:CC:11:22:33".into(), "KaliDeckLab".into())],
+                status: "1 PMKID, 1 EAPOL -> hs_20261221-101500.hc22000".into(),
+            }),
+            updated.clone(),
+        );
+        assert!(!m.converting);
+        assert_eq!(m.toast, "1 PMKID, 1 EAPOL [TMP]");
+        assert!(matches!(&eff[..], [Effect::PushHubMany(ts)] if ts.len() == 2));
+        assert!(m.render().text().contains("[QR]"));
+
+        let hub_eff = m.on_key(DeckKey::Soft(2));
+        assert!(matches!(&hub_eff[..], [Effect::PushHubMany(ts)] if ts.len() == 2));
+
+        m.on_key(DeckKey::Down);
+        assert_eq!(
+            m.on_key(DeckKey::Enter),
+            vec![Effect::ConvertCapture(pcap2)]
+        );
+        let eff0 = m.apply_convert_result(
+            Ok(ConvertReport {
+                ok: true,
+                input_name: "hs_20261221-101400.pcapng".into(),
+                stem: "hs_20261221-101400".into(),
+                storage: "tmpfs".into(),
+                pmkid_count: 0,
+                eapol_count: 0,
+                total_hashes: 0,
+                hc22000_path: None,
+                hc22000_bytes: 0,
+                qr_ferry_ready: false,
+                gpx_path: None,
+                gpx_points: 0,
+                wigle_path: None,
+                wigle_aps: 0,
+                targets: Vec::new(),
+                status: "0 handshakes in hs_20261221-101400.pcapng".into(),
+            }),
+            updated,
+        );
+        assert!(eff0.is_empty());
+        assert!(m.captures[1].checked_zero);
+        assert!(m.render().text().contains("0 HS"));
     }
 }
