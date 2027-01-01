@@ -1260,7 +1260,7 @@ if [[ "$RESET_CONFIGS" == "1" ]]; then
 else
     /usr/bin/cz-desktop-ctl ensure-xdg
 fi
-install -d -m 755 /run/cz-tunnel
+install -d -m 755 /run/cz-tunnel /etc/cz-hooks/tunnel-event.d
 install -d -m 755 -o kali -g kali /run/cz-nfc 2>/dev/null || install -d -m 755 /run/cz-nfc
 if needs wallpaper && /usr/bin/gen-kali-wallpaper.py >/dev/null 2>&1; then
     step_is_done wallpaper /usr/share/czctl/assets/kali-sway-wallpaper.png /usr/share/czctl/assets/startpage.html

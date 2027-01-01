@@ -1482,6 +1482,7 @@ fi
 if [[ "${CZ_OTA_MANAGED_RELOADS:-0}" != "1" && ! -d /run/cz-nfc && -f /etc/tmpfiles.d/cz-nfc.conf ]] && command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create /etc/tmpfiles.d/cz-nfc.conf 2>/dev/null || true
 fi
+install -d -m 0755 -o root -g root /etc/cz-hooks/tunnel-event.d || true
 [[ -d /run/cz-nfc ]] || install -d -m 0755 -o kali -g kali /run/cz-nfc 2>/dev/null || mkdir -p -m 0755 /run/cz-nfc 2>/dev/null || true
 POSTEOF
 cat "$REPO_ROOT/scripts/migrate-boot-stock-sudoers.sh" >> "$PAYLOAD/usr/share/czctl/ota-tools/postinstall.sh"

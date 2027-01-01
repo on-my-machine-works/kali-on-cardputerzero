@@ -229,8 +229,7 @@ sudo cz-tunnel portal-grace [--seconds 120]
 
 `cz-tunnel` can run your scripts when the tunnel changes. For example, a script can send a message or turn off a service.
 
-1. Create the folder: `sudo mkdir -p /etc/cz-hooks/tunnel-event.d`.
-2. Put a script in it, and make it executable: `sudo chmod 755 /etc/cz-hooks/tunnel-event.d/50-log`.
+Put a script in `/etc/cz-hooks/tunnel-event.d`, which is empty at first. Then make it executable: `sudo chmod 755 /etc/cz-hooks/tunnel-event.d/50-log`.
 
 This example writes each event to the system log:
 

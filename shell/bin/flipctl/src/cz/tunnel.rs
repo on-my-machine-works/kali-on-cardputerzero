@@ -1056,7 +1056,10 @@ impl BatteryHook {
                     .is_some_and(|percent| percent <= HOOK_LOW_PERCENT)
         });
         let (badge, _) = flipper_ui::status::tunnel_badge();
-        if !self.observe(badge, low) || !Path::new("/etc/cz-hooks/tunnel-event.d").is_dir() {
+        let has_hooks = || {
+            std::fs::read_dir("/etc/cz-hooks/tunnel-event.d").is_ok_and(|mut f| f.next().is_some())
+        };
+        if !self.observe(badge, low) || !has_hooks() {
             return;
         }
         let Some(tool) = flipper_ui::xdg::cz_bin("cz-tunnel") else { return };

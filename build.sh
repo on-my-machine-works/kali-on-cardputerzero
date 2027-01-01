@@ -1559,6 +1559,7 @@ stage_configs() {
     rm -rf "$MNT_ROOT/etc/systemd/journald.conf.d/persist.conf" \
            "$MNT_ROOT/etc/modules-load.d/rtw88xxau.conf"
     install_rootfs_overlay "$SCRIPT_DIR/overlays/rootfs" "$MNT_ROOT"
+    install -d -m 755 -o root -g root "$MNT_ROOT/etc/cz-hooks" "$MNT_ROOT/etc/cz-hooks/tunnel-event.d"
     install -D -m 644 "$SCRIPT_DIR/overlays/rootfs/usr/lib/czctl/boot-layout.sh" "$MNT_ROOT/usr/lib/czctl/boot-layout.sh"
 
     install -d "$MNT_ROOT/etc/wireplumber/wireplumber.conf.d"
@@ -2011,6 +2012,7 @@ CHROOT
     vcheck "[[ -f '$MNT_ROOT/etc/sudoers.d/czctl-helpers' ]]" "Missing /etc/sudoers.d/czctl-helpers allowlist"
     vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT' '$MNT_ROOT/etc' '$MNT_ROOT/usr/share/czctl' | tr '\n' ' ')\" == '0:0:755 0:0:755 0:0:755 ' ]]" "Root, /etc, or /usr/share/czctl ownership/permissions corrupted"
     vcheck "[[ -x '$MNT_ROOT/usr/bin/hev-socks5-tunnel' && -f '$MNT_ROOT/usr/lib/czctl/boot-layout.sh' && -f '$MNT_ROOT/etc/profile.d/cz-tunnel.sh' && -f '$MNT_ROOT/etc/apt/apt.conf.d/90cz-tunnel' && -x '$MNT_ROOT/usr/lib/czctl/apt-proxy-detect' && -x '$MNT_ROOT/usr/lib/czctl/zcompdump-refresh' && -f '$MNT_ROOT/etc/tmpfiles.d/cz-tunnel.conf' && -f '$MNT_ROOT/etc/udev/rules.d/90-cz-tunnel-usb.rules' && -x '$MNT_ROOT/etc/NetworkManager/dispatcher.d/90-cz-tunnel' ]]" "Missing cz-tunnel base overlay, boot-layout.sh, hev-socks5-tunnel, tmpfiles, APT hook, zcompdump-refresh, or USB/NM dispatcher"
+    vcheck "[[ \"\$(stat -c '%u:%g:%a' '$MNT_ROOT/etc/cz-hooks/tunnel-event.d')\" == '0:0:755' && -z \"\$(ls -A '$MNT_ROOT/etc/cz-hooks/tunnel-event.d')\" ]]" "/etc/cz-hooks/tunnel-event.d must be an empty root:root 0755 folder"
     vcheck "[[ -f '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' ]] && grep -qx 'blacklist dvb_usb_rtl28xxu' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2832' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf' && grep -qx 'blacklist rtl2830' '$MNT_ROOT/etc/modprobe.d/blacklist-rtlsdr.conf'" "Missing RTL-SDR DVB module blacklist"
     vcheck "dpkg_installed rtl-sdr && dpkg_installed rtl-433 && dpkg_installed microsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/rtl*' >/dev/null" "Missing rtl-sdr, rtl-433, or microsocks package, or unexpected boot-enabled rtl* daemon"
     vcheck "dpkg_installed wireguard-tools && dpkg_installed openssh-client && dpkg_installed proxychains4 && dpkg_installed nftables && dpkg_installed redsocks && ! compgen -G '$MNT_ROOT/etc/systemd/system/*.target.wants/cz-tunnel*' >/dev/null && [[ ! -e '$MNT_ROOT/etc/systemd/system/multi-user.target.wants/redsocks.service' ]]" "Missing cz-tunnel base APT packages or unexpected boot-enabled tunnel/redsocks daemon"
