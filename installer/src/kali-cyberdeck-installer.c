@@ -1,6 +1,7 @@
 /* The UI runs as the desktop user and delegates privileged work to the helper. */
 
 #include "kci_ui.h"
+#include <dlfcn.h>
 #include <sys/wait.h>
 
 #define HELPER_DEFAULT "/usr/lib/kali-cyberdeck-installer/kali-cz-helper"
@@ -873,6 +874,29 @@ static int verify_sudo_password(const char *pass)
     return (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) ? 1 : 0;
 }
 
+/* Some hosts pause the app once the screen goes dark, which would stall a job.
+ * The request ends with the bus connection, so also if the app dies. */
+static void keep_screen_on(int on)
+{
+    static void *bus;
+    void *lib = dlopen("libsystemd.so.0", RTLD_NOW);
+    if (!lib) return;
+    int (*open_user)(void **) = dlsym(lib, "sd_bus_open_user");
+    int (*set_timeout)(void *, uint64_t) = dlsym(lib, "sd_bus_set_method_call_timeout");
+    int (*call)(void *, const char *, const char *, const char *, const char *,
+                void *, void **, const char *, ...) = dlsym(lib, "sd_bus_call_method");
+    void *(*close_bus)(void *) = dlsym(lib, "sd_bus_flush_close_unref");
+    if (!open_user || !set_timeout || !call || !close_bus) return;
+
+    if (bus) bus = close_bus(bus);
+    if (!on || open_user(&bus) < 0) return;
+    set_timeout(bus, 2000000);
+    if (call(bus, "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+             "org.freedesktop.ScreenSaver", "Inhibit", NULL, NULL, "ss",
+             "kali-cyberdeck-installer", "Installing") < 0)
+        bus = close_bus(bus);
+}
+
 static int start_privileged_job(struct app_state *st, const char *pass_opt)
 {
     int in_pipe[2] = { -1, -1 };
@@ -955,6 +979,7 @@ static int start_privileged_job(struct app_state *st, const char *pass_opt)
     if (flags >= 0) fcntl(out_pipe[0], F_SETFL, flags | O_NONBLOCK);
 
     st->job_pid = pid;
+    keep_screen_on(1);
     st->job_out_fd = out_pipe[0];
     st->job_line_len = 0;
     st->job_pct = 2;
@@ -1074,6 +1099,7 @@ static void poll_job(struct app_state *st)
                 st->job_out_fd = -1;
             }
             st->job_pid = -1;
+            keep_screen_on(0);
             if (WIFEXITED(wstatus))
                 st->job_exit_code = WEXITSTATUS(wstatus);
             else if (WIFSIGNALED(wstatus))
@@ -1113,6 +1139,7 @@ static void cancel_job(struct app_state *st)
         kill(st->job_pid, SIGTERM);
         waitpid(st->job_pid, NULL, 0);
         st->job_pid = -1;
+        keep_screen_on(0);
     }
     if (st->job_out_fd >= 0) {
         close(st->job_out_fd);
