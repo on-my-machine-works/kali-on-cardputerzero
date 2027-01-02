@@ -79,6 +79,20 @@ class LauncherConfigSyncTests(unittest.TestCase):
         self.assertEqual(after_reset["dark_time"], 300)
         self.assertEqual(after_reset["volume"], 55)
 
+    def test_renames_the_dual_boot_card(self):
+        card = self.root / "usr/share/APPLaunch/applications/kali-boot-stock.desktop"
+        card.parent.mkdir(parents=True)
+        card.write_text(
+            "[Desktop Entry]\nName=Stock CP0 OS\nComment=Reboot into Stock CardputerZero OS\n"
+            "Exec=/usr/bin/cz-boot-stock\nIcon=share/images/kali_menu_100.png\n"
+        )
+        subprocess.run(["python3", str(LAUNCHER_SCRIPT), str(self.root)], check=True, capture_output=True)
+        self.assertEqual(
+            card.read_text(),
+            "[Desktop Entry]\nName=Original OS\nComment=Reboot into the OS installed before Kali\n"
+            f"Exec=/usr/bin/cz-boot-stock\nIcon=share/images/{self.mod.RETURN_ICON}\n",
+        )
+
     def test_targeted_ownership_never_chowns_existing_config_or_skel(self):
         etc_dir = self.root / "etc"
         etc_dir.mkdir(parents=True)

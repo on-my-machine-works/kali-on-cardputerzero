@@ -1228,6 +1228,8 @@ if deploy_migration_needed retire-legacy-user-apps; then
     [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
     mark_deploy_migration_done retire-legacy-user-apps
 fi
+sed -i 's/^# name = "Boot Stock OS"$/# name = "Boot Original OS"/' \
+    /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
 if deploy_migration_needed shell-integration-rc; then
     for _rc in /etc/zsh/zshrc /etc/bash.bashrc; do
         if [[ -f "$_rc" ]] && ! grep -qF '/etc/czctl/shell-integration.sh' "$_rc"; then

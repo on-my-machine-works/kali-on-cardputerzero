@@ -357,15 +357,17 @@ def configure_launcher(
     )
     os.chmod(dpath, 0o644)
 
-    # 2b. Migrate Dual-Boot's Stock OS card icon if it still references removed kali_menu_100.png
+    # 2b. Migrate Dual-Boot's Original OS card: its old name and the removed kali_menu_100.png
     boot_stock_dt = apps_dir / "kali-boot-stock.desktop"
     if boot_stock_dt.exists():
         btxt = boot_stock_dt.read_text(encoding="utf-8", errors="replace")
-        if "kali_menu_100.png" in btxt:
-            boot_stock_dt.write_text(
-                btxt.replace("kali_menu_100.png", RETURN_ICON),
-                encoding="utf-8",
-            )
+        new_txt = btxt.replace("kali_menu_100.png", RETURN_ICON)
+        new_txt = new_txt.replace("Name=Stock CP0 OS\n", "Name=Original OS\n").replace(
+            "Comment=Reboot into Stock CardputerZero OS\n",
+            "Comment=Reboot into the OS installed before Kali\n",
+        )
+        if new_txt != btxt:
+            boot_stock_dt.write_text(new_txt, encoding="utf-8")
 
     legacy_keys = {desktop_config_key(fn) for fn in LEGACY_KALI_DESKTOPS}
     return_key = desktop_config_key(RETURN_DESKTOP)

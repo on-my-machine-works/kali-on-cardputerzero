@@ -1113,6 +1113,8 @@ if migration_needed retire-legacy-user-apps; then
     [[ -d /home/kali/Apps/System ]] && chmod 0755 /home/kali/Apps/System || true
     mark_migration_done retire-legacy-user-apps
 fi
+sed -i 's/^# name = "Boot Stock OS"$/# name = "Boot Original OS"/' \
+    /home/kali/Apps/System/boot-stock-os.fap.sh 2>/dev/null || true
 [[ -d /usr/share/czctl ]] && chown -R 0:0 /usr/share/czctl && chmod -R go-w /usr/share/czctl || true
 if migration_needed bt-deviceid-off; then
     if [[ -f /etc/bluetooth/main.conf ]]; then
