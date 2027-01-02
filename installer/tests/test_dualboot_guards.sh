@@ -16,7 +16,7 @@ WORK="$(mktemp -d /var/tmp/kci-guard-test.XXXXXX)"
 LOOP=""
 cleanup() {
     set +e
-    umount "$WORK/mnt" "$WORK/host" 2>/dev/null
+    umount "$WORK/mnt" "$WORK/host" "$WORK/k1" "$WORK/k2" 2>/dev/null
     [[ -n "$LOOP" ]] && losetup -d "$LOOP"
     rm -rf "$WORK"
 }
@@ -156,6 +156,12 @@ start_host
 fake resize2fs
 if PATH="$WORK/bin:$PATH" remove_kali; then fail "a failed grow was reported as done"; fi
 grep -q 'its space is not free yet' "$WORK/log" || { cat "$WORK/log" >&2; fail "no advice after a failed grow"; }
+stop_host
+start_host
+mkdir "$WORK/k1" "$WORK/k2"
+mount "${LOOP}p3" "$WORK/k1"; mount "${LOOP}p3" "$WORK/k2"
+expect_refusal 'partition is in use' remove_kali
+umount -A "${LOOP}p3"
 stop_host
 echo "[PASS] removing Kali grows the running host, or says what to do"
 

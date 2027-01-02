@@ -1313,6 +1313,10 @@ run_remove_dualboot() {
 
     if [ -b "$P3_DEV" ]; then
         umount "$P3_DEV" 2>/dev/null || true
+        if grep -q "^$P3_DEV " /proc/mounts; then
+            echo "The Kali partition is in use. Restart, then remove Kali again." >&2
+            return 1
+        fi
         wipefs -a "$P3_DEV" >/dev/null 2>&1 || true
     fi
 
