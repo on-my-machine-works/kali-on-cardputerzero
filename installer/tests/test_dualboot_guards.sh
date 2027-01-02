@@ -16,7 +16,7 @@ WORK="$(mktemp -d /var/tmp/kci-guard-test.XXXXXX)"
 LOOP=""
 cleanup() {
     set +e
-    umount "$WORK/mnt" 2>/dev/null
+    umount "$WORK/mnt" "$WORK/host" 2>/dev/null
     [[ -n "$LOOP" ]] && losetup -d "$LOOP"
     rm -rf "$WORK"
 }
@@ -130,6 +130,29 @@ preflight || { cat "$WORK/log" >&2; fail "preflight refused a finished install";
 remove_kali || { cat "$WORK/log" >&2; fail "could not remove Kali"; }
 echo "[PASS] Kali's own p3 can be installed again and removed"
 detach
+
+# The host runs from p2 during a removal. Not every host has partprobe.
+mkdir "$WORK/bin" "$WORK/host"
+fake() { printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/$1"; chmod 0755 "$WORK/bin/$1"; }
+p2_mib() { df -Pm "$WORK/host" | awk 'NR == 2 { print $2 }'; }
+start_host() {
+    rm -f "$WORK/bin"/*
+    make_card '2590720,+,83'
+    mkfs.ext4 -q "${LOOP}p3"
+    echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.state
+    mount "${LOOP}p2" "$WORK/host"
+    before="$(p2_mib)"
+}
+stop_host() { umount "$WORK/host"; detach; }
+for tool in none partprobe; do
+    start_host
+    [[ "$tool" == none ]] || fake "$tool"
+    PATH="$WORK/bin:$PATH" remove_kali || { cat "$WORK/log" >&2; fail "could not remove Kali (without: $tool)"; }
+    [[ ! -e "/sys/class/block/${LOOP##*/}p3" ]] || fail "p3 left (without: $tool)"
+    (( $(p2_mib) > before + 400 )) || fail "p2 did not grow: $before to $(p2_mib) MiB (without: $tool)"
+    stop_host
+done
+echo "[PASS] removing Kali grows the running host"
 
 make_card '2590720,409600,83' '3000320,+,83'
 echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.state

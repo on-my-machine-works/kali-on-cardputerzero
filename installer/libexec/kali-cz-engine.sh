@@ -1352,6 +1352,10 @@ run_remove_dualboot() {
         echo "${P2_DEV} : start= ${DISK_P2_START}, size= ${NEW_P2_SECTORS}, type=83"
     } | sfdisk --no-reread --force "$DISK" >/dev/null
 
+    # The mounted p2 can only grow once the kernel has let go of p3. partx -u on
+    # the whole disk tries p2 first, fails, and still reports success.
+    partx -d -n 3 "$DISK" 2>/dev/null || true
+    partx -u -n 2 "$DISK" 2>/dev/null || true
     refresh_parts "$DISK"
     resize2fs "$P2_DEV" >/dev/null 2>&1 || true
     sync
