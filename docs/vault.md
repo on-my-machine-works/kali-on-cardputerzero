@@ -113,7 +113,7 @@ When `Unlock Vault` (`sudo cz-vault open` or `sudo cz-vault unlock`) receives th
 2. It runs `cryptsetup erase --batch-mode` on the LUKS2 container header to destroy all keyslots. If that fails, it overwrites the 16 MiB header. Then it removes the wipe-PIN verifier file.
 3. It clears user files in `/tmp`, the recent values in `/run/user/1000/cz-targets.json`, the messages that wait for `Mesh`, the captures in `/run/user/1000/cz-loot`, and `~/.bash_history`, `~/.zsh_history`, and `~/.lesshst`. It also overwrites and deletes [saved boot records](hardware.md#find-the-cause-of-an-unexpected-restart).
 4. It enables `Stealth` (`cz-stealth on`), or keeps `Passive` if it is on.
-5. It runs `cz-boot-stock` to reboot into Stock M5 OS. If the card has only Kali, or if this fails, it restarts Kali. A restart also clears the RAM.
+5. It runs `cz-boot-stock` to reboot into the original OS. If the card has only Kali, or if this fails, it restarts Kali. A restart also clears the RAM.
 
 > [!CAUTION]
 > Entering the emergency wipe PIN permanently erases all LUKS2 keyslots in the vault header. Even with your normal passphrase, nobody can recover the files in the container unless you kept a backup on another computer.

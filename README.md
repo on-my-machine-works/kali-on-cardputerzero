@@ -74,7 +74,7 @@ It still fits in with what the device already has:
 - The hardware works in Kali: the screen, keyboard, audio, camera, Wi-Fi, Bluetooth, infrared, battery gauge, motion sensors, clock, and the Grove and 14-pin Cap ports. Menus control most of them. [Hardware Support](docs/hardware.md) lists each part with its chip and driver.
 - M5 apps run too. `Menu -> Apps` lists them next to the Kali tools, and `Menu -> M5 Launcher` opens the stock M5 carousel ([`APPLaunch`](https://github.com/CardputerZero/launcher)).
 - Kali can share the SD card with Stock CardputerZero OS. With Dual-Boot, the installer keeps Stock OS, its files and apps, and your Wi-Fi settings.
-- To switch to Stock OS, open `Menu -> Apps -> System -> Boot Stock OS`. To switch back, press `[7] BOOT` in the `Kali Cyberdeck` app on Stock OS. That app can also remove Kali and give the space back.
+- To switch to Stock OS, open `Menu -> Apps -> System -> Boot Original OS`. To switch back, press `[7] BOOT` in the `Kali Cyberdeck` app on Stock OS. That app can also remove Kali and give the space back.
 
 If you want a more graphical general-purpose system, where you seldom need a terminal, [Gh0st OS](https://github.com/therezor/CardPuterZeroOS) and Stock CardputerZero OS are both good choices.
 

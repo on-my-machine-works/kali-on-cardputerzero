@@ -88,7 +88,7 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
   - **`Apps & Updates`**: `App Manager`, [`Extra Packages`](#text-editor-and-extra-packages), and [`Update Kali CZ`](updates.md).
   - **`Security`**: `Device Lock`, `Login & Access`, `Network & USB`, [`Encrypted Storage`](vault.md), and `Hardening` (see [Lock the Device](security.md#lock-the-device)).
   - **`System`**: `System info` (with `[5] Revisions`), `Battery info`, `Disk info`, [`Date & Time`](#date-and-time), `Help` (these pages, in Chawan), and `About` (version, licenses, and credits).
-  - **`Power`**: `Temperature` (`C` or `F`), `Power Flow` (`W` or `mA` on the home screen), `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`. On a card that also has the M5 system, `Reboot to M5 Stock OS` asks for confirmation, and then restarts the device into that system.
+  - **`Power`**: `Temperature` (`C` or `F`), `Power Flow` (`W` or `mA` on the home screen), `Low Battery Warning` (`OFF`, or a level from `5%` to `20%`), `Lock Screen`, `Reboot`, and `Shutdown`. On a Dual-Boot card, `Reboot to Original OS` asks for confirmation, and then restarts the device into the system that was there before Kali.
 - **M5 Launcher (`Menu -> M5 Launcher`)**:
   - Opens the stock M5 `APPLaunch` carousel (`STORE`, `ZClaw`, built-in M5 apps, and community `.deb` apps). It uses no CPU or battery until you open it.
   - To go back to Kali, pick the **`Kali Cyberdeck`** card, or [hold **`Esc`**](#hold-esc-to-quit). You can also switch from a terminal:
@@ -108,8 +108,8 @@ If the panel asks for your login password, press `Enter` to approve or `Esc` to 
       <sub><b><code>Settings</code></b>: six categories fit on one screen without scrolling</sub>
     </td>
     <td width="50%" align="center">
-      <img src="media/screen-disk-info.png" width="380" alt="Disk info page showing microSD size, Kali Root, Boot, and Dual-Boot Stock OS partitions" /><br />
-      <sub><b><code>Disk info</code></b>: microSD capacity plus <code>Kali Root</code>, <code>Boot</code>, and Dual-Boot <code>Stock OS</code> partitions</sub>
+      <img src="media/screen-disk-info.png" width="380" alt="Disk info page showing microSD size, Kali Root, Boot, and Dual-Boot Original OS partitions" /><br />
+      <sub><b><code>Disk info</code></b>: microSD capacity plus <code>Kali Root</code>, <code>Boot</code>, and Dual-Boot <code>Original OS</code> partitions</sub>
     </td>
   </tr>
   <tr>
