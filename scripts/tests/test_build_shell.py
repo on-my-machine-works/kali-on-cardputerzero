@@ -88,5 +88,89 @@ exec cat "$2"
         self.assertFalse(self.record.exists())
 
 
+class RelrFlags(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.cc = self.dir / "cc"
+        self.readelf = self.dir / "readelf"
+        (self.dir / "probe.sh").write_text(
+            "set -euo pipefail\n"
+            + "".join(map(function, ("valid_relr_probe", "release_rustflags_config")))
+            + 'CC_ARM="$1" READELF_ARM="$2" HOST_ARCH="$3" release_rustflags_config\n'
+        )
+
+    def configure_tools(self, *, lld_ok=True, lld_glibc_ver=True, bfd_glibc_ver=True, exit_code=0):
+        self.cc.write_text(
+            "#!/bin/bash\nset -eu\n"
+            "args=\"$*\"\n"
+            f"if [[ \"$args\" == *-fuse-ld=lld* && '{int(lld_ok)}' == 0 ]]; then exit 1; fi\n"
+            "while (( $# )); do\n"
+            "  if [[ \"$1\" == -o ]]; then out=\"$2\"; shift 2; else shift; fi\n"
+            "done\n"
+            "cat >/dev/null\n"
+            "{\n"
+            "  echo '#!/bin/sh'\n"
+            "  echo \"# $args\"\n"
+            f"  echo 'exit {exit_code}'\n"
+            "} > \"$out\"\n"
+            "chmod 0755 \"$out\"\n"
+        )
+        self.cc.chmod(0o755)
+        self.readelf.write_text(
+            "#!/bin/bash\nset -eu\n"
+            "mode=\"$1\"; bin=\"$2\"\n"
+            "meta=\"$(cat \"$bin\")\"\n"
+            "if [[ \"$mode\" == -d ]]; then\n"
+            "  echo '0x0000000000000024 (RELR) 0x3780'\n"
+            "elif [[ \"$mode\" == -V ]]; then\n"
+            "  if [[ \"$meta\" == *--pack-dyn-relocs=relr* ]]; then exit 0; fi\n"
+            f"  if [[ \"$meta\" == *-fuse-ld=lld* ]]; then [[ '{int(lld_glibc_ver)}' == 1 ]] && echo 'Name: GLIBC_ABI_DT_RELR'; exit 0; fi\n"
+            f"  [[ '{int(bfd_glibc_ver)}' == 1 ]] && echo 'Name: GLIBC_ABI_DT_RELR'\n"
+            "fi\n"
+        )
+        self.readelf.chmod(0o755)
+
+    def run_config(self, host_arch="aarch64") -> str:
+        res = subprocess.run(
+            ["bash", str(self.dir / "probe.sh"), str(self.cc), str(self.readelf), host_arch],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    def test_lld_uses_glibc_pack_relative_relocs_and_erratum_843419_fix(self):
+        self.assertNotIn("--pack-dyn-relocs=relr", BUILD)
+        self.configure_tools()
+        out = self.run_config()
+        self.assertEqual(
+            out,
+            'target.aarch64-unknown-linux-gnu.rustflags=["-C","force-unwind-tables=no",'
+            '"-C","link-arg=-fuse-ld=lld","-C","link-arg=-Wl,--fix-cortex-a53-843419",'
+            '"-C","link-arg=-Wl,-z,pack-relative-relocs"]',
+        )
+
+    def test_falls_back_when_lld_lacks_glibc_abi_relr_or_probe_cannot_run(self):
+        self.configure_tools(lld_glibc_ver=False, bfd_glibc_ver=True)
+        self.assertEqual(
+            self.run_config(),
+            'target.aarch64-unknown-linux-gnu.rustflags=["-C","force-unwind-tables=no",'
+            '"-C","link-arg=-Wl,-z,pack-relative-relocs"]',
+        )
+        self.configure_tools(lld_glibc_ver=False, bfd_glibc_ver=False)
+        self.assertEqual(
+            self.run_config(),
+            'target.aarch64-unknown-linux-gnu.rustflags=["-C","force-unwind-tables=no"]',
+        )
+        self.configure_tools(lld_glibc_ver=True, bfd_glibc_ver=True, exit_code=127)
+        self.assertEqual(
+            self.run_config(host_arch="aarch64"),
+            'target.aarch64-unknown-linux-gnu.rustflags=["-C","force-unwind-tables=no"]',
+        )
+        self.assertIn("-Wl,-z,pack-relative-relocs", self.run_config(host_arch="x86_64"))
+
+
 if __name__ == "__main__":
     unittest.main()

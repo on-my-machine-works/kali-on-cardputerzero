@@ -68,19 +68,24 @@ if [[ "$HOST_ARCH" != "aarch64" ]]; then
     export CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++"
 fi
 
+valid_relr_probe() {
+    local probe="$1"; shift
+    printf 'int x = 1; int *p = &x; int main(void){return *p - 1;}\n' \
+        | "$CC_ARM" -x c - -fPIE -pie "$@" -o "$probe" >/dev/null 2>&1 &&
+    "$READELF_ARM" -d "$probe" 2>/dev/null | grep -F '(RELR)' >/dev/null &&
+    "$READELF_ARM" -V "$probe" 2>/dev/null | grep -F 'GLIBC_ABI_DT_RELR' >/dev/null &&
+    { [[ "$HOST_ARCH" != "aarch64" ]] || "$probe" >/dev/null 2>&1; }
+}
+
 # Release-only flags go via --config so dev, test and dev-opt keep one Cargo fingerprint.
 release_rustflags_config() {
     local flags=('"-C"' '"force-unwind-tables=no"')
     if command -v "$CC_ARM" >/dev/null 2>&1 && command -v "$READELF_ARM" >/dev/null 2>&1; then
         local probe
         probe="$(mktemp "${TMPDIR:-/tmp}/cz-relr-probe.XXXXXX")"
-        if printf 'int x = 1; int *p = &x; int main(void){return *p - 1;}\n' \
-            | "$CC_ARM" -x c - -fPIE -pie -fuse-ld=lld -Wl,--pack-dyn-relocs=relr -o "$probe" >/dev/null 2>&1 && \
-           "$READELF_ARM" -d "$probe" 2>/dev/null | grep -q '(RELR)'; then
-            flags+=('"-C"' '"link-arg=-fuse-ld=lld"' '"-C"' '"link-arg=-Wl,--pack-dyn-relocs=relr"')
-        elif printf 'int x = 1; int *p = &x; int main(void){return *p - 1;}\n' \
-            | "$CC_ARM" -x c - -fPIE -pie -Wl,-z,pack-relative-relocs -o "$probe" >/dev/null 2>&1 && \
-           "$READELF_ARM" -d "$probe" 2>/dev/null | grep -q '(RELR)'; then
+        if valid_relr_probe "$probe" -fuse-ld=lld -Wl,--fix-cortex-a53-843419 -Wl,-z,pack-relative-relocs; then
+            flags+=('"-C"' '"link-arg=-fuse-ld=lld"' '"-C"' '"link-arg=-Wl,--fix-cortex-a53-843419"' '"-C"' '"link-arg=-Wl,-z,pack-relative-relocs"')
+        elif valid_relr_probe "$probe" -Wl,-z,pack-relative-relocs; then
             flags+=('"-C"' '"link-arg=-Wl,-z,pack-relative-relocs"')
         else
             echo "[!] Note: linker lacks ARM64 RELR support (install lld); building without DT_RELR" >&2
@@ -364,6 +369,12 @@ AUDIT_RECORD="$PREBUILT_DIR/.lse-audit.sha256"
 for BIN in "${AUDIT_BINS[@]}"; do
     if [[ ! -x "$BIN" ]]; then
         echo "ERROR: Expected binary not found at $BIN" >&2
+        exit 1
+    fi
+    if command -v "$READELF_ARM" >/dev/null 2>&1 &&
+       "$READELF_ARM" -d "$BIN" 2>/dev/null | grep -F '(RELR)' >/dev/null &&
+       ! "$READELF_ARM" -V "$BIN" 2>/dev/null | grep -F 'GLIBC_ABI_DT_RELR' >/dev/null; then
+        echo "ERROR: $BIN has DT_RELR without GLIBC_ABI_DT_RELR dependency" >&2
         exit 1
     fi
 done
