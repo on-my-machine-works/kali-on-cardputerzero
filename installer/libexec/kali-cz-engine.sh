@@ -1357,7 +1357,10 @@ run_remove_dualboot() {
     partx -d -n 3 "$DISK" 2>/dev/null || true
     partx -u -n 2 "$DISK" 2>/dev/null || true
     refresh_parts "$DISK"
-    resize2fs "$P2_DEV" >/dev/null 2>&1 || true
+    if [ "$(blockdev --getsz "$P2_DEV")" -ne "$NEW_P2_SECTORS" ] || ! resize2fs "$P2_DEV" >/dev/null; then
+        echo "Kali is removed, but its space is not free yet. Restart, then run: sudo resize2fs $P2_DEV" >&2
+        return 1
+    fi
     sync
 }
 

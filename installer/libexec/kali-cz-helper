@@ -1116,12 +1116,13 @@ cmd_boot_kali() {
 
 cmd_remove_dualboot() {
     require_root
-    local disk before_free_mb=0 after_free_mb=0
+    local disk out before_free_mb=0 after_free_mb=0
     disk="$(detect_root_disk)"
     before_free_mb="$(df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$4); print $4+0}' || echo 0)"
     emit_log "Removing Kali p3 on ${disk} (Original p2 free before: ${before_free_mb} MiB)"
     emit_prog 25 "Removing Kali partition (p3)" "Restoring original boot & expanding p2..."
-    "$ENGINE_SH" remove-dualboot --disk "$disk" --boot-dir "$BOOT_DIR"
+    out="$("$ENGINE_SH" remove-dualboot --disk "$disk" --boot-dir "$BOOT_DIR" 2>&1)" ||
+        emit_err "$(tail -n 1 <<< "${out:-Could not remove Kali}")"
     after_free_mb="$(df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$4); print $4+0}' || echo 0)"
     emit_log "Original p2 expanded online (free: ${before_free_mb}M -> ${after_free_mb}M, no reboot)"
     printf 'DONE\t100\tKali Dual-Boot removed!\n'

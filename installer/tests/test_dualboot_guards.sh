@@ -152,7 +152,12 @@ for tool in none partprobe; do
     (( $(p2_mib) > before + 400 )) || fail "p2 did not grow: $before to $(p2_mib) MiB (without: $tool)"
     stop_host
 done
-echo "[PASS] removing Kali grows the running host"
+start_host
+fake resize2fs
+if PATH="$WORK/bin:$PATH" remove_kali; then fail "a failed grow was reported as done"; fi
+grep -q 'its space is not free yet' "$WORK/log" || { cat "$WORK/log" >&2; fail "no advice after a failed grow"; }
+stop_host
+echo "[PASS] removing Kali grows the running host, or says what to do"
 
 make_card '2590720,409600,83' '3000320,+,83'
 echo 'KALI_PARTUUID=1234abcd-03' | put_boot_file kali-dualboot.state
