@@ -8,7 +8,7 @@ You can install Kali Cyberdeck Edition from Stock CardputerZero OS with no PC, o
 
 Choose an installation mode before you start.
 
-- **Dual-Boot** keeps Stock OS and your files. You can switch between the two systems with one button and remove Kali later. We recommend a microSD card of at least 32 GB. The installer is tested on Stock OS only, because other systems can lack required packages in their software sources. If you want to try Dual-Boot with another OS, see [issue #20](https://github.com/on-my-machine-works/kali-on-cardputerzero/issues/20) for helper scripts.
+- **Dual-Boot** keeps Stock OS and your files. You can switch between the two systems with one button and remove Kali later. We recommend a microSD card of at least 32 GB. With installer 0.1.18 or later, Dual-Boot also works when the system on the card does not have `initramfs-tools`.
 - **Full Replace erases the entire microSD card**, including Stock OS, apps, and personal files. Use a card of at least 16 GB.
 
 > [!WARNING]
