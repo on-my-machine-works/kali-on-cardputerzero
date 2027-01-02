@@ -117,7 +117,7 @@ SUBDETAIL=Release: ${INSTALL_TAG:-latest}
 EOF
 
 ENGINE_LOG="/run/kali-engine.log"
-: > "$ENGINE_LOG"
+echo "[INFO] Staging boot: ${KCI_STAGE:-RAMdisk (initramfs)}" > "$ENGINE_LOG"
 
 /usr/lib/kali-cyberdeck-installer/kali-cz-initrd-ui --render-loop "$STATUS_FILE" "$ENGINE_LOG" &
 UI_PID=$!

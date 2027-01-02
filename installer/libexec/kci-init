@@ -290,7 +290,7 @@ stage2() {
     kci_log "host root unmounted; starting the installer"
 
     # The runner reboots at the end, success or not.
-    /bin/sh "$LIBDIR/initramfs-local-premount"
+    KCI_STAGE="kci-init (no initramfs)" /bin/sh "$LIBDIR/initramfs-local-premount"
     kci_log "installer runner returned rc=$?"
     final_reboot
 }

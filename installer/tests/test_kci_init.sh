@@ -109,6 +109,7 @@ fi
 root_fs="$(awk '$5 == "/" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); break } }' /proc/self/mountinfo | tail -n 1)"
 echo "ROOT_FS=$root_fs" >> "$out"
 echo "KEYPAD=$(cat /dev/kci-keypad)" >> "$out"
+echo "STAGE=$KCI_STAGE" >> "$out"
 [ -d /oldroot ] && echo "OLDROOT_LEFT" >> "$out"
 for t in sh sfdisk blockdev blkid e2fsck resize2fs xz sha256sum awk dd mount umount reboot; do
     command -v "$t" >/dev/null 2>&1 || echo "MISSING $t" >> "$out"
@@ -203,6 +204,8 @@ reset_p1 plan
 run_kci_init
 grep -Fxq 'KEYPAD=tca8418_keypad' <<< "$(p1_file probe.txt)" || fail "no fallback to the upstream keypad driver"
 echo "[PASS] keypad driver order"
+grep -Fxq 'STAGE=kci-init (no initramfs)' <<< "$probe" || fail "the runner cannot log how it was started"
+echo "[PASS] staging method passed on for the log"
 
 echo "[*] 2. A failure before the runner restores the host boot files"
 mount "$LOOP2" "$WORK/p2"
