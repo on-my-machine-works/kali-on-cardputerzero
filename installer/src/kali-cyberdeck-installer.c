@@ -1044,7 +1044,7 @@ static void handle_job_line(struct app_state *st, char *line)
         } else if (st->pending_action == ACT_BOOT_KALI) {
             snprintf(st->job_detail, sizeof(st->job_detail), "Rebooting into Kali Cyberdeck...");
         } else {
-            snprintf(st->job_detail, sizeof(st->job_detail), "System will restart into RAMdisk installer");
+            snprintf(st->job_detail, sizeof(st->job_detail), "System will restart into the installer");
         }
         append_job_log_kind(st, st->job_phase, 1, ALOG_OK);
     } else if (strncmp(line, "ERROR\t", 6) == 0) {
@@ -1730,7 +1730,7 @@ static void draw_progress_screen(const struct app_state *st)
             kci_draw_ui_px(12, 110, "Boot target switched! Restarting into Kali...", LCD_W - 24, COL_GREEN);
             kci_draw_ui_px(12, 124, "Keep CardputerZero powered during restart.", LCD_W - 24, COL_YELLOW);
         } else {
-            kci_draw_ui_px(12, 110, "Staged! Restarting into RAMdisk installer...", LCD_W - 24, COL_GREEN);
+            kci_draw_ui_px(12, 110, "Staged! Restarting into the installer...", LCD_W - 24, COL_GREEN);
             kci_draw_ui_px(12, 124, "Keep CardputerZero powered until install ends.", LCD_W - 24, COL_YELLOW);
         }
         kci_draw_softkeys("HOME", "LOG", "", "DONE", "EXIT", 3);

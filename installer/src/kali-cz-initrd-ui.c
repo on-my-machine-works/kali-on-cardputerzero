@@ -75,7 +75,7 @@ static void parse_status_file(const char *path, struct initrd_status *st)
     snprintf(st->state, sizeof(st->state), "RUNNING");
     snprintf(st->mode, sizeof(st->mode), "INSTALL");
     snprintf(st->phase, sizeof(st->phase), "Preparing block storage...");
-    snprintf(st->detail, sizeof(st->detail), "Mounting RAMdisk tools");
+    snprintf(st->detail, sizeof(st->detail), "Starting installer tools");
     st->subdetail[0] = '\0';
     st->warn[0] = '\0';
     st->pct = 0;
@@ -136,7 +136,7 @@ static void render_status_frame(const struct initrd_status *st, int anim_tick, i
     int is_done = (strcmp(st->state, "DONE") == 0);
 
     fill_rect(0, 0, LCD_W, LCD_H, COL_BG);
-    kci_draw_topbar("RAMDISK INSTALLER", st->mode);
+    kci_draw_topbar("INSTALLER", st->mode);
 
     fill_rect(6, 20, LCD_W - 12, 108, COL_PANEL);
     draw_rect(6, 20, LCD_W - 12, 108, is_err ? COL_RED : (is_done ? COL_GREEN : COL_BORDER));
@@ -475,7 +475,7 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
         snprintf(sub, sizeof(sub), "%d%% | %d-%d/%d", st->pct, start + 1, start + vis, lr->count);
     else
         snprintf(sub, sizeof(sub), "%d%% | LIVE", st->pct);
-    kci_draw_topbar("RAMDISK LOG", sub);
+    kci_draw_topbar("INSTALL LOG", sub);
 
     fill_rect(4, 18, LCD_W - 8, 14, is_err ? COL_RED_DARK : COL_PANEL);
     int pw = ((LCD_W - 10) * st->pct) / 100;
@@ -516,7 +516,7 @@ static void render_log_frame(const struct initrd_status *st, const struct initrd
     draw_rect(4, 33, LCD_W - 8, 117, COL_BORDER);
 
     if (lr->count == 0) {
-        kci_draw_ui_px(10, 42, "Waiting for RAMdisk engine log output...", LCD_W - 20, COL_DIM);
+        kci_draw_ui_px(10, 42, "Waiting for the install log...", LCD_W - 20, COL_DIM);
     } else {
         for (int i = 0; i < vis; i++) {
             int slot = (lr->head + start + i) % KCI_INITRD_LOG_CAP;

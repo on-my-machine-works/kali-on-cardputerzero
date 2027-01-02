@@ -111,7 +111,7 @@ cat > "$STATUS_FILE" <<EOF
 STATE=RUNNING
 MODE=${INSTALL_MODE:-INSTALL}
 PCT=1
-PHASE=Starting RAMdisk Installer...
+PHASE=Starting installer...
 DETAIL=Target disk: ${INSTALL_DISK:-/dev/mmcblk0}
 SUBDETAIL=Release: ${INSTALL_TAG:-latest}
 EOF
@@ -165,7 +165,7 @@ if [ "$RC" -ne 0 ]; then
 STATE=ERROR
 MODE=${INSTALL_MODE:-INSTALL}
 PCT=0
-PHASE=RAMdisk Installer Error (rc=${RC})
+PHASE=Installer error (rc=${RC})
 DETAIL=${ERR_L1}
 SUBDETAIL=${ERR_L2}
 EOF
