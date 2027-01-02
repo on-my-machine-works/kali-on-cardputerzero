@@ -159,7 +159,7 @@ fi
 if [ "$RC" -ne 0 ]; then
     ERR_L1="$(grep -v -E '^\[(INFO|.*%)\]' "$ENGINE_LOG" 2>/dev/null | tail -n 2 | head -n 1)"
     ERR_L2="$(grep -v -E '^\[(INFO|.*%)\]' "$ENGINE_LOG" 2>/dev/null | tail -n 1)"
-    [ -n "$ERR_L1" ] || ERR_L1="Engine exited with rc=${RC} (Stock OS safe)"
+    [ -n "$ERR_L1" ] || ERR_L1="Engine exited with rc=${RC} (Original OS safe)"
     [ "$ERR_L2" != "$ERR_L1" ] || ERR_L2="Press [5] LOG for details; auto-rebooting..."
     cat > "${STATUS_FILE}.tmp" <<EOF
 STATE=ERROR

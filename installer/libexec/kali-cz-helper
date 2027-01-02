@@ -695,13 +695,13 @@ cmd_download_and_stage() {
 
     if [[ "$mode" == "dualboot" && "${KCI_FORCE_UNSAFE:-0}" != "1" ]]; then
         if (( ext4_errs > 0 )); then
-            emit_err "Stock OS ext4 has recorded filesystem errors (${ext4_errs}). Back up your data and flash from a PC instead of shrinking in-place."
+            emit_err "Original OS ext4 has recorded filesystem errors (${ext4_errs}). Back up your data and flash from a PC instead of shrinking in-place."
         fi
         if (( pre_disk_mb > 532480 )); then
             emit_err "SD card is $((pre_disk_mb / 1024)) GiB (>512 GiB). In-place Dual-Boot shrink risks 512 MB RAMdisk OOM; please flash from a PC instead."
         fi
         if (( used_inodes > 850000 )); then
-            emit_err "Stock OS has ${used_inodes} files/inodes (>850k), risking 512 MB RAMdisk OOM during shrink. Back up & flash from a PC instead."
+            emit_err "Original OS has ${used_inodes} files/inodes (>850k), risking 512 MB RAMdisk OOM during shrink. Back up & flash from a PC instead."
         fi
     fi
 
@@ -978,12 +978,12 @@ PY
         fi
         local avail_p3_mb=$(( (disk_bytes / 1048576) - p2_start_mb - stock_mb ))
         if (( avail_p3_mb < min_kali_mb )); then
-            emit_err "Not enough space for Dual-Boot (Kali needs >=${min_kali_mb} MiB; free after Stock=${avail_p3_mb} MiB)"
+            emit_err "Not enough space for Dual-Boot (Kali needs >=${min_kali_mb} MiB; free after Original OS=${avail_p3_mb} MiB)"
         fi
 
         local reloc_mb est_high_min
         reloc_mb="$(estimate_dualboot_reloc_mb "$stock_mb" "$pre_disk_mb" "$net_used_mb")"
-        emit_log "Dual-Boot plan: Stock=${stock_mb}M, Kali=${avail_p3_mb}M, reloc~${reloc_mb}M"
+        emit_log "Dual-Boot plan: Original=${stock_mb}M, Kali=${avail_p3_mb}M, reloc~${reloc_mb}M"
         est_high_min=$(( 9 + (pre_disk_mb / 200000) + (reloc_mb / 120) + (used_inodes / 200000) ))
         if (( reloc_mb > 16384 || est_high_min > 30 )); then
             check_battery_safe 60 1 "heavy Dual-Boot SD shrink (~${est_high_min}m, $((reloc_mb / 1024)) GiB move)"
@@ -1049,11 +1049,11 @@ PY
         rm -f "$BOOT_DIR/initramfs-kali-installer" "$BOOT_DIR/initramfs-kali-installer.tmp"
     fi
 
-    emit_prog 96 "Activating next-boot stage" "Saving Stock boot backup & plan..."
+    emit_prog 96 "Activating next-boot stage" "Saving original boot backup & plan..."
     "$ENGINE_SH" snapshot-stock --boot-dir "$BOOT_DIR" ||
-        emit_err "Could not save the Stock boot backup in $BOOT_DIR"
+        emit_err "Could not save the original boot backup in $BOOT_DIR"
     [[ -s "$BOOT_DIR/config.stock.txt" && -s "$BOOT_DIR/cmdline.stock.txt" ]] ||
-        emit_err "Stock boot backup missing in $BOOT_DIR"
+        emit_err "Original boot backup missing in $BOOT_DIR"
 
     local xz_rel="${target_xz#/}"
     cat > "$BOOT_DIR/kali-install.plan" <<EOF
@@ -1119,11 +1119,11 @@ cmd_remove_dualboot() {
     local disk before_free_mb=0 after_free_mb=0
     disk="$(detect_root_disk)"
     before_free_mb="$(df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$4); print $4+0}' || echo 0)"
-    emit_log "Removing Kali p3 on ${disk} (Stock p2 free before: ${before_free_mb} MiB)"
-    emit_prog 25 "Removing Kali partition (p3)" "Restoring Stock boot & expanding p2..."
+    emit_log "Removing Kali p3 on ${disk} (Original p2 free before: ${before_free_mb} MiB)"
+    emit_prog 25 "Removing Kali partition (p3)" "Restoring original boot & expanding p2..."
     "$ENGINE_SH" remove-dualboot --disk "$disk" --boot-dir "$BOOT_DIR"
     after_free_mb="$(df -BM / 2>/dev/null | awk 'NR==2 {gsub("M","",$4); print $4+0}' || echo 0)"
-    emit_log "Stock p2 expanded online (free: ${before_free_mb}M -> ${after_free_mb}M, no reboot)"
+    emit_log "Original p2 expanded online (free: ${before_free_mb}M -> ${after_free_mb}M, no reboot)"
     printf 'DONE\t100\tKali Dual-Boot removed!\n'
 }
 

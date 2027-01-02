@@ -286,7 +286,7 @@ static void evaluate_dualboot(const struct app_state *st, long split_mb, struct 
         ev->tier = RISK_BLOCKED;
         snprintf(ev->badge, sizeof(ev->badge), "USE PC!");
         snprintf(ev->reason, sizeof(ev->reason),
-                 "Stock p2 errors: %ld. Back up and use a PC.", p->ext4_errors_count);
+                 "p2 errors: %ld. Back up and use a PC.", p->ext4_errors_count);
         return;
     }
     if (disk_mb > 532480) {
@@ -311,7 +311,7 @@ static void evaluate_dualboot(const struct app_state *st, long split_mb, struct 
         ev->min_battery_pct = 60;
         snprintf(ev->badge, sizeof(ev->badge), "USE PC!");
         snprintf(ev->reason, sizeof(ev->reason),
-                 "Move ~%.1fG. Expand Stock or use a PC.",
+                 "Move ~%.1fG. Expand Original or use a PC.",
                  (double)reloc / 1024.0);
         return;
     }
@@ -331,7 +331,7 @@ static void evaluate_dualboot(const struct app_state *st, long split_mb, struct 
     ev->min_battery_pct = (disk_mb >= 120000) ? 50 : 35;
     snprintf(ev->badge, sizeof(ev->badge), "RECOMMEND");
     snprintf(ev->reason, sizeof(ev->reason),
-             "Stock PARTUUIDs & user files stay 100%% intact.");
+             "Original PARTUUIDs & files stay 100%% intact.");
 }
 
 static void evaluate_replace(const struct app_state *st, struct install_eval *ev)
@@ -998,7 +998,7 @@ static int start_privileged_job(struct app_state *st, const char *pass_opt)
     append_job_log(st, "--- Starting kali-cz-helper job ---");
     if (st->pending_action == ACT_REMOVE_DUALBOOT) {
         snprintf(st->job_phase, sizeof(st->job_phase), "Removing Kali Dual-Boot...");
-        snprintf(st->job_detail, sizeof(st->job_detail), "Restoring Stock boot & reclaiming p3");
+        snprintf(st->job_detail, sizeof(st->job_detail), "Restoring original boot & reclaiming p3");
     } else if (st->pending_action == ACT_BOOT_KALI) {
         snprintf(st->job_phase, sizeof(st->job_phase), "Switching default boot OS...");
         snprintf(st->job_detail, sizeof(st->job_detail), "Activating os_prefix=kali/ in boot config");
@@ -1040,7 +1040,7 @@ static void handle_job_line(struct app_state *st, char *line)
             snprintf(st->job_phase, sizeof(st->job_phase), "%.60s", t1 + 1);
         }
         if (st->pending_action == ACT_REMOVE_DUALBOOT) {
-            snprintf(st->job_detail, sizeof(st->job_detail), "Stock OS expanded online (no reboot needed)");
+            snprintf(st->job_detail, sizeof(st->job_detail), "Original OS expanded online (no reboot needed)");
         } else if (st->pending_action == ACT_BOOT_KALI) {
             snprintf(st->job_detail, sizeof(st->job_detail), "Rebooting into Kali Cyberdeck...");
         } else {
@@ -1122,10 +1122,10 @@ static void poll_job(struct app_state *st)
                 run_probe(st);
                 st->home_sel = 0;
                 snprintf(st->status_toast, sizeof(st->status_toast),
-                         "Kali removed; Stock p2 now has %.1f GiB free",
+                         "Kali removed; Original OS has %.1f GiB free",
                          (double)st->probe.root_free_mb / 1024.0);
                 snprintf(st->job_detail, sizeof(st->job_detail),
-                         "Stock p2 free: %.1f GiB (no reboot needed)",
+                         "Original OS free: %.1f GiB (no reboot needed)",
                          (double)st->probe.root_free_mb / 1024.0);
             }
         }
@@ -1240,9 +1240,9 @@ static void draw_home_screen(const struct app_state *st)
             "Remove Kali & Reclaim SD"
         };
         static const char *const hints[] = {
-            "Return via Apps -> System -> Boot Stock OS.",
-            "Your Stock OS partition will be preserved.",
-            "Stock OS will reclaim the space used by Kali."
+            "Return via Apps -> System -> Boot Original OS.",
+            "Your original OS partition will be preserved.",
+            "Original OS will reclaim the space used by Kali."
         };
         char descs[3][64];
         snprintf(descs[0], sizeof(descs[0]), "Restart into Kali (%.1f GiB).",
@@ -1255,7 +1255,7 @@ static void draw_home_screen(const struct app_state *st)
                      st->source == SOURCE_LOCAL ? "a local .img.xz" :
                      st->source == SOURCE_CACHED ? "the cached image" : "GitHub");
         }
-        snprintf(descs[2], sizeof(descs[2]), "Give the space back to Stock without rebooting.");
+        snprintf(descs[2], sizeof(descs[2]), "Give the space back without rebooting.");
 
         for (int i = 0; i < 3; i++) {
             int y = 34 + i * 34;
@@ -1291,19 +1291,19 @@ static void draw_home_screen(const struct app_state *st)
         }
         fill_rect(4, 34, LCD_W - 8, 48, sel0 ? COL_SEL_BG : COL_PANEL);
         draw_rect(4, 34, LCD_W - 8, 48, sel0 ? COL_CYAN : COL_BORDER);
-        kci_draw_bold_px(10, 39, "Dual-Boot (Keep Stock + Kali)",
+        kci_draw_bold_px(10, 39, "Dual-Boot (Keep Original + Kali)",
                          LCD_W - 22 - kci_badge_width(b0), sel0 ? COL_WHITE : COL_TEXT);
         draw_badge_right(LCD_W - 7, 38, b0, b0_bg, b0_fg, b0_fg);
         if (db_ok && db_ev.tier >= RISK_NOT_REC) {
             kci_draw_ui_px(10, 52, db_ev.reason, LCD_W - 20, COL_ORANGE);
         } else {
-            kci_draw_ui_px(10, 52, "Shrink Stock OS to make room for Kali.",
+            kci_draw_ui_px(10, 52, "Shrink Original OS to make room for Kali.",
                            LCD_W - 20, sel0 ? COL_TEXT : COL_DIM);
         }
         long kali_gb_tenths = ((st->probe.disk_mb - 513 - st->stock_split_mb) * 10) / 1024;
         if (kali_gb_tenths < 0) kali_gb_tenths = 0;
         char split_line[64];
-        snprintf(split_line, sizeof(split_line), "Stock %.1fG | Kali %ld.%ldG | ~%d-%d min",
+        snprintf(split_line, sizeof(split_line), "Original %.1fG | Kali %ld.%ldG | ~%d-%d min",
                  (double)st->stock_split_mb / 1024.0, kali_gb_tenths / 10, kali_gb_tenths % 10,
                  db_ev.est_min_lo, db_ev.est_min_hi);
         kci_draw_ui_px(10, 65, split_line, LCD_W - 20, COL_CYAN);
@@ -1322,12 +1322,12 @@ static void draw_home_screen(const struct app_state *st)
         kci_draw_ui_px(10, 103, "Install Kali on the entire microSD card.",
                        LCD_W - 20, sel1 ? COL_TEXT : COL_DIM);
         char rep_line[64];
-        snprintf(rep_line, sizeof(rep_line), "Erases Stock OS | Kali %.1fG | ~%d-%d min",
+        snprintf(rep_line, sizeof(rep_line), "Erases Original OS | Kali %.1fG | ~%d-%d min",
                  (double)st->probe.disk_mb / 1024.0, rp_ev.est_min_lo, rp_ev.est_min_hi);
         kci_draw_ui_px(10, 116, rep_line, LCD_W - 20, COL_ORANGE);
 
-        draw_home_toast(st, sel0 ? "You can switch between Stock OS and Kali anytime."
-                                 : "Consider saving your Stock OS files elsewhere.");
+        draw_home_toast(st, sel0 ? "You can switch between the two anytime."
+                                 : "Consider saving your files elsewhere first.");
         kci_draw_softkeys(k4_lbl, "SOURCE", "HELP", "NEXT", "EXIT", manual_check ? 0 : 3);
     }
 }
@@ -1376,10 +1376,10 @@ static void draw_split_screen(const struct app_state *st)
     fill_rect(bx + w_boot, by, w_stock, bh, COL_TAB_ACT);
     fill_rect(bx + w_boot + w_stock, by, w_kali, bh, COL_GREEN);
     draw_rect(bx, by, bw, bh, COL_WHITE);
-    if (w_stock >= 44)
-        kci_draw_bold_px(bx + w_boot + 5, by + 5, "STOCK", w_stock - 8, COL_WHITE);
-    else if (w_stock >= 14)
-        kci_draw_bold_px(bx + w_boot + 4, by + 5, "S", w_stock - 6, COL_WHITE);
+    if (w_stock >= 60)
+        kci_draw_bold_px(bx + w_boot + 5, by + 5, "ORIGINAL", w_stock - 8, COL_WHITE);
+    else if (w_stock >= 20)
+        kci_draw_bold_px(bx + w_boot + 4, by + 5, "OS", w_stock - 6, COL_WHITE);
     if (w_kali >= 38)
         kci_draw_bold_px(bx + w_boot + w_stock + 5, by + 5, "KALI", w_kali - 8, COL_BLACK);
     else if (w_kali >= 14)
@@ -1388,7 +1388,7 @@ static void draw_split_screen(const struct app_state *st)
     long net_used = net_stock_used_mb(&st->probe);
     char l1[64], l2[64], l3[64], l4[64];
     snprintf(l1, sizeof(l1), "p1 /boot/firmware :   0.5 GiB (os_prefix=kali/)");
-    snprintf(l2, sizeof(l2), "p2 Stock CP0 OS   : %5.1f GiB (used %.1f GiB)",
+    snprintf(l2, sizeof(l2), "p2 Original OS    : %5.1f GiB (used %.1f GiB)",
              (double)stock_mb / 1024.0, (double)net_used / 1024.0);
     snprintf(l3, sizeof(l3), "p3 Kali Cyberdeck : %5.1f GiB (czctl + tools)",
              (double)kali_mb / 1024.0);
@@ -1412,12 +1412,12 @@ static void draw_split_screen(const struct app_state *st)
         kci_draw_ui_px(12, 130, "Dual-Boot unsafe here; flash from a PC instead.", LCD_W - 24, COL_YELLOW);
     } else if (ev.tier == RISK_NOT_REC) {
         kci_draw_ui_px(12, 117, "Not recommended: >30m non-recoverable shrink!", LCD_W - 24, COL_ORANGE);
-        kci_draw_ui_px(12, 130, "Widen Stock p2 (+) or back up & flash from a PC.", LCD_W - 24, COL_YELLOW);
+        kci_draw_ui_px(12, 130, "Widen Original (+) or back up & flash from a PC.", LCD_W - 24, COL_YELLOW);
     } else if (ev.tier == RISK_CAUTION) {
         kci_draw_ui_px(12, 117, "Caution: p2 shrink is non-recoverable if power", LCD_W - 24, COL_YELLOW);
         kci_draw_ui_px(12, 130, "dies. Keep USB-C power plugged in (or widen p2).", LCD_W - 24, COL_DIM);
     } else {
-        kci_draw_ui_px(12, 117, "Stock PARTUUIDs & user files stay 100% intact.", LCD_W - 24, COL_TEXT);
+        kci_draw_ui_px(12, 117, "Original PARTUUIDs & files stay 100% intact.", LCD_W - 24, COL_TEXT);
         kci_draw_ui_px(12, 130, "Shift+Left/Right fine-tunes by 1 GB; 5 resets.", LCD_W - 24, COL_DIM);
     }
 
@@ -1473,13 +1473,13 @@ static void draw_confirm_screen(const struct app_state *st)
         kci_draw_ui_px(12, 46, "- Activates os_prefix=kali/ in boot config.txt", LCD_W - 24, COL_CYAN);
         kci_draw_ui_px(12, 63, "- Boots native 320x170 czctl shell on p3", LCD_W - 24, COL_TEXT);
         kci_draw_ui_px(12, 80, "- Remembers Kali across power-offs until switched", LCD_W - 24, COL_YELLOW);
-        kci_draw_ui_px(12, 97, "- Return via Apps -> System -> Boot Stock OS", LCD_W - 24, COL_GREEN);
+        kci_draw_ui_px(12, 97, "- Return via Apps -> System -> Boot Original OS", LCD_W - 24, COL_GREEN);
         kci_draw_softkeys("BACK", "", "", "REBOOT", "CANCEL", 3);
     } else if (is_rem) {
         kci_draw_bold_px(12, 26, "Remove Kali Dual-Boot & Reclaim Space?", LCD_W - 24, COL_YELLOW);
         kci_draw_ui_px(12, 46, "- Deletes Kali p3 & /boot/firmware/kali/ tree", LCD_W - 24, COL_TEXT);
-        kci_draw_ui_px(12, 62, "- Expands Stock OS (p2) to 100% of SD online", LCD_W - 24, COL_GREEN);
-        kci_draw_ui_px(12, 78, "- Stock OS files & apps remain untouched", LCD_W - 24, COL_CYAN);
+        kci_draw_ui_px(12, 62, "- Expands Original OS (p2) to 100% of SD online", LCD_W - 24, COL_GREEN);
+        kci_draw_ui_px(12, 78, "- Original OS files & apps remain untouched", LCD_W - 24, COL_CYAN);
         kci_draw_softkeys("BACK", "", "", "REMOVE", "CANCEL", 3);
     } else if (!is_rep) {
         long kali_mb = st->probe.disk_mb - 513 - st->stock_split_mb;
@@ -1493,9 +1493,9 @@ static void draw_confirm_screen(const struct app_state *st)
             (void)kci_draw_wrapped_font(&KCI_FONT_MONO, 12, 46, LCD_W - 24, 2, 13,
                                         db_ev.reason, rgb565(255, 196, 200));
             kci_draw_ui_px(12, 76, "- The installer has 512 MB of RAM and no swap.", LCD_W - 24, COL_TEXT);
-            kci_draw_ui_px(12, 89, "  A failed resize can corrupt Stock OS.", LCD_W - 24, COL_ORANGE);
-            kci_draw_ui_px(12, 105, "- Back up Stock files & flash Kali on a Mac/PC.", LCD_W - 24, COL_GREEN);
-            kci_draw_ui_px(12, 120, "- Or use Full Replace if Stock data is backed up.", LCD_W - 24, COL_CYAN);
+            kci_draw_ui_px(12, 89, "  A failed resize can corrupt Original OS.", LCD_W - 24, COL_ORANGE);
+            kci_draw_ui_px(12, 105, "- Back up your files & flash Kali on a Mac/PC.", LCD_W - 24, COL_GREEN);
+            kci_draw_ui_px(12, 120, "- Or use Full Replace if your data is backed up.", LCD_W - 24, COL_CYAN);
             kci_draw_softkeys("BACK", "SPLIT", "", "", "CANCEL", 0);
         } else if (db_ev.tier == RISK_NOT_REC || db_ev.tier == RISK_CAUTION) {
             int not_rec = (db_ev.tier == RISK_NOT_REC);
@@ -1507,14 +1507,14 @@ static void draw_confirm_screen(const struct app_state *st)
                                  LCD_W - 28, not_rec ? COL_WHITE : COL_YELLOW);
 
             char l1[72], l2[72];
-            snprintf(l1, sizeof(l1), "Split: Stock %.1fG + Kali %.1fG (move ~%.1fG)",
+            snprintf(l1, sizeof(l1), "Split: Original %.1fG, Kali %.1fG (move ~%.1fG)",
                      (double)st->stock_split_mb / 1024.0, (double)kali_mb / 1024.0,
                      (double)db_ev.reloc_mb / 1024.0);
             snprintf(l2, sizeof(l2), "Est. flash time: ~%d-%d min%s",
                      db_ev.est_min_lo, db_ev.est_min_hi, download);
             kci_draw_ui_px(12, 44, l1, LCD_W - 24, COL_CYAN);
             kci_draw_ui_px(12, 57, l2, LCD_W - 24, not_rec ? COL_ORANGE : COL_YELLOW);
-            kci_draw_ui_px(12, 70, "- Power loss mid-shrink CORRUPTS Stock OS (p2)!", LCD_W - 24, COL_RED);
+            kci_draw_ui_px(12, 70, "- Power loss mid-shrink CORRUPTS Original OS!", LCD_W - 24, COL_RED);
             kci_draw_ui_px(12, 83,
                            db_ev.require_charger ? "- Mandatory: Plug in USB-C charger to proceed"
                                                  : "- Required: USB-C charger or battery >= 60%",
@@ -1552,7 +1552,7 @@ static void draw_confirm_screen(const struct app_state *st)
             kci_draw_bold_px(12, 24, "Ready to Stage Dual-Boot Installation:", LCD_W - 24, COL_WHITE);
             char b1[64], b2[64], b3[64];
             snprintf(b1, sizeof(b1), "1. Source: %s", src_desc);
-            snprintf(b2, sizeof(b2), "2. Split: Stock %.1fG (p2) + Kali %.1fG (p3)",
+            snprintf(b2, sizeof(b2), "2. Split: Original %.1fG (p2) + Kali %.1fG (p3)",
                      (double)st->stock_split_mb / 1024.0, (double)kali_mb / 1024.0);
             snprintf(b3, sizeof(b3), "3. Est. flash time: ~%d-%d min%s",
                      db_ev.est_min_lo, db_ev.est_min_hi, download);
@@ -1724,7 +1724,7 @@ static void draw_progress_screen(const struct app_state *st)
 
     if (st->job_done) {
         if (is_rem) {
-            kci_draw_ui_px(12, 110, "Done! Full SD space restored to Stock OS online.", LCD_W - 24, COL_GREEN);
+            kci_draw_ui_px(12, 110, "Done! Full SD space restored to Original OS.", LCD_W - 24, COL_GREEN);
             kci_draw_ui_px(12, 124, "No reboot required. Press [7] DONE to continue.", LCD_W - 24, COL_CYAN);
         } else if (is_boot) {
             kci_draw_ui_px(12, 110, "Boot target switched! Restarting into Kali...", LCD_W - 24, COL_GREEN);
@@ -1735,7 +1735,7 @@ static void draw_progress_screen(const struct app_state *st)
         }
         kci_draw_softkeys("HOME", "LOG", "", "DONE", "EXIT", 3);
     } else if (is_rem) {
-        kci_draw_ui_px(12, 110, "Reclaiming Kali partition & growing Stock p2...", LCD_W - 24, COL_DIM);
+        kci_draw_ui_px(12, 110, "Reclaiming Kali space, growing Original OS...", LCD_W - 24, COL_DIM);
         kci_draw_ui_px(12, 124, "Online resize; no reboot required when finished.", LCD_W - 24, COL_CYAN);
         kci_draw_softkeys("", "LOG", "", "", "", -1);
     } else if (is_boot) {
@@ -1821,7 +1821,7 @@ static void draw_help_screen(const struct app_state *st)
         const char *label;
         const char *detail;
     } rows[] = {
-        { "Dual-Boot",    "Keep Stock and add Kali (6 GiB+)." },
+        { "Dual-Boot",    "Keep your OS and add Kali (6 GiB+)." },
         { "Full Replace", "Erase the card and install Kali." },
         { "Boot choice",  "The selected OS stays the default." },
         { "Source [5]",   "Use .img.xz from ~/Downloads or USB." },
@@ -2068,7 +2068,7 @@ static int dump_all_states(const char *out_dir)
     st.job_done = 1;
     st.job_pct = 100;
     snprintf(st.job_phase, sizeof(st.job_phase), "Kali Dual-Boot removed!");
-    snprintf(st.job_detail, sizeof(st.job_detail), "Stock p2 free: 179.1 GiB (no reboot needed)");
+    snprintf(st.job_detail, sizeof(st.job_detail), "Original OS free: 179.1 GiB (no reboot needed)");
     render_app(&st);
     snprintf(path, sizeof(path), "%s/17-remove-dualboot-done.ppm", out_dir);
     if (kci_dump_ppm(path) != 0) return 1;

@@ -519,7 +519,7 @@ run_dualboot() {
             done
         fi
         if [ "$rc" -ne 0 ]; then
-            update_status "ERROR" 0 "Dual-Boot install aborted" "Check logs; restoring Stock boot" ""
+            update_status "ERROR" 0 "Dual-Boot install aborted" "Check logs; restoring original boot" ""
             if [ "$SAFE_TO_ROLLBACK" -eq 1 ] && [ -n "$WORK" ]; then
                 restore_stock_boot_on_p1 "$P1_DEV" "$WORK"
             fi
@@ -607,7 +607,7 @@ run_dualboot() {
         }
     ')"
 
-    [ "$DISK_P1_SIZE" -gt 0 ] && [ "$DISK_P2_SIZE" -gt 0 ] || { echo "Unexpected Stock partition table" >&2; exit 1; }
+    [ "$DISK_P1_SIZE" -gt 0 ] && [ "$DISK_P2_SIZE" -gt 0 ] || { echo "Unexpected partition table" >&2; exit 1; }
     log_info "Disk $DISK: $((DISK_BYTES / 1048576)) MiB (id=${LABEL_ID:-dos}), xz=$((SRC_XZ_BYTES / 1048576)) MiB"
 
     # Decide whether we can evacuate temporary SRC_XZ to the unallocated SD tail BEFORE
@@ -634,7 +634,7 @@ run_dualboot() {
         fi
         umount "$WORK/src_p2"
 
-        run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 6 10 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+        run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 6 10 "Checking Original OS filesystem (p2)" "$P2_DEV"
         PRE_MIN_SECTORS="$(minimum_stock_sectors "$P2_DEV")"
         if [ "$STOCK_MB" -gt 0 ]; then
             EST_P2_SECTORS=$(( STOCK_MB * 2048 ))
@@ -708,7 +708,7 @@ run_dualboot() {
         fi
     fi
 
-    run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 19 21 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+    run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 19 21 "Checking Original OS filesystem (p2)" "$P2_DEV"
 
     # Query minimum safe ext4 blocks on p2 (now 1.1+ GiB smaller when STAGED_IN_TAIL=1!)
     MIN_P2_SECTORS="$(minimum_stock_sectors "$P2_DEV")"
@@ -741,11 +741,11 @@ run_dualboot() {
         fi
     fi
 
-    log_info "Split plan: Stock p2=$((TARGET_P2_SECTORS / 2048)) MiB, Kali p3=$((P3_SECTORS / 2048)) MiB"
+    log_info "Split plan: Original p2=$((TARGET_P2_SECTORS / 2048)) MiB, Kali p3=$((P3_SECTORS / 2048)) MiB"
     run_stock_shrink "$P2_DEV" "$MIN_P2_SECTORS" "$TARGET_P2_SECTORS" 21 30 \
-        "Shrinking Stock OS (p2)" "Target: $((TARGET_P2_SECTORS / 2048)) MiB ($P2_DEV)"
+        "Shrinking Original OS (p2)" "Target: $((TARGET_P2_SECTORS / 2048)) MiB ($P2_DEV)"
 
-    update_status "RUNNING" 31 "Creating Kali partition (p3)" "Preserving Stock PARTUUIDs..." "$P3_DEV"
+    update_status "RUNNING" 31 "Creating Kali partition (p3)" "Preserving original PARTUUIDs..." "$P3_DEV"
     SAFE_TO_ROLLBACK=1
     # Claim p3 before it exists, so a retry after a power loss accepts it.
     mount -t vfat "$P1_DEV" "$WORK/boot_fw"
@@ -884,7 +884,7 @@ EOF
     install_m5ioe1_backlight_fix "$WORK/kali_root"
     install_cyw43439_reboot_fix "$WORK/kali_root"
 
-    # 4. Install 1-key "Boot Stock OS" switcher inside Kali (CLI + czctl Apps + APPLaunch card)
+    # 4. Install 1-key "Boot Original OS" switcher inside Kali (CLI + czctl Apps + APPLaunch card)
     mkdir -p "$WORK/kali_root/usr/bin" "$WORK/kali_root/usr/local/bin"
     cat > "$WORK/kali_root/usr/bin/cz-boot-stock" <<'EOF'
 #!/usr/bin/env bash
@@ -905,7 +905,7 @@ fi
 sync
 mv -f /boot/firmware/config.txt.tmp /boot/firmware/config.txt
 sync
-echo "Default boot switched to Stock CardputerZero OS."
+echo "Default boot switched to Original OS."
 if [[ "${1:-}" != "--no-reboot" ]]; then
     systemctl reboot 2>/dev/null || reboot
 fi
@@ -924,7 +924,7 @@ EOF
     cat > "$WORK/kali_root/home/kali/Apps/System/boot-stock-os.fap.sh" <<'EOF'
 #!/bin/sh
 # /// flipctl
-# name = "Boot Stock OS"
+# name = "Boot Original OS"
 # icon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA4AAAAOCAYAAAAfSC3RAAAAT0lEQVR42pWSSQoAIBDD+v9Px4sXD10UBMGJZqqSxJ1u4GoIMGZdYRKUYMzNUZsAWG0NgVnlZNI30nOtSqSeGFO2QDtQa6qs2iohff3bBz7J30y0EhsXMgAAAABJRU5ErkJggg=="
 # runtime = ""
 # ///
@@ -937,8 +937,8 @@ EOF
         cat > "$WORK/kali_root/usr/share/APPLaunch/applications/kali-boot-stock.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Stock CP0 OS
-Comment=Reboot into Stock CardputerZero OS
+Name=Original OS
+Comment=Reboot into the OS installed before Kali
 Exec=/usr/bin/cz-boot-stock
 Icon=share/images/kali_czctl_100.png
 Terminal=false
@@ -1014,7 +1014,7 @@ EOF
     umount "$WORK/boot_fw"
     log_info "Activated os_prefix=kali/ (root=PARTUUID=${KALI_PUUID}, ${DETECTED_KALI_TAG:-kali})"
 
-    update_status "DONE" 100 "Dual-Boot installed!" "Booting Kali Cyberdeck (Stock OS preserved)" ""
+    update_status "DONE" 100 "Dual-Boot installed!" "Booting Kali Cyberdeck (Original OS preserved)" ""
 }
 
 run_replace() {
@@ -1056,7 +1056,7 @@ run_replace() {
             umount "$WORK/rescue_p1" 2>/dev/null || true
         fi
         if [ "$rc" -ne 0 ]; then
-            update_status "ERROR" 0 "Full Replace aborted safely" "Restoring Stock OS boot config..." ""
+            update_status "ERROR" 0 "Full Replace aborted safely" "Restoring original boot config..." ""
             if [ "$SAFE_TO_ROLLBACK" -eq 1 ] && [ -n "$WORK" ]; then
                 restore_stock_boot_on_p1 "$P1_DEV" "$WORK"
             fi
@@ -1125,7 +1125,7 @@ run_replace() {
         P2_END_BYTES=$(( (P2_START_S + P2_SIZE_S) * 512 ))
         if [ "$P2_END_BYTES" -gt "$TAIL_OFFSET_BYTES" ]; then
             MAX_P2_BYTES=$(( TAIL_OFFSET_BYTES - (P2_START_S * 512) - 4194304 ))
-            run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 11 14 "Checking Stock OS filesystem (p2)" "$P2_DEV"
+            run_e2fsck_checked "$STREAM_BIN" "$P2_DEV" 11 14 "Checking Original OS filesystem (p2)" "$P2_DEV"
             MIN_P2_SECTORS="$(minimum_stock_sectors "$P2_DEV")"
             run_stock_shrink "$P2_DEV" "$MIN_P2_SECTORS" "$((MAX_P2_BYTES / 512))" 14 17 \
                 "Clearing SD tail staging zone" "Shrinking p2 below ${TAIL_START_MIB} MiB"
@@ -1196,7 +1196,7 @@ run_switch_os() {
             sync
             ;;
         stock)
-            [ -f "$BOOT_DIR/config.stock.txt" ] || { echo "Stock boot config missing in $BOOT_DIR" >&2; return 1; }
+            [ -f "$BOOT_DIR/config.stock.txt" ] || { echo "Original OS boot config missing in $BOOT_DIR" >&2; return 1; }
             cp -f "$BOOT_DIR/config.stock.txt" "$BOOT_DIR/config.txt.tmp"
             if [ -f "$BOOT_DIR/cmdline.stock.txt" ]; then
                 cp -f "$BOOT_DIR/cmdline.stock.txt" "$BOOT_DIR/cmdline.txt.tmp"
@@ -1305,7 +1305,7 @@ run_remove_dualboot() {
 
     CUR_ROOT="$(findmnt -no SOURCE / 2>/dev/null || true)"
     if [ "$CUR_ROOT" = "$P3_DEV" ]; then
-        echo "Cannot remove Kali Dual-Boot while booted into Kali ($P3_DEV); boot Stock OS first." >&2
+        echo "Cannot remove Kali Dual-Boot while booted into Kali ($P3_DEV); boot Original OS first." >&2
         return 1
     fi
 

@@ -8,7 +8,7 @@ Kali Cyberdeck Installer writes [Kali Linux Cyberdeck Edition](https://github.co
 </p>
 <p align="center">
   <img src="screenshots/03-downloading.png" width="320" alt="Download Progress" />
-  <img src="screenshots/05-dualboot-ready.png" width="320" alt="Switch Between Stock OS and Kali" />
+  <img src="screenshots/05-dualboot-ready.png" width="320" alt="Switch Between Original OS and Kali" />
 </p>
 
 ## Install on Stock CardputerZero OS
@@ -48,7 +48,7 @@ If the installer returns to Stock at 0%, check `/boot/firmware/kali-engine.log` 
 
 After installation, the CardputerZero boots into the last OS that you used until you switch or remove Kali:
 
-- If you are in Kali, open `Menu -> Apps -> System -> Boot Stock OS` or run `sudo cz-boot-stock` to boot Stock OS.
+- If you are in Kali, open `Menu -> Apps -> System -> Boot Original OS` or run `sudo cz-boot-stock` to boot Stock OS.
 - If you are in Stock OS, open `Kali Cyberdeck` and press `7` (`BOOT`) to boot Kali.
 - To remove Kali, select `Remove Kali & Reclaim SD` in `Kali Cyberdeck` on Stock OS to reclaim the card online.
 

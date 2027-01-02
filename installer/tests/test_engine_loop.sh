@@ -219,7 +219,7 @@ DTO_LN="$(grep -n '^dtoverlay=' "$WORK/mnt_p1/config.txt" | head -n1 | cut -d: -
 grep -q "root=PARTUUID=${P3_PUUID}" "$WORK/mnt_p1/kali/cmdline.txt" || { echo "FAIL: Kali cmdline PARTUUID wrong"; exit 1; }
 [[ ! -e "$WORK/mnt_p1/initramfs-kali-installer" ]] || { echo "FAIL: staging initramfs left behind"; exit 1; }
 
-# Check Kali p3 rootfs, fstab, isolated sync hooks, and 1-key Boot Stock OS switcher
+# Check Kali p3 rootfs, fstab, isolated sync hooks, and 1-key Boot Original OS switcher
 [[ "$(cat "$WORK/mnt_p3/etc/kali-cyberdeck-marker")" == "KALI_CYBERDECK_ROOTFS_OK" ]] || { echo "FAIL: Kali rootfs marker missing"; exit 1; }
 grep -q "PARTUUID=${P3_PUUID}" "$WORK/mnt_p3/etc/fstab" || { echo "FAIL: Kali fstab missing p3 PARTUUID"; exit 1; }
 grep -q "noinit_itable" "$WORK/mnt_p3/etc/fstab" || { echo "FAIL: Dual-Boot Kali fstab missing noinit_itable"; exit 1; }
@@ -232,6 +232,7 @@ grep -q "/boot/firmware/kali/initramfs8" "$WORK/mnt_p3/etc/initramfs/post-update
 [[ -f "$WORK/mnt_p3/etc/sudoers.d/cz-boot-stock" ]] || { echo "FAIL: cz-boot-stock sudoers missing"; exit 1; }
 grep -qxF "KALI_TAG=v0.8.0-test" "$WORK/mnt_p1/kali-dualboot.state" || { echo "FAIL: kali-dualboot.state missing KALI_TAG"; exit 1; }
 [[ -x "$WORK/mnt_p3/home/kali/Apps/System/boot-stock-os.fap.sh" ]] || { echo "FAIL: czctl System/boot-stock-os.fap.sh missing"; exit 1; }
+grep -qxF '# name = "Boot Original OS"' "$WORK/mnt_p3/home/kali/Apps/System/boot-stock-os.fap.sh" || { echo "FAIL: switcher name"; exit 1; }
 [[ -f "$WORK/mnt_p3/usr/share/APPLaunch/applications/kali-boot-stock.desktop" ]] || { echo "FAIL: APPLaunch desktop switcher missing"; exit 1; }
 [[ -x "$WORK/mnt_p3/usr/lib/czctl/m5ioe1-bl-init.py" ]] || { echo "FAIL: Dual-Boot m5ioe1-bl-init.py missing"; exit 1; }
 [[ -f "$WORK/mnt_p3/etc/systemd/system/czctl.service.d/10-m5ioe1-backlight.conf" ]] || { echo "FAIL: Dual-Boot m5ioe1 systemd drop-in missing"; exit 1; }

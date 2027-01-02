@@ -72,8 +72,8 @@ Priority: optional
 Homepage: https://github.com/on-my-machine-works/kali-on-cardputerzero
 Description: Install Kali Linux Cyberdeck Edition on CardputerZero without a PC
  On-device 320x170 installer and Dual-Boot manager for Kali Linux Cyberdeck
- Edition on M5Stack CardputerZero. Lets you keep Stock CardputerZero OS and
- switch between systems with one button, or replace Stock OS with a clean
+ Edition on M5Stack CardputerZero. Lets you keep your current OS and
+ switch between systems with one button, or replace it with a clean
  single-OS Kali install. Every download is checked with Ed25519 signatures and
  SHA-256 checksums before touching the SD card.
 EOF
