@@ -126,7 +126,7 @@ class ReleaseWorkflowDraftTests(unittest.TestCase):
         self.assertNotIn("\u2014", self.raw)
         self.assertNotIn("\u2013", self.raw)
         self.assertNotIn("On Stock OS,", self.raw)
-        for expected in ("M5 Stock OS", "Gh0st OS", "Original OS"):
+        for expected in ("Original OS", "factory M5 firmware", "non-initramfs host systems", "0.1.18+"):
             self.assertIn(expected, self.raw)
 
         draft = self._triggers()["workflow_dispatch"]["inputs"]["draft"]

@@ -582,7 +582,7 @@ jobs:
             echo "| Method | Instructions |"
             echo "| --- | --- |"
             echo '| **OTA Update** | `Settings -> Apps & Updates -> Update Kali CZ`, or run `sudo cz-ota update` and reboot when prompted. |'
-            echo '| **PC-Free Install** | On M5 Stock OS, open the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI) (share code `KALI`); on Gh0st OS or offline hosts, install `kali-cyberdeck-installer-arm64.deb` (`0.1.18+`). Choose Dual-Boot to keep the Original OS or Full Replace to erase the card. |'
+            echo '| **PC-Free Install** | Open the [CardputerZero AppStore](https://cardputer.cc/#/apps/KALI) (share code `KALI`) or install `kali-cyberdeck-installer-arm64.deb` (`0.1.18+`). Choose Dual-Boot to keep the Original OS (factory M5 firmware and non-initramfs host systems) or Full Replace to erase the card. |'
             echo "| **Fresh microSD** | [Download the ${tag} image (.img.xz)](${image_url}) and verify the [SHA-256 checksum](${image_url}.sha256) before flashing. |"
             echo ""
             echo '**Default login:** `kali` / `kali`'
@@ -595,7 +595,7 @@ jobs:
             echo "| File | Size | SHA-256 |"
             echo "| :--- | :---: | :--- |"
             echo "| \`kali-cardputerzero-arm64.img.xz\` *(full microSD image)* | \`${xz_size}\` | \`${xz_sha}\` |"
-            echo "| \`kali-cyberdeck-installer-arm64.deb\` *(M5 Stock OS & Gh0st OS Dual-Boot / No-PC installer)* | \`${deb_size}\` | \`${deb_sha}\` |"
+            echo "| \`kali-cyberdeck-installer-arm64.deb\` *(Original OS Dual-Boot / No-PC installer, 0.1.18+)* | \`${deb_size}\` | \`${deb_sha}\` |"
             echo "| \`kali-cz-ota-${tag}-arm64.tar.xz\` *(signed OTA bundle)* | \`${ota_size}\` | \`${ota_sha}\` |"
             echo "| \`kali-cardputerzero-arm64.img\` *(uncompressed)* | \`${raw_size}\` | \`${raw_sha}\` |"
             echo "| \`qemu-11.1.3.tar.xz\` *(GPL-2.0 QEMU corresponding source)* | \`${qemu_src_size}\` | \`${qemu_src_sha}\` |"
