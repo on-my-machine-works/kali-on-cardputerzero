@@ -1067,7 +1067,7 @@ pub static SETTINGS_POWER: Menu = Menu {
         Row { label: "Low Battery Warning", icon: 33, frames: 1, stat: Stat::LowBattery, act: Act::LowBattery },
         Row { label: "Lock Screen", icon: 29, frames: 1, stat: Stat::None, act: Act::LockScreen },
         Row { label: "Reboot", icon: 26, frames: 1, stat: Stat::None, act: Act::Reboot },
-        Row { label: "Reboot to M5 Stock OS", icon: 44, frames: 1, stat: Stat::None, act: Act::RebootToStock },
+        Row { label: "Reboot to Original OS", icon: 44, frames: 1, stat: Stat::None, act: Act::RebootToStock },
         Row { label: "Shutdown", icon: 41, frames: 1, stat: Stat::None, act: Act::Shutdown },
     ],
 };
@@ -1805,7 +1805,7 @@ mod tests {
             rows.iter().skip(3).map(|r| r.label).collect::<Vec<_>>()
         };
         assert_eq!(labels(|| false), ["Lock Screen", "Reboot", "Shutdown"]);
-        assert_eq!(labels(|| true), ["Lock Screen", "Reboot", "Reboot to M5 Stock OS", "Shutdown"]);
+        assert_eq!(labels(|| true), ["Lock Screen", "Reboot", "Reboot to Original OS", "Shutdown"]);
     }
 
     #[cfg(feature = "slint")]

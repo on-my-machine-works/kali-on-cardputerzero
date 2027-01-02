@@ -517,7 +517,7 @@ mod detail {
     ///
     /// Boards with dedicated internal flash (`UFS` or `eMMC`) show internal storage plus
     /// the external SD card. SD-booted boards like CardputerZero enumerate the microSD
-    /// card total and every partition on it (`Kali Root`, `Boot`, and Dual-Boot `Stock OS`).
+    /// card total and every partition on it (`Kali Root`, `Boot`, and Dual-Boot `Original OS`).
     #[derive(Clone, Default, PartialEq)]
     pub struct Disks {
         pub internal: Disk,
@@ -554,7 +554,7 @@ mod detail {
                     Some("/boot/firmware" | "/boot") => (1, format!("Boot (p{})", p.number), false),
                     None if p.number == 1 => (1, format!("Boot (p{})", p.number), false),
                     None if p.number == 2 && is_dual_boot => {
-                        (2, format!("Stock OS (p{})", p.number), true)
+                        (2, format!("Original OS (p{})", p.number), true)
                     }
                     Some(mp) => (3, format!("{mp} (p{})", p.number), false),
                     None => (3, format!("Partition (p{})", p.number), false),
@@ -1930,7 +1930,7 @@ mod detail {
     }
 
     /// Disks & SD partitions: on SD-booted boards, the whole card summary followed by
-    /// every partition (`Kali Root`, `Boot`, Dual-Boot `Stock OS`, etc.); on internal-flash
+    /// every partition (`Kali Root`, `Boot`, Dual-Boot `Original OS`, etc.); on internal-flash
     /// boards, internal storage then the external SD card.
     fn disk_rows(d: &Disks) -> Vec<DetailRow> {
         if !d.sd_partitions.is_empty() {
@@ -2333,7 +2333,7 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
             assert_eq!(sd_card_summary.as_deref(), Some("31.3 GB"));
             assert_eq!(
                 sd_partitions.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
-                ["Kali Root (p3)", "Boot (p1)", "Stock OS (p2)"]
+                ["Kali Root (p3)", "Boot (p1)", "Original OS (p2)"]
             );
             let rows = disk_rows(&Disks { sd_card_summary, sd_partitions, ..Default::default() });
             assert_eq!(rows.len(), 9, "fits on 9-row detail viewport without scrolling");
@@ -2342,7 +2342,7 @@ CZ_BUILD_DATE=\"2026-12-14T13:00:00Z\"
             assert!(rows.iter().any(|r| r.label == "Boot (p1)" && r.value == "0.1/0.5 GB"));
             assert!(rows
                 .iter()
-                .any(|r| r.label == "Stock OS (p2)" && r.value == "9.9 GB (Dual-Boot)"));
+                .any(|r| r.label == "Original OS (p2)" && r.value == "9.9 GB (Dual-Boot)"));
         }
 
         #[test]
@@ -11429,7 +11429,7 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             power = Some(flipper_ui::system::power(false));
                         }
                     } else if slot == Some(4) && d.act == DialogAct::RebootToStock {
-                        eprintln!("action         rebooting to the stock OS");
+                        eprintln!("action         rebooting to the original OS");
                         if power.is_none() {
                             power = Some(flipper_ui::system::reboot_to_stock_os());
                         }
@@ -12793,9 +12793,9 @@ fn panel(args: PanelArgs) -> std::io::Result<()> {
                             press.cancel();
                             dialog = Some(Dialog {
                                 lines: vec![
-                                    "Reboot to M5 Stock OS?".into(),
+                                    "Reboot to Original OS?".into(),
                                     "Kali stays on the card, but the device".into(),
-                                    "starts the stock system from now on.".into(),
+                                    "starts the other system from now on.".into(),
                                 ],
                                 left: "Cancel",
                                 right: "Reboot",
