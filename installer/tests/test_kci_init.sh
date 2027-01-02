@@ -84,6 +84,19 @@ done
 install -m 0755 "$ROOT/libexec/kci-init" "$R$LIBDIR/kci-init"
 install -m 0755 "$ROOT/libexec/kali-cz-engine.sh" "$R$LIBDIR/kali-cz-engine.sh"
 copy_with_libs /usr/bin/true "$LIBDIR/kali-cz-initrd-ui"
+# Like the kernel, refuse the second of two keypad drivers with one name.
+cat > "$R/usr/sbin/modprobe" <<'EOF'
+#!/bin/sh
+[ "$1" = -q ] && shift
+case "$1" in
+    tca8418_keypad_m5stack) [ ! -e /etc/kci-no-m5stack ] || exit 1 ;;
+    tca8418_keypad) ;;
+    *) exit 0 ;;
+esac
+[ ! -e /dev/kci-keypad ] || exit 1
+echo "$1" > /dev/kci-keypad
+EOF
+chmod 0755 "$R/usr/sbin/modprobe"
 
 # The probe runs where the real runner would: in the tmpfs, with p2 gone.
 cat > "$R$LIBDIR/initramfs-local-premount" <<'EOF'
@@ -95,6 +108,7 @@ if awk -v id="$KCI_P2_ID" '$3 == id { found=1 } END { exit !found }' /proc/self/
 fi
 root_fs="$(awk '$5 == "/" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); break } }' /proc/self/mountinfo | tail -n 1)"
 echo "ROOT_FS=$root_fs" >> "$out"
+echo "KEYPAD=$(cat /dev/kci-keypad)" >> "$out"
 [ -d /oldroot ] && echo "OLDROOT_LEFT" >> "$out"
 for t in sh sfdisk blockdev blkid e2fsck resize2fs xz sha256sum awk dd mount umount reboot; do
     command -v "$t" >/dev/null 2>&1 || echo "MISSING $t" >> "$out"
@@ -181,6 +195,14 @@ probe="$(p1_file probe.txt)"
 [[ "$probe" != *OLDROOT_LEFT* ]] || fail "/oldroot left behind"
 [[ "$probe" != *MISSING* && "$probe" != *FAILED* ]] || { echo "$probe" >&2; fail "tools missing in the tmpfs"; }
 echo "[PASS] tmpfs root, p2 unmounted, tools and libraries present"
+grep -Fxq 'KEYPAD=tca8418_keypad_m5stack' <<< "$probe" || { echo "$probe" >&2; fail "M5Stack's keypad driver was kept out"; }
+mount "$LOOP2" "$WORK/p2"
+: > "$WORK/p2/etc/kci-no-m5stack"
+umount "$WORK/p2"
+reset_p1 plan
+run_kci_init
+grep -Fxq 'KEYPAD=tca8418_keypad' <<< "$(p1_file probe.txt)" || fail "no fallback to the upstream keypad driver"
+echo "[PASS] keypad driver order"
 
 echo "[*] 2. A failure before the runner restores the host boot files"
 mount "$LOOP2" "$WORK/p2"

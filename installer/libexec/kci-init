@@ -43,7 +43,7 @@ gpio_forwarder spi_bcm2835 \
 bq27xxx_battery bq27xxx_battery_i2c m5_bq27xxx_battery m5_bq27xxx_battery_i2c \
 drm drm_kms_helper drm_dma_helper drm_client_lib \
 drm_mipi_dbi panel_mipi_dbi_m \
-matrix_keymap tca8418_keypad tca8418_keypad_m5stack"
+matrix_keymap"
 
 # The helper runs this as "kci-init --check" while the host OS is still up.
 check_tools() {
@@ -215,6 +215,9 @@ load_modules() {
     if ! [ -d /sys/module/panel_mipi_dbi_m ]; then
         modprobe -q panel_mipi_dbi 2>/dev/null || true
     fi
+    # Both keypad drivers register the I2C driver name 'tca8418_keypad', so the
+    # upstream one must not load first: it would keep M5Stack's out.
+    modprobe -q tca8418_keypad_m5stack 2>/dev/null || modprobe -q tca8418_keypad 2>/dev/null || true
     # Give the panel time to probe and load its firmware from p2 before p2 goes.
     d_try=0
     while [ "$d_try" -lt 12 ]; do
